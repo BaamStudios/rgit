@@ -157,3 +157,27 @@ fn test_switch_precomposes_names() {
         assert_eq!(raw, format!("d.O\u{308}/{DECOMPOSED}\n{DECOMPOSED}\n"));
     }
 }
+
+/// A broken `-c` key together with a non-ASCII argument (which makes the
+/// early precompose step read the configuration): the error is reported
+/// once, on every platform.
+#[test]
+fn invalid_command_line_key_is_reported_once() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rgit"))
+        .arg("-c")
+        .arg(std::ffi::OsStr::from_bytes(b"alias.\xe9=status"))
+        .arg(std::ffi::OsStr::from_bytes(b"\xe9"))
+        .current_dir(tmp.path())
+        .env("HOME", &home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("RGIT_TEST_PRECOMPOSE_UNICODE", "1")
+        .output()
+        .expect("run rgit");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.matches("invalid key").count(), 1, "{err}");
+    assert_eq!(err.matches("unable to parse").count(), 1, "{err}");
+}

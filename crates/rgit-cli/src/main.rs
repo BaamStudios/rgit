@@ -386,7 +386,9 @@ fn precompose_arguments(ctx: &Context, argv: &mut [String]) {
     if !crate::index_config::precompose_supported() || argv.iter().all(|a| a.is_ascii()) {
         return;
     }
-    let Ok(early) = alias::EarlyConfig::load(ctx) else {
+    // Quiet: the command reads the configuration again and reports a
+    // broken one itself, once.
+    let Ok(early) = alias::EarlyConfig::load_quiet(ctx) else {
         return;
     };
     if early.config.bool("core.precomposeunicode").ok().flatten() == Some(true) {

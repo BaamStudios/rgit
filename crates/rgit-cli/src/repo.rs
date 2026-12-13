@@ -48,6 +48,13 @@ pub fn command_line(ctx: &Context) -> CommandLine {
 pub static MISSING_WORK_TREE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 pub fn check_command_line(ctx: &Context) -> Result<(), Die> {
+    check_command_line_with(ctx, true)
+}
+
+/// [`check_command_line`]; with `report` false nothing is printed, for
+/// early looks at the configuration whose failure the command itself
+/// reports again later (a message must appear once).
+pub fn check_command_line_with(ctx: &Context, report: bool) -> Result<(), Die> {
     let env = SystemEnv::default();
     let mut loader = Loader::new(LoadOptions {
         env: &env,
@@ -69,9 +76,11 @@ pub fn check_command_line(ctx: &Context) -> Result<(), Die> {
             Ok(())
         }
         Err(e) => {
-            let mut err = crate::argv::stderr();
-            for (level, msg) in e.report() {
-                let _ = writeln!(err, "{} {msg}", level.prefix());
+            if report {
+                let mut err = crate::argv::stderr();
+                for (level, msg) in e.report() {
+                    let _ = writeln!(err, "{} {msg}", level.prefix());
+                }
             }
             Err(Die::Exit(rgit_options::EXIT_FATAL))
         }

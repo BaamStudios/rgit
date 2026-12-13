@@ -27,7 +27,16 @@ pub struct EarlyConfig {
 
 impl EarlyConfig {
     pub fn load(ctx: &Context) -> Result<EarlyConfig, Die> {
-        repo::check_command_line(ctx)?;
+        Self::load_with(ctx, true)
+    }
+
+    /// Like [`EarlyConfig::load`] without printing any problem.
+    pub fn load_quiet(ctx: &Context) -> Result<EarlyConfig, Die> {
+        Self::load_with(ctx, false)
+    }
+
+    fn load_with(ctx: &Context, report: bool) -> Result<EarlyConfig, Die> {
+        repo::check_command_line_with(ctx, report)?;
         let env = SystemEnv::default();
         let setup = SetupOptions::from_process().ok().and_then(|mut opts| {
             if let Some(d) = &ctx.git_dir {
@@ -92,8 +101,10 @@ impl EarlyConfig {
             ),
         };
         if let Err(e) = result {
-            for (level, m) in e.report() {
-                eprintln!("{} {m}", level.prefix());
+            if report {
+                for (level, m) in e.report() {
+                    eprintln!("{} {m}", level.prefix());
+                }
             }
             return Err(Die::Exit(rgit_messages::EXIT_FATAL));
         }
