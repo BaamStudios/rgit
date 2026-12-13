@@ -232,12 +232,24 @@ impl Index {
         opts: &WriteOptions,
         hooks: &IndexHooks<'_>,
     ) -> io::Result<()> {
+        self.write_locked_transformed(file, opts, hooks).map(drop)
+    }
+
+    /// [`Index::write_locked_with`] that also returns the index the file
+    /// holds when the write transform changed it (`None`: this one).
+    pub fn write_locked_transformed(
+        &self,
+        file: &mut LockFile,
+        opts: &WriteOptions,
+        hooks: &IndexHooks<'_>,
+    ) -> io::Result<Option<Index>> {
         let target = file.target().to_path_buf();
         let transformed = hooks.transform(&target, self);
         let index = transformed.as_ref().unwrap_or(self);
         index.stream_file(&target, &LockOptions::default(), opts, &mut |b| {
             file.write_all(b)
-        })
+        })?;
+        Ok(transformed)
     }
 
     /// The content of the index file at `path`; for a split index the

@@ -209,6 +209,16 @@ pub fn write_locked(
     with_io(|io| io.write_locked(index, file, opts))
 }
 
+/// [`write_locked`] that also returns the index the file holds when it is
+/// not `index` itself (the write transform changed it).
+pub fn write_locked_transformed(
+    index: &Index,
+    file: &mut rgit_fs::LockFile,
+    opts: &rgit_index::WriteOptions,
+) -> std::io::Result<Option<Index>> {
+    with_io(|io| io.write_locked_transformed(index, file, opts))
+}
+
 /// Tell the `post-index-change` observer that the index file at `path`
 /// was written (after committing a lock filled by [`write_locked`]).
 pub fn notify_written(path: &Path) {

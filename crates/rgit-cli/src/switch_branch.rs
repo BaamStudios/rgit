@@ -242,11 +242,12 @@ fn write_index_with(repo: &Repo, index: &Index, mut lock: LockFile, keep: bool) 
     let opts = crate::index_config::write_options(&repo.config, index)?;
     let fail = || Die::Fatal(crate::messages::read_tree::UNABLE_TO_WRITE_INDEX.into());
     crate::repository::forget_cached_index();
-    crate::sparse_index::write_locked(index, &mut lock, &opts).map_err(|_| fail())?;
+    let written = crate::sparse_index::write_locked_transformed(index, &mut lock, &opts)
+        .map_err(|_| fail())?;
     lock.commit().map_err(|_| fail())?;
     crate::sparse_index::notify_written(&repo.setup.cwd.join(repo.index_path()));
     if keep {
-        crate::repository::remember_written_index(repo, index);
+        crate::repository::remember_written_index(repo, written.as_ref().unwrap_or(index));
     }
     Ok(())
 }
