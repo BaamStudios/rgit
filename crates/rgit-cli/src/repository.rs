@@ -57,6 +57,13 @@ thread_local! {
     static INDEX_CACHE: RefCell<Option<CachedIndex>> = const { RefCell::new(None) };
 }
 
+/// The index this process read or wrote last, whatever the file holds now
+/// (git checks a later pick of a sequence against the index it holds in
+/// memory).
+pub(crate) fn last_known_index() -> Option<Index> {
+    INDEX_CACHE.with(|c| c.borrow().as_ref().map(|e| e.index.clone()))
+}
+
 /// Forget the index read last (the file is about to change).
 pub(crate) fn forget_cached_index() {
     INDEX_CACHE.with(|c| *c.borrow_mut() = None);

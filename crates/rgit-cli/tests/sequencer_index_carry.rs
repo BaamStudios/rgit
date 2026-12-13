@@ -49,6 +49,20 @@ fn a_hook_rewriting_the_index_between_picks() {
         .run();
 }
 
+/// A hook stages a file after the first commit of the sequence: git checks
+/// the index it holds in memory (unchanged), the next pick keeps the staged
+/// file and commits it with its own changes.
+#[test]
+fn a_hook_staging_a_file_between_picks() {
+    let mut fx = fixture().write_executable(
+        ".git/hooks/post-commit",
+        "#!/bin/sh\n[ -e staged ] || { echo s >staged; git add staged; }\n",
+    );
+    fx.compare(["cherry-pick", "topic~3..topic"])
+        .checks(all())
+        .run();
+}
+
 /// An `exec` line that changes the index of the sequence.
 #[test]
 fn an_exec_line_changing_the_index() {

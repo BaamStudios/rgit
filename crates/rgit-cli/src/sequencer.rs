@@ -236,6 +236,8 @@ pub struct Sequencer<'c> {
     pub git_dir: PathBuf,
     /// `GIT_REFLOG_ACTION` or the action name.
     pub reflog_action: String,
+    /// The picks this run has made.
+    picked: usize,
 }
 
 impl<'c> Sequencer<'c> {
@@ -255,6 +257,7 @@ impl<'c> Sequencer<'c> {
             opts,
             git_dir,
             reflog_action,
+            picked: 0,
         })
     }
 
@@ -419,10 +422,14 @@ impl<'c> Sequencer<'c> {
             cleanup: cleanup.as_deref(),
             resolve: o.strategy.as_deref() == Some("resolve"),
             help: help.as_deref(),
+            later_pick: self.picked > 0,
         };
         let mut host = PickCli { seq: self, repo };
         Ok(match pick::pick(&mut host, &flags, action, id)? {
-            pick::Picked::Done => Step::Done,
+            pick::Picked::Done => {
+                self.picked += 1;
+                Step::Done
+            }
             pick::Picked::Stopped(_) => Step::Stopped,
         })
     }
@@ -844,6 +851,21 @@ impl pick::PickHost for PickCli<'_, '_> {
 
     fn index(&mut self) -> Result<rgit_index::Index, Fail> {
         Ok(self.repo.read_index_sparse()?.0)
+    }
+
+    fn index_before(&mut self, later_pick: bool) -> Result<rgit_index::Index, Fail> {
+        if later_pick && let Some(index) = crate::repository::last_known_index() {
+            return Ok(index);
+        }
+        self.index()
+    }
+
+    fn index_tree(&mut self, result: ObjectId) -> Result<ObjectId, Fail> {
+        let index = self.repo.read_index_sparse()?.0;
+        if index_matches_tree(&self.repo, &index, &result)? {
+            return Ok(result);
+        }
+        self.write_tree(&index)
     }
 
     fn write_tree(&mut self, index: &rgit_index::Index) -> Result<ObjectId, Fail> {
