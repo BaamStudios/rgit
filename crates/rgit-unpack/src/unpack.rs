@@ -201,6 +201,10 @@ impl SparseWarnings {
 /// Why the merge would lose local work. Ordered as git groups them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Problem {
+    /// A tree path that may not be checked out (`.git`, a reserved device
+    /// name on Windows, ...). Git reports every such path as it finds it,
+    /// before the other problems.
+    InvalidPath,
     /// The index entry matches neither tree (or a staged removal).
     WouldOverwrite,
     /// The work tree file differs from its index entry.
@@ -262,6 +266,7 @@ impl Rejection {
             .map(|(p, path)| {
                 let path = lossy(path);
                 match p {
+                    Problem::InvalidPath => msg::invalid_path(&path),
                     Problem::WouldOverwrite => msg::would_overwrite(&path),
                     Problem::NotUptodateFile => msg::not_uptodate_file(&path),
                     Problem::NotUptodateDir => msg::not_uptodate_dir(&path),
@@ -280,42 +285,54 @@ impl Rejection {
         let mut kinds: Vec<Problem> = self.problems.iter().map(|(p, _)| *p).collect();
         kinds.sort();
         kinds.dedup();
-        kinds
-            .into_iter()
-            .map(|kind| {
-                let (head, tail) = match (kind, cmd) {
-                    (Problem::WouldOverwrite | Problem::NotUptodateFile, Porcelain::Checkout) => {
-                        msg::CHECKOUT_LOCAL_CHANGES
-                    }
-                    (Problem::WouldOverwrite | Problem::NotUptodateFile, Porcelain::Merge) => {
-                        msg::MERGE_LOCAL_CHANGES
-                    }
-                    (Problem::NotUptodateDir, _) => msg::DIRS_WITH_UNTRACKED,
-                    (Problem::UntrackedOverwritten, Porcelain::Checkout) => {
-                        msg::CHECKOUT_UNTRACKED_OVERWRITTEN
-                    }
-                    (Problem::UntrackedOverwritten, Porcelain::Merge) => {
-                        msg::MERGE_UNTRACKED_OVERWRITTEN
-                    }
-                    (Problem::UntrackedRemoved, Porcelain::Checkout) => {
-                        msg::CHECKOUT_UNTRACKED_REMOVED
-                    }
-                    (Problem::UntrackedRemoved, Porcelain::Merge) => msg::MERGE_UNTRACKED_REMOVED,
-                    (Problem::SubmoduleUpdate, _) => msg::CANNOT_UPDATE_SUBMODULE,
-                    (Problem::CwdRemoved, _) => msg::CWD_IN_THE_WAY,
-                };
-                let mut s = head.to_string();
-                for (p, path) in &self.problems {
-                    if *p == kind {
-                        s.push('\t');
-                        s.push_str(&lossy(path));
-                        s.push('\n');
-                    }
+        let mut out: Vec<String> = self
+            .problems
+            .iter()
+            .filter(|(p, _)| *p == Problem::InvalidPath)
+            .map(|(_, path)| msg::invalid_path(&lossy(path)))
+            .collect();
+        kinds.retain(|k| *k != Problem::InvalidPath);
+        out.extend(kinds.into_iter().map(|kind| {
+            let (head, tail) = match (kind, cmd) {
+                (Problem::InvalidPath, _) => unreachable!(),
+                (Problem::WouldOverwrite | Problem::NotUptodateFile, Porcelain::Checkout) => {
+                    msg::CHECKOUT_LOCAL_CHANGES
                 }
-                s.push_str(tail);
-                s
-            })
-            .collect()
+                (Problem::WouldOverwrite | Problem::NotUptodateFile, Porcelain::Merge) => {
+                    msg::MERGE_LOCAL_CHANGES
+                }
+                (Problem::NotUptodateDir, _) => msg::DIRS_WITH_UNTRACKED,
+                (Problem::UntrackedOverwritten, Porcelain::Checkout) => {
+                    msg::CHECKOUT_UNTRACKED_OVERWRITTEN
+                }
+                (Problem::UntrackedOverwritten, Porcelain::Merge) => {
+                    msg::MERGE_UNTRACKED_OVERWRITTEN
+                }
+                (Problem::UntrackedRemoved, Porcelain::Checkout) => msg::CHECKOUT_UNTRACKED_REMOVED,
+                (Problem::UntrackedRemoved, Porcelain::Merge) => msg::MERGE_UNTRACKED_REMOVED,
+                (Problem::SubmoduleUpdate, _) => msg::CANNOT_UPDATE_SUBMODULE,
+                (Problem::CwdRemoved, _) => msg::CWD_IN_THE_WAY,
+            };
+            let mut s = head.to_string();
+            for (p, path) in &self.problems {
+                if *p == kind {
+                    s.push('\t');
+                    s.push_str(&lossy(path));
+                    s.push('\n');
+                }
+            }
+            s.push_str(tail);
+            s
+        }));
+        out
+    }
+
+    /// Whether the porcelain commands print `Aborting` after the messages:
+    /// not when only invalid paths were found.
+    pub fn aborts(&self) -> bool {
+        self.problems
+            .iter()
+            .any(|(p, _)| *p != Problem::InvalidPath)
     }
 }
 
@@ -737,8 +754,8 @@ impl Plan {
 ///
 /// # Errors
 /// [`Error::Unmerged`] when the index has conflicts (unless `reset`),
-/// [`Error::Rejected`] with the problems found, [`Error::InvalidPath`] for
-/// a tree path that may not be checked out, and object errors.
+/// [`Error::Rejected`] with the problems found (a tree path that may not
+/// be checked out is [`Problem::InvalidPath`]), and object errors.
 pub fn plan(
     odb: &dyn Objects,
     index: &Index,
@@ -1497,7 +1514,7 @@ impl<'o> Unpacker<'_, 'o, '_> {
         match t {
             Some(t) => {
                 if !verify_checkout_path(t.path(), t.mode, self.opts.paths) {
-                    return Err(Error::InvalidPath(t.path().to_vec()));
+                    return Ok(self.problem(Problem::InvalidPath, t.path()));
                 }
                 self.result.push(t.clone());
                 if update {
@@ -1561,7 +1578,7 @@ impl<'o> Unpacker<'_, 'o, '_> {
             return Ok(false);
         }
         if !verify_checkout_path(t.path(), t.mode, self.opts.paths) {
-            return Err(Error::InvalidPath(t.path().to_vec()));
+            return Ok(self.problem(Problem::InvalidPath, t.path()));
         }
         let old_sub = old.filter(|o| o.mode.is_gitlink()).map(|o| o.id);
         let new_sub = t.mode.is_gitlink().then_some(t.id);
@@ -1979,6 +1996,12 @@ impl<'o> Unpacker<'_, 'o, '_> {
         let Some(wt) = self.wt else {
             return false;
         };
+        // The directory listing never shows a directory named `.git` (only
+        // its literal name, not `git~1`).
+        let base = dir.rsplit(|&b| b == b'/').next().unwrap_or(dir);
+        if base == b".git" || (self.opts.paths.ignore_case && base.eq_ignore_ascii_case(b".git")) {
+            return false;
+        }
         let Ok(read) = fs::read_dir(join(wt.root, dir)) else {
             return false;
         };

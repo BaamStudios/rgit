@@ -386,7 +386,9 @@ fn checkout_result(
             for m in r.porcelain_messages(Porcelain::Merge) {
                 eprintln!("error: {m}");
             }
-            eprintln!("{}", rgit_unpack::messages::ABORTING);
+            if r.aborts() {
+                eprintln!("{}", rgit_unpack::messages::ABORTING);
+            }
             return Ok(Err(128));
         }
         Err(e) => return Err(unpack_failed(e)),

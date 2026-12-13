@@ -216,3 +216,47 @@ fn checkout_refuses_what_git_refuses() {
         }
     }
 }
+
+#[test]
+fn checkout_reports_every_invalid_path() {
+    // git names each path it refuses, then ends without "Aborting."
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let blob = String::from_utf8(fx.git_stdout(["rev-parse", ":a"])).unwrap();
+    let blob = blob.trim();
+    let off = [
+        "-c",
+        "core.protectNTFS=false",
+        "-c",
+        "core.protectHFS=false",
+    ];
+    let mut fx = fx;
+    for path in ["git~1/x", "b", ".git /y", "z/.git./f"] {
+        let info = format!("100644,{blob},{path}");
+        let mut args = off.to_vec();
+        args.extend(["update-index", "--add", "--cacheinfo", &info]);
+        fx = fx.git(args);
+    }
+    let mut commit = off.to_vec();
+    commit.extend(["commit", "-q", "-m", "odd paths"]);
+    let mut fx = fx
+        .git(commit)
+        .git(["tag", "odd"])
+        .git(["checkout", "-q", "--detach", "HEAD^"]);
+    for args in [
+        &["-c", "core.protectNTFS=true", "checkout", "odd"][..],
+        &["-c", "core.protectNTFS=true", "switch", "--detach", "odd"],
+        &[
+            "-c",
+            "core.protectNTFS=true",
+            "read-tree",
+            "-m",
+            "-u",
+            "odd",
+        ],
+    ] {
+        fx.compare(args).checks(STATE).run();
+    }
+}

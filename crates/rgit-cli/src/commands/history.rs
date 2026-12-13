@@ -564,7 +564,9 @@ fn would_move(repo: &Repo, old: ObjectId, new: ObjectId) -> Result<bool, Die> {
             for m in r.porcelain_messages(rgit_unpack::Porcelain::Checkout) {
                 eprintln!("error: {m}");
             }
-            eprintln!("{}", rgit_unpack::messages::ABORTING);
+            if r.aborts() {
+                eprintln!("{}", rgit_unpack::messages::ABORTING);
+            }
             Ok(false)
         }
         Err(e) => Err(crate::commands::read_tree::unpack_failed(e)),

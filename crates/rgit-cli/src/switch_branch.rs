@@ -354,7 +354,9 @@ fn move_index_inner(
             for m in r.porcelain_messages(cmd) {
                 eprintln!("error: {m}");
             }
-            eprintln!("{}", rgit_unpack::messages::ABORTING);
+            if r.aborts() {
+                eprintln!("{}", rgit_unpack::messages::ABORTING);
+            }
             return Err(Die::Exit(1));
         }
         Err(e) => return Err(unpack_failed(e)),
