@@ -24,25 +24,34 @@ pub type ExternalBase<'a> = &'a mut dyn FnMut(&ObjectId) -> Option<Object>;
 /// chosen by a hash of the offset. A slot holds `offset << 3 | type`
 /// (0: empty); an entry whose slot another entry took is looked up again.
 struct DeltaKinds {
-    slots: Box<[AtomicU64]>,
+    /// The slots in blocks of [`DeltaKinds::BLOCK`], each made on first
+    /// use: a pack of millions of objects has a table of many megabytes,
+    /// of which a command that reads a few objects touches a few pages.
+    blocks: Box<[OnceLock<Box<[AtomicU64; DeltaKinds::BLOCK]>>]>,
     shift: u32,
 }
 
 impl DeltaKinds {
+    /// Slots per block: one page.
+    const BLOCK: usize = 512;
+
     fn new(entries: u32) -> DeltaKinds {
         let len = (entries as usize).max(1024).next_power_of_two();
         DeltaKinds {
-            slots: (0..len).map(|_| AtomicU64::new(0)).collect(),
+            blocks: (0..len / Self::BLOCK).map(|_| OnceLock::new()).collect(),
             shift: 64 - len.trailing_zeros(),
         }
     }
 
-    fn slot(&self, offset: u64) -> &AtomicU64 {
-        &self.slots[(offset.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> self.shift) as usize]
+    fn position(&self, offset: u64) -> (usize, usize) {
+        let i = (offset.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> self.shift) as usize;
+        (i / Self::BLOCK, i % Self::BLOCK)
     }
 
     fn get(&self, offset: u64) -> Option<ObjectKind> {
-        let v = self.slot(offset).load(Ordering::Relaxed);
+        let (block, at) = self.position(offset);
+        let slots = self.blocks[block].get()?;
+        let v = slots[at].load(Ordering::Relaxed);
         if v >> 3 != offset {
             return None;
         }
@@ -62,8 +71,10 @@ impl DeltaKinds {
             ObjectKind::Commit => 3,
             ObjectKind::Tag => 4,
         };
-        self.slot(offset)
-            .store(offset << 3 | code, Ordering::Relaxed);
+        let (block, at) = self.position(offset);
+        let slots =
+            self.blocks[block].get_or_init(|| Box::new(std::array::from_fn(|_| AtomicU64::new(0))));
+        slots[at].store(offset << 3 | code, Ordering::Relaxed);
     }
 }
 
@@ -81,6 +92,8 @@ pub struct Pack {
     data: OnceLock<Result<PackData, Error>>,
     /// (offset, index position), sorted by offset.
     revindex: OnceLock<Vec<(u64, u32)>>,
+    /// The `.rev` file, mapped on first use (`None`: absent or not usable).
+    rev_file: OnceLock<Option<crate::mmap::FileData>>,
     /// Object types of delta entries found by [`Pack::object_info`], by
     /// offset: the chains of neighbouring deltas share their ends.
     delta_kinds: OnceLock<DeltaKinds>,
@@ -142,6 +155,7 @@ impl Pack {
             pack_path,
             data: OnceLock::new(),
             revindex: OnceLock::new(),
+            rev_file: OnceLock::new(),
             delta_kinds: OnceLock::new(),
             mtimes: OnceLock::new(),
             uid: NEXT_UID.fetch_add(1, Ordering::Relaxed),
@@ -264,12 +278,78 @@ impl Pack {
     /// offset cannot be read are left out.
     fn revindex(&self) -> &[(u64, u32)] {
         self.revindex.get_or_init(|| {
-            let mut v: Vec<(u64, u32)> = (0..self.index.len())
-                .filter_map(|p| self.index.offset_at(p).ok().map(|o| (o, p)))
-                .collect();
+            // Exact capacity: growing by doubling would hold up to three
+            // times as much while it is copied.
+            let mut v: Vec<(u64, u32)> = Vec::with_capacity(self.index.len() as usize);
+            v.extend(
+                (0..self.index.len()).filter_map(|p| self.index.offset_at(p).ok().map(|o| (o, p))),
+            );
             v.sort_unstable();
             v
         })
+    }
+
+    /// The mapped `.rev` file next to the pack, when it has the header
+    /// and the size that go with the index. Looking an offset up in it
+    /// reads a few pages; the in-memory [`Pack::revindex`] holds 16 bytes
+    /// per object and reads the whole index to build.
+    fn rev_file(&self) -> Option<&[u8]> {
+        self.rev_file
+            .get_or_init(|| {
+                let kind = self.index.hash_kind();
+                let n = self.index.len() as usize;
+                let data =
+                    crate::mmap::FileData::open(&self.pack_path.with_extension("rev")).ok()?;
+                let b = data.as_slice();
+                let word = |at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+                let ok = b.len() == 12 + 4 * n + 2 * kind.byte_len()
+                    && &b[..4] == b"RIDX"
+                    && word(4) == 1
+                    && word(8) == crate::revindex::hash_id(kind)
+                    && b[b.len() - 2 * kind.byte_len()..b.len() - kind.byte_len()]
+                        == *self.index.pack_checksum();
+                ok.then_some(data)
+            })
+            .as_ref()
+            .map(crate::mmap::FileData::as_slice)
+    }
+
+    /// The `i`-th entry in pack order according to the `.rev` file `rev`:
+    /// its offset and index position.
+    fn rev_file_entry(&self, rev: &[u8], i: usize) -> Option<(u64, u32)> {
+        let at = 12 + 4 * i;
+        let pos = u32::from_be_bytes(rev.get(at..at + 4)?.try_into().ok()?);
+        if pos >= self.index.len() {
+            return None;
+        }
+        Some((self.index.offset_at(pos).ok()?, pos))
+    }
+
+    /// Where the entry at `offset` is among the `.rev` file's entries,
+    /// with the offset where it ends. `None` when there is no usable
+    /// `.rev` file or it does not list `offset` (the in-memory index
+    /// then decides).
+    fn rev_file_find(&self, offset: u64) -> Option<(usize, u32, Option<u64>)> {
+        let rev = self.rev_file()?;
+        let n = self.index.len() as usize;
+        let (mut lo, mut hi) = (0, n);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let (off, pos) = self.rev_file_entry(rev, mid)?;
+            match off.cmp(&offset) {
+                std::cmp::Ordering::Equal => {
+                    let end = if mid + 1 < n {
+                        Some(self.rev_file_entry(rev, mid + 1)?.0)
+                    } else {
+                        None
+                    };
+                    return Some((mid, pos, end));
+                }
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        None
     }
 
     /// The offsets of the entries in pack order, each with its position
@@ -288,6 +368,9 @@ impl Pack {
 
     /// Id of the object whose entry starts at `offset`.
     pub fn id_at_offset(&self, offset: u64) -> Option<ObjectId> {
+        if let Some((_, pos, _)) = self.rev_file_find(offset) {
+            return Some(self.index.id_at(pos));
+        }
         let r = self.revindex();
         r.binary_search_by_key(&offset, |e| e.0)
             .ok()
@@ -319,6 +402,12 @@ impl Pack {
     /// trailer).
     pub fn entry_end(&self, offset: u64) -> Result<u64, Error> {
         let data = self.data()?;
+        if let Some((_, _, end)) = self.rev_file_find(offset) {
+            let end = end.unwrap_or_else(|| data.entries_end());
+            if end > offset {
+                return Ok(end);
+            }
+        }
         let r = self.revindex();
         let i = r
             .binary_search_by_key(&offset, |e| e.0)

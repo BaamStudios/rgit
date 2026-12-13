@@ -220,8 +220,7 @@ pub fn write_repack(
 ) -> Result<Option<ObjectId>, crate::Error> {
     let described = rgit_pack::write::describe(odb, kind, ids)
         .map_err(|e| crate::Error::fatal(e.to_string()))?;
-    let ordered =
-        rgit_pack::write::pack_order(&described, &rgit_pack::write::tag_targets(odb, &described));
+    let ordered = super::reach::git_pack_order(odb, &described);
     super::store::write_pack(odb, pack_dir, &ordered, opts)
 }
 

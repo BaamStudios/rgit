@@ -56,6 +56,9 @@ pub struct Selection<'a> {
     pub loose_ids: HashSet<ObjectId>,
     /// The walk of what is reachable.
     pub walk: Walk<'a>,
+    /// What the references under `refs/tags/` point to (peeled too), for
+    /// [`rgit_pack::write::pack_order_tagged`].
+    pub tagged: rgit_hash::OidSet,
     /// The objects of the new pack, in walk order; `None`: all of
     /// `walk.listed` (not copied).
     chosen: Option<Vec<ListedObject>>,
@@ -209,10 +212,7 @@ pub fn select<'a>(
         if !ids.is_empty() {
             let described = rgit_pack::write::describe(odb, kind, &ids)
                 .map_err(|e| Error::fatal(e.to_string()))?;
-            let ordered = rgit_pack::write::pack_order(
-                &described,
-                &rgit_pack::write::tag_targets(odb, &described),
-            );
+            let ordered = super::reach::git_pack_order(odb, &described);
             if let Some(c) = store::write_pack(odb, &pack_dir, &ordered, pack_options)? {
                 let name = format!("pack-{}", c.to_hex());
                 let marker = pack_dir.join(format!("{name}.promisor"));
@@ -227,11 +227,13 @@ pub fn select<'a>(
     if options.check_closure {
         check_closure(odb, chosen.as_deref().unwrap_or(&walk.listed), sink)?;
     }
+    let tagged = reach::tagged_objects(sources, odb);
     Ok(Selection {
         packs,
         loose,
         loose_ids,
         walk,
+        tagged,
         chosen,
         promisor_pack,
     })

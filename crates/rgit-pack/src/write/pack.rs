@@ -14,6 +14,7 @@ use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entr
 use super::island::Islands;
 use super::output::PackStream;
 use super::search::{Candidate, NO_PACK, SearchOptions, search};
+use super::walk::Phase;
 use super::{ListedObject, ObjectSource, PathGroups, WriteError, messages};
 use crate::data::EntryKind;
 use crate::index_pack::{IndexedObject, IndexedPack};
@@ -34,6 +35,13 @@ pub struct WriteOptions {
     pub reuse_delta: bool,
     /// Copy compressed whole objects from existing packs.
     pub reuse_object: bool,
+    /// Only these packs (by path, in this order) are read from, an object
+    /// from the first one that has it, as a delta if that is how it is
+    /// stored there (`--stdin-packs`: the packs newest first).
+    pub source_packs: Option<Vec<std::path::PathBuf>>,
+    /// Called when a phase that used much memory is over (the allocator
+    /// may give free pages back).
+    pub release_memory: Option<fn()>,
     /// zlib level 0–9 for data compressed anew; `None`: zlib's default.
     pub compression: Option<u32>,
     /// Longest delta chain; longer reused chains are cut by storing an
@@ -98,6 +106,8 @@ impl Default for WriteOptions {
             ofs_delta: false,
             reuse_delta: true,
             reuse_object: true,
+            source_packs: None,
+            release_memory: None,
             compression: None,
             max_depth: DEFAULT_DEPTH,
             window: DEFAULT_WINDOW,
@@ -337,6 +347,17 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     packs: &[Arc<Pack>],
     opts: &WriteOptions,
 ) -> Result<Vec<(PackSummary, W)>, WriteError> {
+    let ordered_packs: Vec<Arc<Pack>>;
+    let packs = match &opts.source_packs {
+        Some(paths) => {
+            ordered_packs = paths
+                .iter()
+                .filter_map(|p| packs.iter().find(|q| q.path() == p.as_path()).cloned())
+                .collect();
+            &ordered_packs[..]
+        }
+        None => packs,
+    };
     // Positions by id; duplicates are dropped (the list is copied only
     // when there are any).
     let mut index: OidMap<usize> =
@@ -375,6 +396,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         }
     }
 
+    if let Some(release) = opts.release_memory {
+        release();
+    }
     let mut reps = choose_representations(&listed, &index, &thin_index, packs, opts);
     let verbatim = opts
         .verbatim
@@ -465,7 +489,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 },
             };
             cands.push(Candidate {
-                pos,
+                pos: pos as u32,
                 id: o.id,
                 kind: o.kind,
                 name_hash: o.name_hash,
@@ -476,12 +500,13 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 below: 0,
                 base_only,
                 island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
-                root: pos,
+                root: pos as u32,
                 in_pack,
                 found_in,
             });
         }
         let search_opts = SearchOptions {
+            release_memory: opts.release_memory,
             window: opts.window,
             window_memory: opts.window_memory,
             max_depth,
@@ -543,13 +568,15 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             depths = settle_chains(&mut reps, thin.len(), max_depth);
         }
         let below = hanging_below(&reps, &depths);
-        let cands: Vec<Candidate> = cands
-            .iter()
-            .map(|c| Candidate {
-                below: below.get(c.pos).copied().unwrap_or(0),
+        for c in &mut cands {
+            *c = Candidate {
+                below: below.get(c.pos as usize).copied().unwrap_or(0),
                 ..fix(c, &reps, &depths)
-            })
-            .collect();
+            };
+        }
+        if let Some(release) = opts.release_memory {
+            release();
+        }
         let found = run(cands, messages::PROGRESS_COMPRESSING, None)?;
         for (pos, found) in found {
             reps[pos] = Rep::NewDelta {
@@ -563,6 +590,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         settle_chains(&mut reps, thin.len(), max_depth);
     }
 
+    if let Some(release) = opts.release_memory {
+        release();
+    }
     let mut stream = PackStream::new(out, hash, count)?;
     let mut meter = opts.progress.write.then(|| {
         Progress::start(
@@ -597,18 +627,36 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     let mut summary = new_summary();
     let mut todo: Vec<usize> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
+    let order = write_order(&reps, &listed, ids.len(), thin.len());
     // The objects of the core island (`pack.islandCore`) are written
-    // first; the delta search saw them in the order of the list.
-    let write_order: Vec<usize> = match opts.islands.as_ref() {
-        Some(islands) => {
-            let (mut core, rest): (Vec<usize>, Vec<usize>) =
-                (verbatim..ids.len()).partition(|&i| islands.in_core(&ids[i]));
-            core.extend(rest);
-            (0..verbatim).chain(core).collect()
+    // first (after those sent verbatim); the delta search saw them in
+    // the order of the list.
+    let island_order: Option<Vec<usize>> = opts.islands.as_ref().map(|islands| {
+        let at = |k: usize| order.as_ref().map_or(k, |o| o[k] as usize);
+        let (mut front, rest): (Vec<usize>, Vec<usize>) = (0..ids.len())
+            .map(at)
+            .partition(|&i| i < verbatim || islands.in_core(&ids[i]));
+        // Verbatim objects keep their place at the very front.
+        front.sort_by_key(|&i| i >= verbatim);
+        front.extend(rest);
+        front
+    });
+    for k in 0..ids.len() {
+        let first = match &island_order {
+            Some(v) => v[k],
+            None => order.as_ref().map_or(k, |o| o[k] as usize),
+        };
+        // Now and then give back what the output has no use for any more:
+        // the allocator's free pages and the pages of the packs read so
+        // far (the next objects are mostly elsewhere).
+        if k % 8192 == 0 {
+            if let Some(r) = opts.release_memory {
+                r();
+            }
+            for p in packs {
+                p.release_pages();
+            }
         }
-        None => (0..ids.len()).collect(),
-    };
-    for first in write_order {
         // The packs copied from are read through once: let go of their
         // pages now and then.
         if first % (1 << 18) == 0 && first > 0 {
@@ -796,15 +844,150 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     Ok(done)
 }
 
+/// The order git writes objects in (`listed` is in the order of
+/// [`pack_order_tagged`]; a delta is written after its base wherever the
+/// writer meets it first):
+///
+/// 1. the [`Phase::Lead`] objects in list order;
+/// 2. the commits, then the trees, of the middle phase, by the type they
+///    have for this purpose: an object whose delta is taken from a pack
+///    counts as a delta, not as a commit or a tree, so it waits for 3;
+/// 3. going through the list, for each object not written yet, the family
+///    of the top of its chain of deltas: the top and then its descendants,
+///    all the deltas against one object together (in list order) before
+///    those against them.
+///
+/// `None` when the list order stays.
+fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> Option<Vec<u32>> {
+    const NONE: u32 = u32::MAX;
+    const UNLINKED: u32 = u32::MAX - 1;
+    if !reps.iter().any(|r| r.base().is_some()) {
+        // No deltas: the trees (and commits) before the rest, each in
+        // list order.
+        if listed.iter().all(|o| o.phase != Phase::Rest) {
+            return None;
+        }
+        let first_rest = listed.iter().position(|o| o.phase == Phase::Rest)?;
+        if listed[first_rest..].iter().all(|o| o.phase == Phase::Rest) {
+            return None;
+        }
+        let mut out: Vec<u32> = (0..n as u32)
+            .filter(|&i| listed[i as usize].phase != Phase::Rest)
+            .collect();
+        out.extend((0..n as u32).filter(|&i| listed[i as usize].phase == Phase::Rest));
+        return Some(out);
+    }
+    let total = n + thin;
+    let mut head = vec![NONE; total];
+    let mut next = vec![UNLINKED; total];
+    let link = |i: usize, reps: &[Rep], head: &mut [u32], next: &mut [u32]| {
+        if let Some(b) = reps[i].base() {
+            if next[i] == UNLINKED && b < total {
+                next[i] = head[b];
+                head[b] = i as u32;
+            }
+        }
+    };
+    // Prepending in reverse leaves each list in list order.
+    for i in (0..n).rev() {
+        link(i, reps, &mut head, &mut next);
+    }
+    let sibling = |x: usize, next: &[u32]| if next[x] == UNLINKED { NONE } else { next[x] };
+    let mut done = vec![false; n];
+    let mut out = Vec::with_capacity(n);
+    let mut chain: Vec<usize> = Vec::new();
+    // Write `x`, its base ahead of it when that is not written yet.
+    let mut add = |x: usize, done: &mut [bool], out: &mut Vec<u32>| {
+        let mut at = x;
+        while at < n && !done[at] {
+            chain.push(at);
+            match reps[at].base() {
+                Some(b) if b < n => at = b,
+                _ => break,
+            }
+        }
+        while let Some(c) = chain.pop() {
+            if !done[c] {
+                done[c] = true;
+                out.push(c as u32);
+            }
+        }
+    };
+    let is_delta = |i: usize| matches!(reps[i], Rep::PackedDelta { .. });
+    for (i, o) in listed.iter().enumerate().take(n) {
+        if o.phase == Phase::Lead {
+            add(i, &mut done, &mut out);
+        }
+    }
+    for kind in [ObjectKind::Commit, ObjectKind::Tree] {
+        for (i, o) in listed.iter().enumerate().take(n) {
+            if o.phase == Phase::Middle && o.kind == kind && !is_delta(i) {
+                add(i, &mut done, &mut out);
+            }
+        }
+    }
+    for first in 0..n {
+        if done[first] {
+            continue;
+        }
+        let mut root = first;
+        // Chains are settled (no cycles); the bound is only a safeguard.
+        for _ in 0..=total {
+            match reps[root].base() {
+                Some(b) if b < n => root = b,
+                _ => break,
+            }
+        }
+        let top = match reps[root].base() {
+            Some(b) if b < total => b,
+            _ => root,
+        };
+        add(top, &mut done, &mut out);
+        let mut cur = top;
+        loop {
+            let c = head[cur];
+            if c != NONE {
+                // The first child: it and the deltas against the same
+                // base after it.
+                cur = c as usize;
+                let mut s = c;
+                while s != NONE {
+                    add(s as usize, &mut done, &mut out);
+                    s = sibling(s as usize, &next);
+                }
+                continue;
+            }
+            // No deltas below: on to the next sibling, or up to the
+            // parent's next sibling, without writing again.
+            let mut moved = false;
+            while cur != top {
+                let sib = sibling(cur, &next);
+                if sib != NONE {
+                    cur = sib as usize;
+                    moved = true;
+                    break;
+                }
+                cur = reps[cur].base().expect("a node below the top has a base");
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+    Some(out)
+}
+
 /// `c` as the delta search sees it with the deltas chosen so far: an
 /// object that is a delta already is only a base, at its depth, and its
 /// chain ends at `root`.
 fn fix(c: &Candidate, reps: &[Rep], depths: &[u32]) -> Candidate {
-    let fixed_depth = match reps.get(c.pos) {
-        Some(Rep::PackedDelta { .. } | Rep::NewDelta { .. }) => Some(depths[c.pos]),
+    let fixed_depth = match reps.get(c.pos as usize) {
+        Some(Rep::PackedDelta { .. } | Rep::NewDelta { .. }) => {
+            std::num::NonZeroU32::new(depths[c.pos as usize] + 1)
+        }
         _ => None,
     };
-    let mut root = c.pos;
+    let mut root = c.pos as usize;
     // Chains are settled (no cycles); the bound is only a safeguard.
     for _ in 0..reps.len() {
         match reps.get(root).and_then(Rep::base) {
@@ -814,7 +997,7 @@ fn fix(c: &Candidate, reps: &[Rep], depths: &[u32]) -> Candidate {
     }
     Candidate {
         fixed_depth,
-        root,
+        root: root as u32,
         ..*c
     }
 }
@@ -978,6 +1161,7 @@ fn choose_representation(
         let Some(pos) = pack.index().lookup(id) else {
             continue;
         };
+        let first = opts.source_packs.is_some();
         let Ok(offset) = pack.index().offset_at(pos) else {
             continue;
         };
@@ -988,10 +1172,16 @@ fn choose_representation(
             continue;
         };
         if let EntryKind::Base(_) = header.kind {
+            if first {
+                return Rep::PackedWhole { pack: number, rev };
+            }
             whole.get_or_insert(Rep::PackedWhole { pack: number, rev });
             continue;
         }
         if !opts.reuse_delta {
+            if first {
+                return Rep::Whole;
+            }
             continue;
         }
         let base = match header.kind {
@@ -1003,6 +1193,9 @@ fn choose_representation(
             // A stored delta across islands is searched anew.
             if let Some(islands) = &opts.islands {
                 if !islands.allowed(islands.set_of(id), islands.set_of(&base)) {
+                    if first {
+                        return Rep::Whole;
+                    }
                     continue;
                 }
             }
@@ -1013,6 +1206,9 @@ fn choose_representation(
                     base: b as u32,
                 };
             }
+        }
+        if first {
+            return Rep::Whole;
         }
     }
     whole.unwrap_or(Rep::Whole)
@@ -1237,15 +1433,41 @@ fn compress_whole<S: ObjectSource + ?Sized>(
     };
     check_id(id, object.kind, &object.data)?;
     push_entry_header(buf, object.kind.pack_type(), object.data.len() as u64);
-    let mut z = ZlibEncoder::new(std::mem::take(buf), level);
-    z.write_all(&object.data)?;
-    *buf = z.finish()?;
+    deflate_once(&object.data, level, buf)?;
+    Ok(())
+}
+
+pub(crate) fn deflate_once(
+    data: &[u8],
+    level: Compression,
+    out: &mut Vec<u8>,
+) -> Result<(), WriteError> {
+    crate::deflate::deflate_once(data, level, out)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::limit_chains;
+    use super::{deflate_once, limit_chains};
+    use flate2::Compression;
+    use std::io::Read;
+
+    #[test]
+    fn deflate_once_round_trips() {
+        let data: Vec<u8> = (0..300_000u32)
+            .map(|i| (i % 251) as u8 ^ (i >> 9) as u8)
+            .collect();
+        for input in [&data[..], &data[..0], &data[..1]] {
+            let mut out = vec![1, 2, 3];
+            deflate_once(input, Compression::default(), &mut out).unwrap();
+            let mut back = Vec::new();
+            flate2::read::ZlibDecoder::new(&out[3..])
+                .read_to_end(&mut back)
+                .unwrap();
+            assert_eq!(back, input);
+            assert_eq!(out[..3], [1, 2, 3]);
+        }
+    }
 
     #[test]
     fn chains_without_problems_stay() {

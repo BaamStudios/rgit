@@ -7,9 +7,14 @@
 
 /// mimalloc instead of the system allocator (#596); feature `mimalloc`,
 /// on by default.
-#[cfg(feature = "mimalloc")]
+#[cfg(all(feature = "mimalloc", not(feature = "alloc-stats")))]
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL: heap::Switch = heap::Switch;
+
+/// The same, counting the heap bytes (a measuring build, see `memstat`).
+#[cfg(all(feature = "mimalloc", feature = "alloc-stats"))]
+#[global_allocator]
+static GLOBAL: memstat::Counting<heap::Switch> = memstat::Counting(heap::Switch);
 
 /// Replaces std's `eprintln!` in this crate (textual scope shadows the
 /// prelude). std writes the formatted pieces and the newline to the
@@ -103,6 +108,8 @@ mod global;
 mod grafts;
 mod grep;
 mod handoff;
+#[cfg(feature = "mimalloc")]
+mod heap;
 mod history;
 mod hooks;
 mod housekeeping;
@@ -111,6 +118,7 @@ mod interactive;
 mod large;
 mod library;
 mod maintenance;
+mod memstat;
 mod messages;
 mod modes;
 mod notes;
@@ -833,27 +841,41 @@ const UNTRIMMED_COMMANDS: &[&str] = &["am", "cherry-pick", "merge", "rebase", "r
 #[cfg(target_os = "linux")]
 const SMALL_COMMANDS: &[&str] = &[
     "add",
+    "branch",
     "check-attr",
     "check-ignore",
     "commit",
     "commit-tree",
     "config",
+    "diff",
     "diff-files",
     "diff-index",
+    "fast-import",
+    "for-each-ref",
+    "grep",
     "hash-object",
+    "log",
     "ls-files",
+    "ls-tree",
     "maintenance",
     "mktree",
     "rev-parse",
+    "show",
     "show-ref",
     "status",
     "symbolic-ref",
+    "unpack-objects",
     "update-index",
     "update-ref",
     "var",
     "version",
     "write-tree",
 ];
+
+/// Commands that read a stream and keep little of it: they take their
+/// memory from the system allocator (see `heap`).
+#[cfg(target_os = "linux")]
+const STREAMING_COMMANDS: &[&str] = &["fast-import", "unpack-objects"];
 
 /// The command `argv` runs: its first word after the global options (the
 /// value of `-C`, `-c` and the like skipped), or the command of a dashed
@@ -908,10 +930,14 @@ fn tune_huge_pages<'a>(
     argv: impl IntoIterator<Item = &'a std::ffi::OsStr> + Clone,
     env_limits_pack_memory: bool,
 ) {
-    let small = command_name(argv.clone())
-        .is_some_and(|c| SMALL_COMMANDS.contains(&c) || PACK_COMMANDS.contains(&c))
+    let command = command_name(argv.clone());
+    let small = command.is_some_and(|c| SMALL_COMMANDS.contains(&c) || PACK_COMMANDS.contains(&c))
         || env_limits_pack_memory
         || limits_pack_memory(argv);
+    #[cfg(feature = "mimalloc")]
+    if command.is_some_and(|c| STREAMING_COMMANDS.contains(&c)) {
+        heap::use_system();
+    }
     // SAFETY: prctl with integer arguments only.
     unsafe {
         let off = libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0);
@@ -1178,6 +1204,46 @@ fn run_command_line(args: Vec<String>) -> i32 {
     code
 }
 
+/// The instrumented build of `scripts/pgo-build.sh` names its raw profile
+/// after `RGIT_PROFILE_FILE` (`%p`: the process id): set when the process
+/// ends (the environment is hidden from `LLVM_PROFILE_FILE` at start).
+#[cfg(rgit_pgo)]
+fn set_profile_file() {
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn __llvm_profile_set_filename(name: *const std::ffi::c_char);
+    }
+    if let Some(name) = std::env::var_os("RGIT_PROFILE_FILE") {
+        // `+<command>.profraw` after the name: scripts/pgo-order.py groups the
+        // functions by the commands that ran them.
+        let mut name = name.as_bytes().to_vec();
+        let mut args = std::env::args().skip(1);
+        let mut command = String::new();
+        while let Some(a) = args.next() {
+            if matches!(
+                a.as_str(),
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path"
+            ) {
+                args.next();
+            } else if !a.starts_with('-') {
+                command = a;
+                break;
+            }
+        }
+        name.push(b'+');
+        name.extend(
+            command
+                .bytes()
+                .filter(|b| b.is_ascii_alphanumeric() || *b == b'-'),
+        );
+        name.extend(b".profraw");
+        if let Ok(name) = std::ffi::CString::new(name) {
+            // SAFETY: the runtime copies the name.
+            unsafe { __llvm_profile_set_filename(name.as_ptr()) }
+        }
+    }
+}
+
 fn main() {
     #[cfg(all(
         target_os = "linux",
@@ -1276,6 +1342,7 @@ fn main() {
     rgit_trace::trace_command_performance(start, &args);
     pager::finish();
     rgit_trace::trace2::atexit();
+    memstat::mark("exit");
     leave(code)
 }
 
@@ -1285,7 +1352,7 @@ fn main() {
 /// which the system takes back in one go when the process is gone. What
 /// `exit` would do besides is done here: the lock and temp files still
 /// registered are removed and the output streams flushed.
-#[cfg(all(unix, feature = "mimalloc"))]
+#[cfg(all(unix, feature = "mimalloc", not(rgit_pgo)))]
 fn leave(code: i32) -> ! {
     rgit_fs::remove_registered_files();
     let _ = rgit_fs::stdio::stdout().flush();
@@ -1297,9 +1364,13 @@ fn leave(code: i32) -> ! {
     }
 }
 
-/// [`leave`] with the system's allocator, which has no work at exit.
-#[cfg(not(all(unix, feature = "mimalloc")))]
+/// [`leave`] with the system's allocator, which has no work at exit; also
+/// in the instrumented build of `scripts/pgo-build.sh` (`--cfg rgit_pgo`),
+/// whose profile is written by an exit handler that `_exit` would skip.
+#[cfg(not(all(unix, feature = "mimalloc", not(rgit_pgo))))]
 fn leave(code: i32) -> ! {
+    #[cfg(rgit_pgo)]
+    set_profile_file();
     rgit_fs::finish_symlinks();
     rgit_fs::exit(code)
 }

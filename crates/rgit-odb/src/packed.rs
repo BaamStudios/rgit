@@ -63,6 +63,11 @@ impl PackStore {
         *self.cache.lock().unwrap_or_else(|p| p.into_inner()) = DeltaBaseCache::new(limit);
     }
 
+    /// The byte limit of the delta base cache.
+    pub fn cache_limit(&self) -> usize {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).limit()
+    }
+
     /// The underlying pack set (e.g. for reusing deltas when writing packs).
     pub fn set(&self) -> &Arc<PackSet> {
         &self.set

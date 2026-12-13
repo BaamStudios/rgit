@@ -428,8 +428,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     opts.reuse_object = reuse_object.get();
     opts.reuse_delta = reuse_delta.get() && reuse_object.get();
+    opts.release_memory = Some(release_memory);
 
     let odb = repo::odb_with_config(&setup, &config)?;
+    let cache_limit = odb.delta_base_cache_limit();
     let missing_action = match missing.borrow().as_deref() {
         // `--exclude-promisor-objects-best-effort` implies `allow-any`.
         None if best_effort.get() => Missing::AllowAny,
@@ -461,6 +463,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The objects come from a walk of revisions (where `--path-walk`
     // applies).
     let mut from_revs = false;
+    let mut included_packs: Vec<std::sync::Arc<rgit_pack::Pack>> = Vec::new();
     // The `delta` attribute matters when deltas are searched; git applies
     // it to the objects of a walk of revisions only, not to an object list.
     let search_wanted = opts.window > 0 && opts.max_depth > 0;
@@ -499,13 +502,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         cruft_mtimes = Some(selection.mtimes);
         (selection.objects, Vec::new())
     } else if let Some(follow) = stdin_packs.get() {
-        let objects = crate::housekeeping::stdin_packs::select(
+        let (objects, included) = crate::housekeeping::stdin_packs::select(
             &odb,
             &mut input,
             follow,
             unpacked.get(),
             exclude_promisor.get(),
         )?;
+        included_packs = included;
         (objects, Vec::new())
     } else if revs.get() || omit_promisor {
         from_revs = true;
@@ -519,8 +523,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if reflog.get() {
             extra.extend(crate::housekeeping::reach::all_reflog_objects(&crate::housekeeping::sources(&setup)));
         }
+        let mut index_names = std::collections::HashMap::new();
         if indexed_objects.get() {
-            extra.extend(crate::housekeeping::reach::all_index_objects(&crate::housekeeping::sources(&setup)));
+            let (ids, names) =
+                crate::housekeeping::reach::all_index_objects_named(&crate::housekeeping::sources(&setup));
+            extra.extend(ids);
+            index_names = names;
         }
         for id in extra {
             if odb.contains(&id) {
@@ -532,7 +540,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // Tips from `--all`, `--reflog` and `--indexed-objects`, as opposed
         // to the revisions read next.
         let from_sets: Vec<ObjectId> = tips.iter().map(|t| t.id).collect();
-        let mut tip_names = std::collections::HashMap::new();
+        let mut tip_names = index_names;
         read_revs(
             &mut input,
             &repo,
@@ -584,8 +592,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 (true, false) => pw::LeaveOut::Objects(odb.promisor_objects()),
                 (true, true) => pw::LeaveOut::BestEffort(&in_promisor_packs),
             },
+            release: Some(release_memory),
         };
         haves = tips.iter().filter(|t| t.exclude).map(|t| t.id).collect();
+        // The walk reads many trees; a part of the usual cache serves it as
+        // well (set back to the whole when the walk is over).
+        odb.set_delta_base_cache_limit(cache_limit.min(WALK_CACHE));
         wants = tips.iter().filter(|t| !t.exclude).map(|t| t.id).collect();
         let (mut listed, bases) = pw::enumerate_with(&source, hash, &tips, &walk)
             .map_err(|e| Die::Fatal(e.to_string()))?;
@@ -761,10 +773,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             out.extend(listed.iter().filter(|o| by_id.contains_key(&o.id)).copied());
             out
         }
-        None => pw::pack_order(&listed, &pw::tag_targets(repo.source, &listed)),
+        None => {
+            let tag_map = pw::tag_targets(repo.source, &listed);
+            pw::pack_order_tagged(&listed, &tag_map, &tagged_objects(&repo))
+        }
     };
     // The ordered copy is all the writing needs.
     drop(listed);
+    // What the walk read of the trees is not needed again.
+    odb.set_delta_base_cache_limit(cache_limit);
     // Pack reuse: the objects sent verbatim come first, in the order of
     // the bitmapped pack, followed by the others in their usual order.
     if !reused.order.is_empty() {
@@ -810,6 +827,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
+    if stdin_packs.get().is_some() {
+        // An object is taken from the first of the named packs that has it.
+        opts.source_packs = Some(included_packs.iter().map(|p| p.path().to_path_buf()).collect());
+    }
     let write_region = rgit_trace::trace2::region("pack-objects", "write-pack-file", true);
     let summaries = if stdout.get() {
         let mut out = BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
@@ -1729,8 +1750,121 @@ impl Skip {
     }
 }
 
+/// Bytes of the delta base cache the walk of `--revs` keeps: it reads each
+/// tree once or twice, and more only holds memory (the full cache is set
+/// again for the writing).
+const WALK_CACHE: usize = 32 << 20;
+
 /// `--include-tag`: annotated tags under `refs/tags/` whose target
 /// (through any further tags) is packed, with the tags in between.
+/// What the references under `refs/tags/` point to, and what that peels to: the
+/// objects git writes ahead of the others.
+/// Give the allocator's free pages back: the walk and the search leave
+/// much freed memory behind that the next phase would otherwise keep
+/// next to its own.
+pub(crate) fn release_memory() {
+    tune_allocator();
+    #[cfg(feature = "mimalloc")]
+    // SAFETY: `mi_collect` may be called at any time.
+    unsafe {
+        libmimalloc_sys::mi_collect(true);
+    }
+    drop_code_pages();
+}
+
+/// Let go of the pages of the program's code that are mapped but not in
+/// use: the kernel maps the pages around each one it faults in, so a run
+/// of a second or two ends up with several MB of code resident that it
+/// does not use (git has about 2 MB). The pages in use are faulted in
+/// again from the page cache at once.
+#[cfg(target_os = "linux")]
+fn drop_code_pages() {
+    static RANGES: std::sync::OnceLock<Vec<(usize, usize)>> = std::sync::OnceLock::new();
+    let ranges = RANGES.get_or_init(|| {
+        let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else {
+            return Vec::new();
+        };
+        // The read-only mappings of files (the program, libc, ...) that
+        // hold no written page (`Anonymous: 0`; a relocated table does).
+        let mut out = Vec::new();
+        let mut current: Option<(usize, usize)> = None;
+        for line in smaps.lines() {
+            let mut f = line.split_whitespace();
+            let first = f.next().unwrap_or("");
+            if first.contains('-') && !first.ends_with(':') {
+                current = None;
+                let perms = f.next().unwrap_or("");
+                let path = f.nth(3);
+                if (perms.starts_with("r-x") || perms.starts_with("r--"))
+                    && perms.ends_with('p')
+                    && path.is_some_and(|p| p.starts_with('/'))
+                    && let Some((a, b)) = first.split_once('-')
+                    && let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16))
+                {
+                    current = Some((a, b));
+                }
+            } else if first == "Anonymous:" {
+                if let (Some(range), Some("0")) = (current.take(), f.next()) {
+                    out.push(range);
+                }
+            }
+        }
+        out
+    });
+    for &(a, b) in ranges {
+        // SAFETY: the range is a read-only mapping of the executable's
+        // own file; dropped pages are read from the file again.
+        unsafe {
+            libc::madvise(a as *mut libc::c_void, b - a, libc::MADV_DONTNEED);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn drop_code_pages() {}
+
+/// mimalloc purges the pages it no longer uses after a delay, but with
+/// its option unset (as `main` leaves it) the large blocks of the delta
+/// search stay around. Purging at once (the delay 0) kept the peak of
+/// `git.git` and `gitea.git` with all threads about 80 MB lower than the
+/// delay 10 did, without a change in time.
+pub(crate) fn tune_allocator() {
+    #[cfg(feature = "mimalloc")]
+    // SAFETY: option 15 is `purge_delay` in mimalloc 2.x and 3.x.
+    unsafe {
+        const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+        if libmimalloc_sys::mi_version() / 10000 >= 2 {
+            libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
+        }
+    }
+}
+
+fn tagged_objects(repo: &Repo<'_>) -> rgit_hash::OidSet {
+    let mut out = rgit_hash::OidSet::default();
+    let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {
+        return out;
+    };
+    for item in items {
+        let IterItem::Ref(r) = item else { continue };
+        let Some(mut id) = r.oid else { continue };
+        out.insert(id);
+        for _ in 0..64 {
+            let Ok(Some(o)) = pw::ObjectSource::read(&repo.source, &id) else {
+                break;
+            };
+            if o.kind != ObjectKind::Tag {
+                break;
+            }
+            match rgit_object::Tag::parse(repo.hash, &o.data).and_then(|t| t.object()) {
+                Ok(next) => id = next,
+                Err(_) => break,
+            }
+        }
+        out.insert(id);
+    }
+    out
+}
+
 fn add_tags(repo: &Repo<'_>, listed: &mut Vec<ListedObject>) {
     let mut have: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
     let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {

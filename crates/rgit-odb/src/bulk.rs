@@ -22,10 +22,10 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::Compression;
-use flate2::write::ZlibEncoder;
 use rgit_fs::{PACK_PREFIX, TempFile};
 use rgit_hash::{HashKind, Hasher, ObjectId, object_hasher};
 use rgit_object::ObjectKind;
+use rgit_pack::deflate::Deflater;
 use rgit_pack::index_pack::{IndexVersion, IndexedObject, IndexedPack};
 
 use crate::Error;
@@ -158,28 +158,34 @@ impl Bulk {
                 crc: &mut crc,
                 written: &mut written,
             };
-            w.write_all(&entry_header(kind, size)).map_err(io_err)?;
-            let mut z = ZlibEncoder::new(&mut w, level);
-            let mut buf = vec![0u8; 64 * 1024];
+            // Fed as git feeds a streamed pack entry: the header leads the
+            // 16 KiB output buffer, the content goes in pieces of 16 KiB
+            // without a flush and the end is asked for once it has been read.
+            const PIECE: usize = 16 * 1024;
+            let mut z = Deflater::carrying(level, PIECE, &entry_header(kind, size));
+            let mut buf = vec![0u8; PIECE];
             let mut left = size;
             while left > 0 {
-                let want = left.min(buf.len() as u64) as usize;
-                let n = match reader.read(&mut buf[..want]) {
-                    Ok(0) => {
-                        return Err(io_err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "short read while writing object",
-                        )));
+                let want = left.min(PIECE as u64) as usize;
+                let mut got = 0;
+                while got < want {
+                    match reader.read(&mut buf[got..want]) {
+                        Ok(0) => {
+                            return Err(io_err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "short read while writing object",
+                            )));
+                        }
+                        Ok(n) => got += n,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(e) => return Err(io_err(e)),
                     }
-                    Ok(n) => n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(io_err(e)),
-                };
-                hasher.update(&buf[..n]);
-                z.write_all(&buf[..n]).map_err(io_err)?;
-                left -= n as u64;
+                }
+                hasher.update(&buf[..want]);
+                z.feed(&buf[..want], &mut w).map_err(io_err)?;
+                left -= want as u64;
             }
-            z.finish().map_err(io_err)?;
+            z.finish(&[], &mut w).map_err(io_err)?;
         }
         let oid = hasher.finalize()?;
         if self.seen.contains(&oid) || exists(&oid) {

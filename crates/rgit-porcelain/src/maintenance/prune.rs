@@ -135,6 +135,7 @@ pub fn prune(
         .chain(options.heads.iter().copied())
         .collect();
     walk.walk(&strict, false)?;
+    walk.set_tip_names(roots.names.clone());
     walk.walk(&roots.weak, true)?;
     check()?;
 

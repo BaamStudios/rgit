@@ -148,7 +148,11 @@ impl Geometric {
             let rolled = &packs[..*split];
             let mut ids: Vec<ObjectId> = Vec::new();
             let mut seen: HashSet<ObjectId> = HashSet::new();
-            for (p, _) in rolled.iter().rev() {
+            // `pack-objects --stdin-packs` takes the packs newest first.
+            let mut in_order: Vec<std::sync::Arc<rgit_pack::Pack>> =
+                rolled.iter().map(|(p, _)| p.clone()).collect();
+            store::newest_first(&mut in_order);
+            for p in &in_order {
                 let index = p.index();
                 let mut by_offset: Vec<(u64, u32)> = (0..index.len())
                     .filter_map(|pos| index.offset_at(pos).ok().map(|off| (off, pos)))
@@ -185,11 +189,12 @@ impl Geometric {
             }
             let described = rgit_pack::write::describe(odb, kind, &ids)
                 .map_err(|e| Error::fatal(e.to_string()))?;
-            let ordered = rgit_pack::write::pack_order(
-                &described,
-                &rgit_pack::write::tag_targets(odb, &described),
-            );
-            let written = store::write_packs(odb, pack_dir, &ordered, opts, self.size_limit)?;
+            let mut described = described;
+            super::reach::name_by_walk(odb, &mut described);
+            let ordered = super::reach::git_pack_order(odb, &described);
+            let opts =
+                opts.with_source_packs(in_order.iter().map(|p| p.path().to_path_buf()).collect());
+            let written = store::write_packs(odb, pack_dir, &ordered, &opts, self.size_limit)?;
             if written.is_empty() {
                 continue;
             }

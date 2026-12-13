@@ -441,7 +441,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
     if show_progress {
         super::pack_objects::show_enumerated(&listed, &bases);
     }
-    let ordered = pw::pack_order(&listed, &pw::tag_targets(&odb, &listed));
+    let ordered = rgit_porcelain::maintenance::reach::git_pack_order(&odb, &listed);
     let packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
 
     let write = |out: &mut dyn Write| -> Result<pw::PackSummary, Die> {

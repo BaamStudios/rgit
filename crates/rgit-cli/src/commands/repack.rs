@@ -300,6 +300,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None => None,
     };
     let mut opts = store::PackOptions::from_config(&config)?;
+    // `--window`, `--window-memory` and `--threads` go to the pack-objects
+    // that writes the pack.
+    if let Some(v) = window.borrow().as_deref() {
+        if let Ok(n) = rgit_config::value::parse_int(v.as_bytes(), rgit_config::value::IntWidth::I32) {
+            opts.write.window = n.max(0) as usize;
+        }
+    }
+    if let Some(v) = window_memory.borrow().as_deref() {
+        if let Ok(n) = rgit_config::value::parse_int(v.as_bytes(), rgit_config::value::IntWidth::U64) {
+            opts.write.window_memory = n.max(0) as u64;
+        }
+    }
+    if let Some(v) = threads.borrow().as_deref() {
+        if let Ok(n) = rgit_config::value::parse_int(v.as_bytes(), rgit_config::value::IntWidth::I32) {
+            opts.write.threads = n.max(0) as usize;
+        }
+    }
     opts.write.reuse_delta = !no_reuse_delta.get() && !no_reuse_object.get();
     opts.write.reuse_object = !no_reuse_object.get();
     if let Some(d) = depth.borrow().as_deref() {
@@ -522,7 +539,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let walk = &selection.walk;
     let chosen = selection.chosen();
     let promisor_name = selection.promisor_pack.clone();
-    let mut ordered = rgit_pack::write::pack_order(chosen, &selection.tag_targets(&odb));
+    let mut ordered =
+        rgit_pack::write::pack_order_tagged(chosen, &selection.tag_targets(&odb), &selection.tagged);
     if opts.write.window > 0 && opts.write.max_depth > 0 {
         crate::housekeeping::delta_attr::mark(ctx, &setup, &odb, kind, &mut ordered)?;
     }
@@ -996,6 +1014,7 @@ fn cruft_only_reachable(
     })?;
     let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
     walk.walk(&strict, false)?;
+    walk.set_tip_names(roots.names.clone());
     walk.walk(&roots.weak, true)?;
     let loose: HashSet<ObjectId> = store::loose_objects(objects_dir, kind)
         .into_iter()

@@ -378,53 +378,113 @@ pub struct Prehashed {
 struct Prehash {
     stat: rgit_index::Stat,
     id: rgit_hash::ObjectId,
-    /// The content, kept for an object no store had.
-    data: Option<Vec<u8>>,
-    stats: rgit_convert::Stats,
+    /// The blob has been stored (by the thread that hashed it).
+    stored: bool,
 }
 
-/// Content kept by [`Prehashed::compute`] for objects still to be
-/// written, at most.
-const PREHASH_KEEP: usize = 64 << 20;
+/// Files above this size are left to the one-by-one path: the threads
+/// hold a file each while they hash and store it.
+const PREHASH_FILE_MAX: u64 = 1 << 20;
+
+/// Files between two calls of the `trim` function of [`Prehashed::compute`].
+const TRIM_EVERY: usize = 512;
+
+/// What the content conversion of a path comes to, as far as it is known
+/// without the content: whether the blob is the file as it is depends on
+/// what [`Stats`](rgit_convert::Stats) of the file say.
+#[derive(Clone, Copy, Debug)]
+pub struct KeepPlan {
+    mode: rgit_convert::eol::Mode,
+    crlf: bool,
+}
+
+impl KeepPlan {
+    /// The plan for `path`: `None` when a filter driver, `ident` or an
+    /// encoding may change the content.
+    pub fn of<O, I>(
+        conv: &crate::worktree_content::Converter<O, I>,
+        path: &[u8],
+    ) -> Option<KeepPlan>
+    where
+        O: std::ops::Deref<Target = rgit_odb::ObjectDatabase>,
+        I: std::ops::Deref<Target = Index>,
+    {
+        let c = conv.conversion(path);
+        (conv.driver(&c).is_none()
+            && !c.attrs.ident
+            && c.attrs.encoding == rgit_convert::EncodingAttr::None)
+            .then_some(KeepPlan {
+                mode: c.eol.mode,
+                crlf: c.eol.crlf,
+            })
+    }
+
+    /// Whether a file with these `stats` is stored as it is.
+    #[must_use]
+    pub fn unchanged(&self, stats: &rgit_convert::Stats) -> bool {
+        use rgit_convert::eol::Mode as EolMode;
+        self.mode == EolMode::Off
+            || (self.mode == EolMode::Auto && stats.is_binary())
+            || (stats.crlf == 0 && (!self.crlf || stats.lone_lf == 0))
+    }
+}
 
 impl Prehashed {
     /// Hashes the regular files at `jobs` (paths below `root`) on up to
-    /// `threads` threads. Files above `core.bigFileThreshold` and anything
-    /// that fails are left out.
+    /// `threads` threads and stores their blobs, for each file whose
+    /// conversion (`plans`, one per job) leaves it as it is. A thread
+    /// holds one file at a time. Files above `core.bigFileThreshold`,
+    /// files that need conversion and anything that fails are left out.
     #[must_use]
     pub fn compute(
         odb: &rgit_odb::ObjectDatabase,
         root: &Path,
         jobs: &[&[u8]],
+        plans: &[Option<KeepPlan>],
         threads: usize,
+        trim: &(dyn Fn() + Sync),
     ) -> Prehashed {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let kept = AtomicUsize::new(0);
-        let one = |path: &[u8]| -> Option<Prehash> {
+        trim();
+        let one = |i: usize| -> Option<Prehash> {
+            let path = jobs[i];
+            let plan = plans.get(i).copied().flatten()?;
             let full = os_path(root, path);
             let meta = std::fs::symlink_metadata(&full).ok()?;
-            if !meta.file_type().is_file() || odb.is_big(meta.len()) {
+            if !meta.file_type().is_file()
+                || odb.is_big(meta.len())
+                || meta.len() > PREHASH_FILE_MAX
+            {
                 return None;
             }
             let data = std::fs::read(&full).ok()?;
-            let id = rgit_hash::hash_object(odb.hash_kind(), "blob", &data).ok()?;
             let stats = rgit_convert::Stats::new(&data);
-            // Kept for the write unless the object is known to be there
-            // (the write itself checks for certain): a new object does
-            // not cost a look at the pack directory and its fan-out
-            // directory here and again there.
-            let keep = !odb.contains_cached(&id)
-                && kept.fetch_add(data.len(), Ordering::Relaxed) + data.len() <= PREHASH_KEEP;
+            if !plan.unchanged(&stats) {
+                return None;
+            }
+            let id = rgit_hash::hash_object(odb.hash_kind(), "blob", &data).ok()?;
+            // The write itself checks for certain whether the object is
+            // there.
+            let stored = odb.contains_cached(&id)
+                || odb
+                    .write_hashed(id, rgit_object::ObjectKind::Blob, &data)
+                    .is_ok();
             Some(Prehash {
                 stat: rgit_worktree::stat::stat_at(root, path, &meta),
                 id,
-                data: keep.then_some(data),
-                stats,
+                stored,
             })
         };
         let threads = threads.clamp(1, jobs.len().max(1));
         let results: Vec<Option<Prehash>> = if threads <= 1 {
-            jobs.iter().map(|p| one(p)).collect()
+            (0..jobs.len())
+                .map(|i| {
+                    if i > 0 && i % TRIM_EVERY == 0 {
+                        trim();
+                    }
+                    one(i)
+                })
+                .collect()
         } else {
             // Small batches handed out in turn: the files worth hashing are
             // not spread evenly (new files come last).
@@ -443,10 +503,13 @@ impl Prehashed {
                                 if start >= jobs.len() {
                                     break;
                                 }
+                                if start > 0 && start % TRIM_EVERY < BATCH {
+                                    trim();
+                                }
                                 let end = (start + BATCH).min(jobs.len());
-                                for (i, p) in jobs[start..end].iter().enumerate() {
-                                    if let Some(h) = one(p) {
-                                        out.push((start + i, h));
+                                for i in start..end {
+                                    if let Some(h) = one(i) {
+                                        out.push((i, h));
                                     }
                                 }
                             }
@@ -586,25 +649,10 @@ where
                 None
             } else {
                 let conv = converter().map_err(EntryError::Converter)?;
-                let c = conv.conversion(path);
-                let plan = c.eol;
-                use rgit_convert::eol::Mode as EolMode;
-                let unchanged = conv.driver(&c).is_none()
-                    && !c.attrs.ident
-                    && c.attrs.encoding == rgit_convert::EncodingAttr::None
-                    && (plan.mode == EolMode::Off
-                        || (plan.mode == EolMode::Auto && h.stats.is_binary())
-                        || (h.stats.crlf == 0 && (!plan.crlf || h.stats.lone_lf == 0)));
-                if !unchanged {
-                    None
-                } else if !write {
-                    Some(h.id)
-                } else if let Some(data) = &h.data {
-                    Some(
-                        odb.write_hashed(h.id, ObjectKind::Blob, data)
-                            .map_err(|e| EntryError::Read(insert_failure(&e, &shown), None))?,
-                    )
-                } else if odb.freshen(&h.id) {
+                // (A file that needs conversion was left out of the hashing
+                // ahead.)
+                if KeepPlan::of(&conv, path).is_some() && (!write || h.stored || odb.freshen(&h.id))
+                {
                     Some(h.id)
                 } else {
                     None

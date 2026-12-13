@@ -18,7 +18,7 @@
 //! an incomplete picture of what is reachable would lose data. Reflog
 //! and index entries whose objects are gone are skipped, as git does.
 
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rgit_hash::{HashKind, ObjectId};
@@ -26,7 +26,7 @@ use rgit_index::{Index, ReadOptions};
 use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_odb::ObjectDatabase;
 use rgit_pack::bitmap::name_hash_v1_continue;
-use rgit_pack::write::{ListedObject, name_hash as name_hash_of};
+use rgit_pack::write::ListedObject;
 use rgit_refs::files::FilesStore;
 use rgit_refs::reflog::FilesReflog;
 use rgit_refs::{IterItem, IterOptions, RefStore};
@@ -109,12 +109,16 @@ pub struct Roots {
     pub refs: Vec<(String, ObjectId)>,
     /// Reflog and index entries (skipped when their object is gone).
     pub weak: Vec<ObjectId>,
+    /// The paths the objects of the index are found under (the first
+    /// path of each): they order the delta search.
+    pub names: std::collections::HashMap<ObjectId, Vec<u8>>,
 }
 
 /// Collect the starting points of the repository.
 pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
     let mut refs = Vec::new();
     let mut weak = Vec::new();
+    let mut names = std::collections::HashMap::new();
     collect_refs(
         sources,
         &mut |name, id, _| refs.push((name, id)),
@@ -136,10 +140,10 @@ pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRe
                     }
                 }
             }
-            index_objects(sources, &wt.index, Some(odb), &mut weak);
+            index_objects(sources, &wt.index, Some(odb), &mut weak, Some(&mut names));
         },
     )?;
-    let mut out = Roots { refs, weak };
+    let mut out = Roots { refs, weak, names };
     if sources.paranoia {
         if let Some((name, _)) = out.refs.iter().find(|(_, id)| !odb.contains(id)) {
             return Err(BadRef::Missing(name.clone()));
@@ -162,6 +166,84 @@ pub fn ref_tips(sources: &Sources<'_>) -> Result<Vec<(ObjectId, rgit_refs::Peele
         &mut |_| {},
     )?;
     Ok(out)
+}
+
+/// Add what the tag reference `id` points to, and what that peels to.
+fn add_tagged(
+    out: &mut rgit_hash::OidSet,
+    odb: &ObjectDatabase,
+    id: ObjectId,
+    peeled: rgit_refs::Peeled,
+) {
+    out.insert(id);
+    let mut id = id;
+    match peeled {
+        rgit_refs::Peeled::NotTag => {}
+        rgit_refs::Peeled::Tag(p) => {
+            out.insert(p);
+        }
+        rgit_refs::Peeled::Unknown => {
+            for _ in 0..64 {
+                let Ok(Some(o)) = odb.read(&id) else { break };
+                if o.kind != ObjectKind::Tag {
+                    break;
+                }
+                match rgit_object::Tag::parse(odb.hash_kind(), &o.data).and_then(|t| t.object()) {
+                    Ok(next) => id = next,
+                    Err(_) => break,
+                }
+            }
+            out.insert(id);
+        }
+    }
+}
+
+/// What the references under `refs/tags/` point to, and what that peels
+/// to: git writes these objects ahead of the others.
+pub fn tagged_objects(sources: &Sources<'_>, odb: &ObjectDatabase) -> rgit_hash::OidSet {
+    let mut out = rgit_hash::OidSet::default();
+    let _ = collect_refs(
+        sources,
+        &mut |name, id, peeled| {
+            if name.starts_with("refs/tags/") {
+                add_tagged(&mut out, odb, id, peeled);
+            }
+        },
+        &mut |_| {},
+    );
+    out
+}
+
+/// [`tagged_objects`] for the repository the object directory of `odb`
+/// belongs to (`<common dir>/objects`); `None` when its references cannot
+/// be found there.
+pub fn tagged_objects_of(odb: &ObjectDatabase) -> Option<rgit_hash::OidSet> {
+    let common = odb.loose().objects_dir().parent()?;
+    if !common.join("refs").is_dir() && !common.join("reftable").is_dir() {
+        return None;
+    }
+    let store = FilesStore::new(common, odb.hash_kind());
+    let mut out = rgit_hash::OidSet::default();
+    for item in store.iter(&IterOptions::prefix("refs/tags/")).ok()? {
+        if let IterItem::Ref(r) = item {
+            if let Some(id) = r.oid {
+                add_tagged(&mut out, odb, id, r.peeled);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `objects` in the order git writes a pack in (see
+/// [`rgit_pack::write::pack_order_tagged`]), for the references of the
+/// repository `odb` belongs to; without them, the annotated tags among
+/// `objects` stand for the tag references.
+pub fn git_pack_order(odb: &ObjectDatabase, objects: &[ListedObject]) -> Vec<ListedObject> {
+    let targets = rgit_pack::write::tag_targets(odb, objects);
+    match tagged_objects_of(odb) {
+        Some(tagged) => rgit_pack::write::pack_order_tagged(objects, &targets, &tagged),
+        None => rgit_pack::write::pack_order(objects, &targets),
+    }
 }
 
 /// Calls `each_ref` for the `HEAD` and the references of every worktree
@@ -270,9 +352,22 @@ pub fn pruned_reflogs(sources: &Sources<'_>, odb: &ObjectDatabase) -> Vec<String
 pub fn all_index_objects(sources: &Sources<'_>) -> Vec<ObjectId> {
     let mut out = Vec::new();
     for wt in &sources.worktrees {
-        index_objects(sources, &wt.index, None, &mut out);
+        index_objects(sources, &wt.index, None, &mut out, None);
     }
     out
+}
+
+/// [`all_index_objects`] with the path each object is found under (the
+/// first one for an object met twice).
+pub fn all_index_objects_named(
+    sources: &Sources<'_>,
+) -> (Vec<ObjectId>, std::collections::HashMap<ObjectId, Vec<u8>>) {
+    let mut out = Vec::new();
+    let mut names = std::collections::HashMap::new();
+    for wt in &sources.worktrees {
+        index_objects(sources, &wt.index, None, &mut out, Some(&mut names));
+    }
+    (out, names)
 }
 
 /// Reflogs: the shared ones once (from the main worktree), the
@@ -310,13 +405,20 @@ fn index_objects(
     path: &Path,
     odb: Option<&ObjectDatabase>,
     out: &mut Vec<ObjectId>,
+    mut names: Option<&mut std::collections::HashMap<ObjectId, Vec<u8>>>,
 ) {
     let Some(index) = (sources.read_index)(path, sources.kind, odb) else {
         return;
     };
+    let mut name = |id: ObjectId, path: &[u8]| {
+        if let Some(n) = names.as_deref_mut() {
+            n.entry(id).or_insert_with(|| path.to_vec());
+        }
+    };
     for e in index.entries() {
         if !e.mode.is_gitlink() {
             out.push(e.id);
+            name(e.id, e.path());
         }
     }
     if let Some(tree) = index.cache_tree() {
@@ -333,6 +435,7 @@ fn index_objects(
         for (mode, id) in r.stages.iter().flatten() {
             if mode & 0o170000 != 0o160000 {
                 out.push(*id);
+                name(*id, &r.path);
             }
         }
     }
@@ -393,6 +496,8 @@ struct Queued {
     id: ObjectId,
     tree: ObjectId,
     parents: Vec<ObjectId>,
+    /// Missing objects below it are skipped.
+    lenient: bool,
 }
 
 /// Marks reachable objects.
@@ -426,6 +531,12 @@ pub struct Walk<'a> {
     pub strict_parents: bool,
     /// Objects read, to let go of the pages of the packs now and then.
     reads: std::cell::Cell<u32>,
+    /// Tips listed without a path (position in `listed`): the first path
+    /// a commit's tree has them under names them.
+    unnamed: std::collections::HashMap<ObjectId, usize>,
+    /// The paths index blobs are found under, for the order of
+    /// the delta search.
+    tip_names: std::collections::HashMap<ObjectId, Vec<u8>>,
 }
 
 impl<'a> Walk<'a> {
@@ -443,7 +554,14 @@ impl<'a> Walk<'a> {
             seq: 0,
             strict_parents: false,
             reads: std::cell::Cell::new(0),
+            unnamed: Default::default(),
+            tip_names: Default::default(),
         }
+    }
+
+    /// The paths objects named as tips are found under (index entries).
+    pub fn set_tip_names(&mut self, names: std::collections::HashMap<ObjectId, Vec<u8>>) {
+        self.tip_names = names;
     }
 
     /// Let go of the pages of the packs read through so far: the walk
@@ -483,6 +601,9 @@ impl<'a> Walk<'a> {
             self.tag_targets.insert(id, target);
         }
         // No path: the delta search orders these by type and size.
+        if kind == ObjectKind::Blob {
+            self.unnamed.insert(id, self.listed.len());
+        }
         self.listed.push(ListedObject::new(id, kind));
         self.bitmap_names.push(0);
     }
@@ -495,6 +616,7 @@ impl<'a> Walk<'a> {
             kind,
             name_hash,
             no_delta: false,
+            phase: Default::default(),
         });
         self.bitmap_names.push(full);
     }
@@ -535,15 +657,39 @@ impl<'a> Walk<'a> {
             id,
             tree,
             parents,
+            lenient: false,
         })
     }
 
     /// Mark everything reachable from `tips`. With `lenient`, missing
     /// objects are skipped; otherwise they are fatal.
     pub fn walk(&mut self, tips: &[ObjectId], lenient: bool) -> Result<(), Error> {
+        let tips: Vec<(ObjectId, bool)> = tips.iter().map(|&t| (t, lenient)).collect();
+        self.walk_tips(&tips)
+    }
+
+    /// Mark everything reachable from `strict` tips (missing objects are
+    /// fatal) and `weak` ones (they are skipped), in one walk: all the
+    /// commits newest first, as git walks all its tips at once.
+    pub fn walk_strict_and_weak(
+        &mut self,
+        strict: &[ObjectId],
+        weak: &[ObjectId],
+    ) -> Result<(), Error> {
+        let tips: Vec<(ObjectId, bool)> = strict
+            .iter()
+            .map(|&t| (t, false))
+            .chain(weak.iter().map(|&t| (t, true)))
+            .collect();
+        self.walk_tips(&tips)
+    }
+
+    fn walk_tips(&mut self, tips: &[(ObjectId, bool)]) -> Result<(), Error> {
         let mut queue: BinaryHeap<Queued> = BinaryHeap::new();
-        let mut trees: Vec<ObjectId> = Vec::new();
-        for &tip in tips {
+        // Tags, blobs and trees named as tips are listed after the commits,
+        // in the order met.
+        let mut named: Vec<(ObjectId, ObjectKind, Option<ObjectId>, bool)> = Vec::new();
+        for &(tip, lenient) in tips {
             let mut id = tip;
             loop {
                 if !self.seen.insert(id) {
@@ -553,7 +699,8 @@ impl<'a> Walk<'a> {
                 // large).
                 if let Ok(Some(h)) = self.odb.header(&id) {
                     if h.kind == ObjectKind::Blob {
-                        self.list(id, ObjectKind::Blob, None);
+                        self.seen.remove(&id);
+                        named.push((id, ObjectKind::Blob, None, lenient));
                         break;
                     }
                 }
@@ -566,24 +713,26 @@ impl<'a> Walk<'a> {
                 };
                 match o.kind {
                     ObjectKind::Commit => {
-                        let q = self.queue_commit(id, &o.data)?;
+                        let mut q = self.queue_commit(id, &o.data)?;
+                        q.lenient = lenient;
                         queue.push(q);
                         break;
                     }
                     ObjectKind::Tree => {
                         self.seen.remove(&id);
-                        trees.push(id);
+                        named.push((id, ObjectKind::Tree, None, lenient));
                         break;
                     }
                     ObjectKind::Blob => {
-                        self.list(id, ObjectKind::Blob, None);
+                        self.seen.remove(&id);
+                        named.push((id, ObjectKind::Blob, None, lenient));
                         break;
                     }
                     ObjectKind::Tag => {
                         let target = Tag::parse(self.hash, &o.data)
                             .and_then(|t| t.object())
                             .map_err(|_| Error::fatal(msg::bad_object(&id.to_hex())))?;
-                        self.list(id, ObjectKind::Tag, Some(target));
+                        named.push((id, ObjectKind::Tag, Some(target), lenient));
                         id = target;
                     }
                 }
@@ -592,13 +741,18 @@ impl<'a> Walk<'a> {
         let mut commit_trees = Vec::new();
         while let Some(q) = queue.pop() {
             self.list(q.id, ObjectKind::Commit, None);
-            commit_trees.push(q.tree);
+            commit_trees.push((q.tree, q.lenient));
+            let lenient = q.lenient;
             for p in q.parents {
                 if !self.seen.insert(p) {
                     continue;
                 }
                 let parsed = match self.read(&p) {
-                    Some(o) if o.kind == ObjectKind::Commit => Some(self.queue_commit(p, &o.data)?),
+                    Some(o) if o.kind == ObjectKind::Commit => {
+                        let mut pq = self.queue_commit(p, &o.data)?;
+                        pq.lenient = lenient;
+                        Some(pq)
+                    }
                     _ => None,
                 };
                 match parsed {
@@ -615,11 +769,27 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        for t in commit_trees {
-            self.walk_tree(t, lenient, true)?;
+        // As git lists them: a tree named as a tip with what is in it.
+        for (id, kind, target, lenient) in named {
+            let name = self.tip_names.get(&id).cloned().unwrap_or_default();
+            match kind {
+                ObjectKind::Tree => self.walk_tree(id, b"", lenient, false)?,
+                ObjectKind::Blob => {
+                    // Met in a tree of an earlier tip: listed there.
+                    if self.seen.insert(id) {
+                        if name.is_empty() {
+                            self.list(id, kind, target);
+                        } else {
+                            self.foreign.insert(id);
+                            self.list_named(id, kind, name_hash_v1_continue(0, &name), 0);
+                        }
+                    }
+                }
+                _ => self.list(id, kind, target),
+            }
         }
-        for t in trees {
-            self.walk_tree(t, lenient, false)?;
+        for (t, lenient) in commit_trees {
+            self.walk_tree(t, b"", lenient, true)?;
         }
         self.release_pages();
         Ok(())
@@ -628,7 +798,13 @@ impl<'a> Walk<'a> {
     /// Mark `root` and everything below it: depth first, entries in tree
     /// order (as `git rev-list --objects` lists them). `of_commit`: the
     /// root tree of a commit (else everything marked is foreign).
-    fn walk_tree(&mut self, root: ObjectId, lenient: bool, of_commit: bool) -> Result<(), Error> {
+    fn walk_tree(
+        &mut self,
+        root: ObjectId,
+        name: &[u8],
+        lenient: bool,
+        of_commit: bool,
+    ) -> Result<(), Error> {
         if !self.seen.insert(root) {
             self.met_seen(&root, of_commit);
             return Ok(());
@@ -636,13 +812,31 @@ impl<'a> Walk<'a> {
         let Some(data) = self.read_tree(root, lenient)? else {
             return Ok(());
         };
-        self.list_tree(root, 0, 0, of_commit);
+        let root_hash = name_hash_v1_continue(0, name);
+        if !of_commit && name.is_empty() {
+            self.unnamed.insert(root, self.listed.len());
+        }
+        self.list_tree(
+            root,
+            root_hash,
+            if of_commit { root_hash } else { 0 },
+            of_commit,
+        );
         // Entries are listed with the hash of their name, which orders the
         // delta search (`git repack` packs with names too), and with the
         // bitmap name hash of their path. Per tree: its id, content, how
         // far it is walked, and the bitmap name hash of its path
         // continued by `/` (0 for a root tree).
-        let mut stack = vec![(root, data, 0usize, 0u32)];
+        let mut stack = vec![(
+            root,
+            data,
+            0usize,
+            if name.is_empty() {
+                0
+            } else {
+                name_hash_v1_continue(root_hash, b"/")
+            },
+        )];
         while let Some((tree, data, pos, prefix)) = stack.last_mut() {
             let mut iter = TreeIter::new(self.hash, &data[*pos..]);
             let Some(entry) = iter.next() else {
@@ -663,16 +857,15 @@ impl<'a> Walk<'a> {
                 _ => false,
             };
             let oid = e.oid;
+            let name_hash = name_hash_v1_continue(*prefix, e.name);
             if !self.seen.insert(oid) {
                 self.met_seen(&oid, of_commit);
+                if let Some(i) = self.unnamed.remove(&oid) {
+                    self.listed[i].name_hash = name_hash;
+                }
                 continue;
             }
-            let name_hash = name_hash_of(e.name);
-            let full = if of_commit {
-                name_hash_v1_continue(*prefix, e.name)
-            } else {
-                0
-            };
+            let full = if of_commit { name_hash } else { 0 };
             if !is_tree {
                 if !of_commit {
                     self.foreign.insert(oid);
@@ -684,7 +877,7 @@ impl<'a> Walk<'a> {
                 continue;
             };
             self.list_tree(oid, name_hash, full, of_commit);
-            stack.push((oid, sub, 0, name_hash_v1_continue(full, b"/")));
+            stack.push((oid, sub, 0, name_hash_v1_continue(name_hash, b"/")));
         }
         Ok(())
     }
@@ -715,5 +908,84 @@ impl<'a> Walk<'a> {
             }
             _ => Err(Error::fatal(msg::unable_to_read_tree(&id.to_hex()))),
         }
+    }
+}
+
+/// Gives the trees and blobs the path they have in the listed commits, as
+/// git does for the delta search: the commits newest first, each with its
+/// tree walked in tree order, an object keeping the first path it was
+/// found under. Only listed objects are walked.
+/// (`pack-objects --stdin-packs`, and the repacks that read packs like it.)
+pub fn name_by_walk(odb: &ObjectDatabase, listed: &mut [ListedObject]) {
+    let hash = odb.hash_kind();
+    let index: HashMap<ObjectId, usize> =
+        listed.iter().enumerate().map(|(n, o)| (o.id, n)).collect();
+    let mut commits: Vec<(i64, usize, ObjectId)> = Vec::new();
+    for (n, o) in listed.iter().enumerate() {
+        if o.kind != ObjectKind::Commit {
+            continue;
+        }
+        let Ok(Some(obj)) = odb.read(&o.id) else {
+            continue;
+        };
+        let Ok(c) = Commit::parse(hash, &obj.data) else {
+            continue;
+        };
+        if let Ok(tree) = c.tree() {
+            commits.push((
+                c.committer()
+                    .and_then(|s| s.time())
+                    .map_or(0, |t| t.seconds),
+                n,
+                tree,
+            ));
+        }
+    }
+    commits.sort_by_key(|&(time, n, _)| (std::cmp::Reverse(time), n));
+    let mut named = vec![false; listed.len()];
+    for (_, _, tree) in commits {
+        let Some(&at) = index.get(&tree) else {
+            continue;
+        };
+        if std::mem::replace(&mut named[at], true) {
+            continue;
+        }
+        let mut path = Vec::new();
+        walk_named(odb, &index, listed, &mut named, tree, &mut path);
+    }
+}
+
+fn walk_named(
+    odb: &ObjectDatabase,
+    index: &HashMap<ObjectId, usize>,
+    listed: &mut [ListedObject],
+    named: &mut [bool],
+    tree: ObjectId,
+    path: &mut Vec<u8>,
+) {
+    let Ok(Some(obj)) = odb.read(&tree) else {
+        return;
+    };
+    let hash = odb.hash_kind();
+    for entry in TreeIter::new(hash, &obj.data).flatten() {
+        if entry.mode_bits & 0o170000 == 0o160000 {
+            continue;
+        }
+        let Some(&at) = index.get(&entry.oid) else {
+            continue;
+        };
+        if std::mem::replace(&mut named[at], true) {
+            continue;
+        }
+        let keep = path.len();
+        if !path.is_empty() {
+            path.push(b'/');
+        }
+        path.extend_from_slice(entry.name);
+        listed[at].name_hash = rgit_pack::write::name_hash(path);
+        if entry.mode_bits & 0o170000 == 0o040000 {
+            walk_named(odb, index, listed, named, entry.oid, path);
+        }
+        path.truncate(keep);
     }
 }

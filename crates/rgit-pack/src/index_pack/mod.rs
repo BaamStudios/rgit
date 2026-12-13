@@ -37,6 +37,7 @@ pub mod meter;
 mod output;
 mod parse;
 mod resolve;
+mod stream;
 mod thin;
 
 use std::fs::File;
@@ -62,6 +63,12 @@ pub const DEFAULT_MEMORY_LIMIT: usize = 96 << 20;
 pub trait ObjectDb: Sync {
     /// Whether the object exists (cheap check before [`ObjectDb::read`]).
     fn contains(&self, id: &ObjectId) -> bool;
+    /// [`ObjectDb::contains`] by what is known already, without looking at
+    /// the directories again: a miss may be wrong (for the collision check
+    /// of every object, where a miss costs nothing).
+    fn contains_cached(&self, id: &ObjectId) -> bool {
+        self.contains(id)
+    }
     /// Read an object. `Err` carries a message for a damaged object.
     fn read(&self, id: &ObjectId) -> Result<Option<Object>, String>;
     /// The content of an object as a stream (for the collision check of
@@ -180,6 +187,17 @@ pub struct Options {
     /// held in memory (`core.bigFileThreshold`); they reach
     /// [`ObjectHook::large_object`] instead of [`ObjectHook::object`].
     pub big_file_threshold: u64,
+    /// Keep the list of objects for [`IndexedPack::objects`]; a caller
+    /// that only wants them passed to the hook (`unpack-objects`) leaves
+    /// it empty and saves its memory.
+    pub keep_objects: bool,
+    /// Resolve deltas as the pack is read, like `git unpack-objects`:
+    /// every object reaches the hook as soon as it is known and is read
+    /// back from `odb` where a delta needs it as a base, so only a small
+    /// record per object is kept (offset, id, type) and deltas whose base
+    /// has not come yet. Needs an `odb` that has the objects the hook
+    /// stored; [`IndexedPack::objects`] stays empty.
+    pub stream_resolve: bool,
 }
 
 impl Options {
@@ -198,6 +216,8 @@ impl Options {
             recover: false,
             checksum_last: false,
             big_file_threshold: u64::MAX,
+            keep_objects: true,
+            stream_resolve: false,
         }
     }
 }
@@ -379,6 +399,8 @@ pub fn index_pack(
         trailing,
         checksum_ok,
         large,
+        stream_deltas,
+        stream_unresolved,
     } = pass1;
     // Large blobs that exist already must have the same content.
     if let Some(db) = odb {
@@ -387,6 +409,25 @@ pub fn index_pack(
                 checker.compare_large(db, id, *size, &data_path, *data_offset)?;
             }
         }
+    }
+    if opts.stream_resolve {
+        if stream_unresolved > 0 {
+            return Err(Error::Unresolved(stream_unresolved));
+        }
+        if !checksum_ok {
+            return Err(Error::ChecksumMismatch);
+        }
+        let pack_len = entries_end + opts.hash.byte_len() as u64;
+        return Ok(IndexedPack {
+            hash: opts.hash,
+            objects: Vec::new(),
+            checksum,
+            local_objects: 0,
+            deltas: stream_deltas,
+            pack_len,
+            trailing,
+            order: std::sync::OnceLock::new(),
+        });
     }
     let deltas = entries.iter().filter(|e| e.is_delta() && !e.broken).count() as u64;
 
@@ -410,6 +451,7 @@ pub fn index_pack(
             &graph,
             opts,
             &checker,
+            Some(&|| data.release()),
             progress.as_deref_mut(),
         )?;
     }
@@ -458,7 +500,7 @@ pub fn index_pack(
     let objects: Vec<IndexedObject> = entries
         .iter()
         .zip(slots.iter())
-        .filter(|(e, _)| !e.broken)
+        .filter(|(e, _)| opts.keep_objects && !e.broken)
         .map(|(e, s)| {
             let (id, kind) = *s.get().expect("every entry is resolved");
             IndexedObject {
@@ -507,7 +549,7 @@ pub(crate) struct Checker<'a> {
 impl Checker<'_> {
     pub fn check(&self, id: &ObjectId, kind: ObjectKind, data: &[u8]) -> Result<(), Error> {
         if let Some(db) = self.odb {
-            if db.contains(id) {
+            if db.contains_cached(id) {
                 match db.read(id) {
                     Ok(Some(o)) if o.kind == kind && o.data == data => {}
                     Ok(Some(_)) => return Err(Error::Collision(*id)),

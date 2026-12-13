@@ -173,6 +173,18 @@ fn entry_for_pre(
 /// Fewer candidate files than this are hashed one by one, as before.
 const PREHASH_MIN: usize = 64;
 
+/// What the conversion of each of `paths` comes to (see
+/// [`rgit_porcelain::add::KeepPlan`]); none when there is no converter.
+fn keep_plans(repo: &Repo, paths: &[&[u8]]) -> Vec<Option<rgit_porcelain::add::KeepPlan>> {
+    match repo.converter() {
+        Ok(conv) => paths
+            .iter()
+            .map(|p| rgit_porcelain::add::KeepPlan::of(&crate::convert::Shared(conv.clone()), p))
+            .collect(),
+        Err(_) => vec![None; paths.len()],
+    }
+}
+
 /// Threads for hashing ahead: like `core.preloadIndex`.
 fn prehash_threads(repo: &Repo) -> usize {
     if repo.config.bool("core.preloadindex").ok().flatten() == Some(false) {
@@ -215,6 +227,7 @@ fn read_pathspec_file(name: &str, full: &Path, nul: bool) -> Result<Vec<Vec<u8>>
 
 #[allow(clippy::too_many_lines)]
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
+    super::pack_objects::tune_allocator();
     let dry_run = Cell::new(false);
     let verbose = Cell::new(false);
     let force = Cell::new(false);
@@ -551,9 +564,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let odb = std::sync::Arc::clone(&repo.odb);
         let root = root.clone();
         let jobs: Vec<Vec<u8>> = tracked_jobs.iter().map(|p| p.to_vec()).collect();
+        let plans = keep_plans(&repo, &tracked_jobs);
         std::thread::spawn(move || {
             let jobs: Vec<&[u8]> = jobs.iter().map(Vec::as_slice).collect();
-            rgit_porcelain::add::Prehashed::compute(&odb, &root, &jobs, threads)
+            rgit_porcelain::add::Prehashed::compute(
+                &odb,
+                &root,
+                &jobs,
+                &plans,
+                threads,
+                &super::pack_objects::release_memory,
+            )
         })
     });
     if !update {
@@ -692,7 +713,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .collect();
         let mut pre = tracked_pre.unwrap_or_default();
         if jobs.len() >= PREHASH_MIN {
-            pre.extend(rgit_porcelain::add::Prehashed::compute(repo.odb(), &root, &jobs, threads));
+            let plans = keep_plans(&repo, &jobs);
+            pre.extend(rgit_porcelain::add::Prehashed::compute(
+                repo.odb(),
+                &root,
+                &jobs,
+                &plans,
+                threads,
+                &super::pack_objects::release_memory,
+            ));
         }
         pre
     });

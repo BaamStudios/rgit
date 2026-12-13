@@ -83,6 +83,11 @@ impl DeltaBaseCache {
         }
     }
 
+    /// The byte limit.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
     /// Bytes currently held.
     pub fn used(&self) -> usize {
         self.used

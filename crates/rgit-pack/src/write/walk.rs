@@ -16,6 +16,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
+type IdSet = rgit_hash::OidSet;
+
 use rgit_hash::{HashKind, ObjectId, OidMap};
 use rgit_object::{Commit, Tag, TreeIter};
 
@@ -35,6 +37,23 @@ pub struct Tip {
     pub exclude: bool,
 }
 
+/// The part of the write order an object is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// The list order up to the first tagged object (or all of it), the
+    /// tagged objects and the tags: a delta is written after its base,
+    /// even when the base comes later.
+    #[default]
+    Lead,
+    /// The other commits and the trees: in list order, but the deltas
+    /// taken from a pack wait for the last phase.
+    Middle,
+    /// The rest: family by family (a base with the deltas against it),
+    /// going through the list in order, the trees and the waiting deltas
+    /// among them.
+    Rest,
+}
+
 /// An object to pack, with what the order needs to know about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListedObject {
@@ -49,6 +68,8 @@ pub struct ListedObject {
     /// The `delta` attribute of the path is unset: the object takes no part
     /// in the delta search.
     pub no_delta: bool,
+    /// Where [`pack_order_tagged`] put the object (see [`Phase`]).
+    pub phase: Phase,
 }
 
 // Lists hold one per object: keep it at an id, a type and a hash.
@@ -62,36 +83,17 @@ impl ListedObject {
             kind,
             name_hash: 0,
             no_delta: false,
+            phase: Phase::Lead,
         }
     }
 }
 
-/// The sort key of a path for the delta search: equal for equal file
-/// names (in any directory), close for names that end alike. The high 16
-/// bits are the last two bytes of the name (so `*.c` files sort near each
-/// other), the low 16 bits a hash of the whole file name. Whitespace is
-/// ignored; the empty path gives 0.
+/// The sort key of a path for the delta search: git's name hash of the
+/// whole path (whitespace skipped; the empty path gives 0). Paths that end
+/// alike get close keys, so that versions of a file, and files of one
+/// kind, meet in the delta window.
 pub fn name_hash(path: &[u8]) -> u32 {
-    let base = match path.iter().rposition(|&b| b == b'/') {
-        Some(slash) if slash + 1 < path.len() => &path[slash + 1..],
-        Some(_) => {
-            let trimmed = &path[..path.len() - 1];
-            return name_hash(trimmed);
-        }
-        None => path,
-    };
-    let mut tail = [0u8; 2];
-    let mut n = 0;
-    let mut h: u32 = 0x811c_9dc5;
-    for &b in base.iter().filter(|b| !b.is_ascii_whitespace()) {
-        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
-        tail = [tail[1], b];
-        n += 1;
-    }
-    if n == 0 {
-        return 0;
-    }
-    (u32::from(tail[1]) << 24) | (u32::from(tail[0]) << 16) | ((h ^ (h >> 16)) & 0xffff)
+    crate::bitmap::name_hash_v1(path)
 }
 
 /// Steps the commit walk goes on once only excluded commits are queued.
@@ -134,6 +136,14 @@ struct Walker<'a, S: ObjectSource + ?Sized> {
     source: &'a S,
     hash: HashKind,
     commits: HashMap<ObjectId, ParsedCommit>,
+    /// Tips listed without a path (position in the output): the first
+    /// path a commit's tree has them under names them.
+    unnamed: std::cell::RefCell<HashMap<ObjectId, usize>>,
+    /// The tree walked last under each path (see [`Prev`]).
+    last: std::cell::RefCell<HashMap<Vec<u8>, Vec<u8>>>,
+    last_bytes: std::cell::Cell<usize>,
+    ticks: std::cell::Cell<u32>,
+    release: Option<fn()>,
 }
 
 impl<S: ObjectSource + ?Sized> Walker<'_, S> {
@@ -225,25 +235,6 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         }
     }
 
-    /// The entries of a tree: name, id, and whether it is a tree.
-    /// Submodule commits (gitlinks) are left out.
-    fn tree_entries(&self, id: &ObjectId) -> Result<Vec<(Vec<u8>, ObjectId, bool)>, WriteError> {
-        let data = self.read_kind(id, ObjectKind::Tree)?;
-        let mut out = Vec::new();
-        for entry in TreeIter::new(self.hash, &data) {
-            let entry = entry.map_err(|_| WriteError::Corrupt {
-                id: *id,
-                kind: ObjectKind::Tree,
-            })?;
-            match entry.mode_bits & 0o170000 {
-                0o160000 => {}
-                0o040000 => out.push((entry.name.to_vec(), entry.oid, true)),
-                _ => out.push((entry.name.to_vec(), entry.oid, false)),
-            }
-        }
-        Ok(out)
-    }
-
     /// The sparse walk of the excluded side: starting with the root trees,
     /// add the entries of the `excluded` trees to `seen` (and `edges`),
     /// and descend only into names where an `included` tree has a tree
@@ -252,60 +243,109 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         &self,
         included: Vec<ObjectId>,
         excluded: Vec<ObjectId>,
-        seen: &mut HashSet<ObjectId>,
+        seen: &mut IdSet,
         mut edges: Option<&mut Vec<ListedObject>>,
     ) -> Result<(), WriteError> {
-        let mut mark = |seen: &mut HashSet<ObjectId>, id: ObjectId, kind, name: &[u8]| {
+        // The hashes of the paths are only needed for the edge objects.
+        let want_hash = edges.is_some();
+        let mut mark = |seen: &mut IdSet, id: ObjectId, kind, path: Option<(u32, &[u8])>| {
             if seen.insert(id) {
                 if let Some(e) = edges.as_deref_mut() {
+                    let hash = path.map_or(0, |(p, n)| crate::bitmap::name_hash_v1_continue(p, n));
                     e.push(ListedObject {
-                        name_hash: name_hash(name),
+                        name_hash: hash,
                         ..ListedObject::new(id, kind)
                     });
                 }
             }
         };
         for t in &excluded {
-            mark(seen, *t, ObjectKind::Tree, b"");
+            mark(seen, *t, ObjectKind::Tree, None);
         }
-        let mut groups = vec![(included, excluded)];
-        while let Some((inc, exc)) = groups.pop() {
+        // Per group: the hash of the path the trees are found under, with
+        // its slash (0 at the root).
+        let mut groups = vec![(included, excluded, 0u32)];
+        while let Some((inc, exc, prefix)) = groups.pop() {
+            self.tick();
             type Sides = (Vec<ObjectId>, Vec<ObjectId>);
             let mut by_name: BTreeMap<Vec<u8>, Sides> = BTreeMap::new();
-            let mut done: HashSet<ObjectId> = HashSet::new();
+            let mut done: IdSet = IdSet::default();
             for t in exc.iter().filter(|t| done.insert(**t)) {
                 // What the other side has need not be complete here.
-                let Ok(entries) = self.tree_entries(t) else {
+                let Ok(data) = self.read_kind(t, ObjectKind::Tree) else {
                     continue;
                 };
-                for (name, id, is_tree) in entries {
+                for entry in TreeIter::new(self.hash, &data) {
+                    // A damaged tree of the other side counts as far as it reads.
+                    let Ok(entry) = entry else {
+                        break;
+                    };
+                    let is_tree = match entry.mode_bits & 0o170000 {
+                        0o160000 => continue,
+                        0o040000 => true,
+                        _ => false,
+                    };
                     let kind = if is_tree {
                         ObjectKind::Tree
                     } else {
                         ObjectKind::Blob
                     };
-                    mark(seen, id, kind, &name);
+                    mark(
+                        seen,
+                        entry.oid,
+                        kind,
+                        want_hash.then_some((prefix, entry.name)),
+                    );
                     if is_tree {
-                        by_name.entry(name).or_default().1.push(id);
-                    }
-                }
-            }
-            let mut done: HashSet<ObjectId> = HashSet::new();
-            for t in inc
-                .iter()
-                .filter(|t| !seen.contains(*t) && done.insert(**t))
-            {
-                for (name, id, is_tree) in self.tree_entries(t)? {
-                    if is_tree && !seen.contains(&id) {
-                        if let Some(sides) = by_name.get_mut(&name) {
-                            sides.0.push(id);
+                        match by_name.get_mut(entry.name) {
+                            Some(sides) => sides.1.push(entry.oid),
+                            None => {
+                                by_name.insert(entry.name.to_vec(), (Vec::new(), vec![entry.oid]));
+                            }
                         }
                     }
                 }
             }
-            for (_, (inc, exc)) in by_name {
+            let mut done: IdSet = IdSet::default();
+            // The tree before: an entry it has too was looked at then.
+            let mut prev = Prev::new(Vec::new());
+            for t in inc
+                .iter()
+                .filter(|t| !seen.contains(*t) && done.insert(**t))
+            {
+                let data = self.read_kind(t, ObjectKind::Tree)?;
+                let mut pos = 0;
+                while pos < data.len() {
+                    let skipped = prev.skip_run(self.hash, &data[pos..]);
+                    if skipped > 0 {
+                        pos += skipped;
+                        continue;
+                    }
+                    let Some(entry) = TreeIter::new(self.hash, &data[pos..]).next() else {
+                        break;
+                    };
+                    let entry = entry.map_err(|_| WriteError::Corrupt {
+                        id: *t,
+                        kind: ObjectKind::Tree,
+                    })?;
+                    let len = entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
+                    let known = prev.same(self.hash, &data[pos..pos + len], &entry);
+                    pos += len;
+                    if entry.mode_bits & 0o170000 == 0o040000
+                        && !known
+                        && !seen.contains(&entry.oid)
+                    {
+                        if let Some(sides) = by_name.get_mut(entry.name) {
+                            sides.0.push(entry.oid);
+                        }
+                    }
+                }
+                prev = Prev::new(data);
+            }
+            for (name, (inc, exc)) in by_name {
                 if !inc.is_empty() && !exc.is_empty() {
-                    groups.push((inc, exc));
+                    let hash = crate::bitmap::name_hash_v1_continue(prefix, &name);
+                    groups.push((inc, exc, crate::bitmap::name_hash_v1_continue(hash, b"/")));
                 }
             }
         }
@@ -318,57 +358,256 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
     fn walk_tree(
         &self,
         root: ObjectId,
-        seen: &mut HashSet<ObjectId>,
+        seen: &mut IdSet,
+        out: Option<&mut Vec<ListedObject>>,
+    ) -> Result<(), WriteError> {
+        self.walk_named_tree(root, b"", seen, out)
+    }
+
+    /// A listed tip without a path met in a tree: it takes the path hash
+    /// of the first place a tree has it.
+    fn name_late(
+        &self,
+        id: &ObjectId,
+        prefix: u32,
+        name: &[u8],
+        out: &mut Option<&mut Vec<ListedObject>>,
+    ) {
+        if let Some(i) = self.unnamed.borrow_mut().remove(id) {
+            if let Some(o) = out.as_deref_mut() {
+                o[i].name_hash = crate::bitmap::name_hash_v1_continue(prefix, name);
+            }
+        }
+    }
+
+    /// [`Walker::walk_tree`] for a tree found under `name` (the path of a
+    /// tree named as a tip; empty for the root tree of a commit).
+    fn walk_named_tree(
+        &self,
+        root: ObjectId,
+        name: &[u8],
+        seen: &mut IdSet,
         mut out: Option<&mut Vec<ListedObject>>,
     ) -> Result<(), WriteError> {
+        self.tick();
         if !seen.insert(root) {
             return Ok(());
         }
-        let push = |out: &mut Option<&mut Vec<ListedObject>>, id, kind, name: &[u8]| {
+        let push = |out: &mut Option<&mut Vec<ListedObject>>, id, kind, hash: u32| {
             if let Some(o) = out.as_deref_mut() {
                 o.push(ListedObject {
-                    name_hash: name_hash(name),
+                    name_hash: hash,
                     ..ListedObject::new(id, kind)
                 });
             }
         };
-        push(&mut out, root, ObjectKind::Tree, b"");
-        // Depth-first with an explicit stack of (tree content, position).
-        let mut stack: Vec<(ObjectId, Vec<u8>, usize)> =
-            vec![(root, self.read_kind(&root, ObjectKind::Tree)?, 0)];
-        while let Some((tree_id, data, pos)) = stack.last_mut() {
-            let entry = match TreeIter::new(self.hash, &data[*pos..]).next() {
+        let root_hash = name_hash(name);
+        push(&mut out, root, ObjectKind::Tree, root_hash);
+        // Depth-first with an explicit stack of frames. The hash of the
+        // path of each tree on the stack comes with its slash.
+        let mut path: Vec<u8> = Vec::new();
+        let first = self.read_kind(&root, ObjectKind::Tree)?;
+        let mut stack: Vec<Frame> = vec![Frame {
+            id: root,
+            data: first,
+            pos: 0,
+            prefix: if name.is_empty() {
+                0
+            } else {
+                crate::bitmap::name_hash_v1_continue(root_hash, b"/")
+            },
+            prev: Prev::new(self.take_last(&path)),
+            path_len: 0,
+        }];
+        while let Some(f) = stack.last_mut() {
+            if f.pos >= f.data.len() {
+                let f = stack.pop().expect("a frame");
+                path.truncate(f.path_len);
+                self.keep_last(&path, f.data);
+                path.truncate(stack.last().map_or(0, |p| p.path_len));
+                continue;
+            }
+            // Entries the earlier version of this tree has too were looked
+            // at then.
+            let skipped = f.prev.skip_run(self.hash, &f.data[f.pos..]);
+            if skipped > 0 {
+                f.pos += skipped;
+                continue;
+            }
+            let entry = match TreeIter::new(self.hash, &f.data[f.pos..]).next() {
                 None => {
-                    stack.pop();
+                    f.pos = f.data.len();
                     continue;
                 }
                 Some(Err(_)) => {
                     return Err(WriteError::Corrupt {
-                        id: *tree_id,
+                        id: f.id,
                         kind: ObjectKind::Tree,
                     });
                 }
                 Some(Ok(e)) => e,
             };
-            *pos += entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
+            let len = entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
+            let known = f.prev.same(self.hash, &f.data[f.pos..f.pos + len], &entry);
+            f.pos += len;
+            if known {
+                continue;
+            }
             let id = entry.oid;
             match entry.mode_bits & 0o170000 {
                 0o160000 => {}
                 0o040000 => {
-                    if seen.insert(id) {
-                        push(&mut out, id, ObjectKind::Tree, entry.name);
+                    if !seen.insert(id) {
+                        self.name_late(&id, f.prefix, entry.name, &mut out);
+                    } else {
+                        // The hash of the path is needed for the objects
+                        // not seen before only.
+                        let (hash, below) = if out.is_some() {
+                            let h = crate::bitmap::name_hash_v1_continue(f.prefix, entry.name);
+                            (h, crate::bitmap::name_hash_v1_continue(h, b"/"))
+                        } else {
+                            (0, 0)
+                        };
+                        push(&mut out, id, ObjectKind::Tree, hash);
+                        path.truncate(f.path_len);
+                        path.extend_from_slice(entry.name);
+                        path.push(b'/');
+                        let path_len = path.len();
                         let sub = self.read_kind(&id, ObjectKind::Tree)?;
-                        stack.push((id, sub, 0));
+                        let prev = Prev::new(self.take_last(&path));
+                        stack.push(Frame {
+                            id,
+                            data: sub,
+                            pos: 0,
+                            prefix: below,
+                            prev,
+                            path_len,
+                        });
                     }
                 }
                 _ => {
                     if seen.insert(id) {
-                        push(&mut out, id, ObjectKind::Blob, entry.name);
+                        if out.is_some() {
+                            let hash = crate::bitmap::name_hash_v1_continue(f.prefix, entry.name);
+                            push(&mut out, id, ObjectKind::Blob, hash);
+                        }
+                    } else {
+                        self.name_late(&id, f.prefix, entry.name, &mut out);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Now and then, while walking, let the caller give memory back.
+    fn tick(&self) {
+        let n = self.ticks.get().wrapping_add(1);
+        self.ticks.set(n);
+        if n % 256 == 0
+            && let Some(release) = self.release
+        {
+            release();
+        }
+    }
+
+    /// The tree last walked under `path`, to compare the next one with.
+    fn take_last(&self, path: &[u8]) -> Vec<u8> {
+        match self.last.borrow_mut().remove(path) {
+            Some(data) => {
+                self.last_bytes.set(self.last_bytes.get() - data.len());
+                data
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Remember a walked tree as the one to compare the next under `path` with.
+    fn keep_last(&self, path: &[u8], data: Vec<u8>) {
+        if self.last_bytes.get() + data.len() <= LAST_LIMIT {
+            self.last_bytes.set(self.last_bytes.get() + data.len());
+            if let Some(old) = self.last.borrow_mut().insert(path.to_vec(), data) {
+                self.last_bytes.set(self.last_bytes.get() - old.len());
+            }
+        }
+    }
+}
+
+/// How much of the trees walked last the walk keeps (see [`Prev`]).
+const LAST_LIMIT: usize = 64 << 20;
+
+/// A tree on the stack of the tree walk.
+struct Frame {
+    id: ObjectId,
+    data: Vec<u8>,
+    pos: usize,
+    prefix: u32,
+    prev: Prev,
+    /// The length of the path (with its slash) of the tree in the path buffer.
+    path_len: usize,
+}
+
+/// An earlier version of a tree whose entries have all been looked at:
+/// an entry that is the same in both needs no second look. Entries of
+/// both trees come in tree order, so a single pass over both finds them;
+/// where the order is not kept nothing is skipped, which is no mistake.
+struct Prev {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+impl Prev {
+    fn new(data: Vec<u8>) -> Prev {
+        Prev { data, pos: 0 }
+    }
+
+    /// Skip the whole entries at the start of `cur` that the earlier
+    /// version has at its position too: the number of bytes skipped.
+    fn skip_run(&mut self, hash: HashKind, cur: &[u8]) -> usize {
+        let prev = &self.data[self.pos..];
+        let max = cur.len().min(prev.len());
+        let mut n = 0;
+        while n + 64 <= max && cur[n..n + 64] == prev[n..n + 64] {
+            n += 64;
+        }
+        while n < max && cur[n] == prev[n] {
+            n += 1;
+        }
+        let mut iter = TreeIter::new(hash, &cur[..n]);
+        let mut done = 0;
+        loop {
+            let before = iter.rest().len();
+            match iter.skip_entry() {
+                Some(Ok(())) => done += before - iter.rest().len(),
+                _ => break,
+            }
+        }
+        self.pos += done;
+        done
+    }
+
+    /// Whether the earlier version holds `raw`, the bytes of `entry`.
+    fn same(&mut self, hash: HashKind, raw: &[u8], entry: &rgit_object::TreeEntryRef<'_>) -> bool {
+        while self.pos < self.data.len() {
+            let rest = &self.data[self.pos..];
+            let Some(Ok(p)) = TreeIter::new(hash, rest).next() else {
+                self.pos = self.data.len();
+                return false;
+            };
+            let len = p.mode_digits.len() + p.name.len() + 2 + hash.byte_len();
+            if &rest[..len] == raw {
+                self.pos += len;
+                return true;
+            }
+            if rgit_object::entry_cmp(p.name, p.is_tree(), entry.name, entry.is_tree())
+                == Ordering::Less
+            {
+                self.pos += len;
+            } else {
+                return false;
+            }
+        }
+        false
     }
 }
 
@@ -455,6 +694,9 @@ pub struct EnumerateOptions<'a> {
     pub tip_names: Option<&'a HashMap<ObjectId, Vec<u8>>>,
     /// Objects to leave out (`--exclude-promisor-objects[-best-effort]`).
     pub leave_out: LeaveOut<'a>,
+    /// Called now and then during the walk, to let the caller give memory
+    /// back (the allocator's free pages, say).
+    pub release: Option<fn()>,
 }
 
 /// Objects [`enumerate_with`] leaves out.
@@ -533,6 +775,8 @@ pub fn enumerate_with<S: ObjectSource + ?Sized>(
             .map(|(c, s)| (c, s, &names)),
         opts.unnamed_tips,
         opts.leave_out,
+        opts.tip_names,
+        opts.release,
     )?;
     if let Some(f) = &filter {
         let trees = f.keeps_all_trees();
@@ -559,6 +803,8 @@ fn walk_objects<S: ObjectSource + ?Sized>(
         None,
         &[],
         LeaveOut::Nothing,
+        None,
+        None,
     )
 }
 
@@ -572,13 +818,13 @@ struct Filtered<'a> {
 #[derive(Default)]
 struct WalkState {
     /// Objects in the output.
-    listed: HashSet<ObjectId>,
+    listed: IdSet,
     /// Objects the filter has seen and does not want to see again (listed
     /// or left out). A blob named as a tip after a tree that holds it is
     /// not listed either (as `rev-list` behaves).
-    seen: HashSet<ObjectId>,
+    seen: IdSet,
     /// Trees the filter wants to see again.
-    revisit: HashSet<ObjectId>,
+    revisit: IdSet,
 }
 
 /// A borrowed set of sparse patterns as the filter keeps them.
@@ -607,7 +853,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         provided: bool,
         filter: &mut FilterState<'_>,
         wants_size: bool,
-        reader: &HashSet<ObjectId>,
+        reader: &IdSet,
         state: &mut WalkState,
         out: &mut Vec<ListedObject>,
     ) -> Result<(), WriteError> {
@@ -628,7 +874,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         if reader.contains(&id) || (state.seen.contains(&id) && !state.revisit.contains(&id)) {
             return Ok(());
         }
-        let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
+        let name = path;
         let entered = !provided;
         let v = if provided {
             Verdict {
@@ -697,7 +943,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                         state.seen.insert(child);
                     }
                     if v.show {
-                        push(state, out, child, ObjectKind::Blob, entry.name);
+                        push(state, out, child, ObjectKind::Blob, &sub);
                     }
                 }
             }
@@ -718,6 +964,8 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     filter: Option<(&Compiled, &mut FilterState<'_>, &Filtered<'_>)>,
     unnamed_tips: &[ObjectId],
     leave_out: LeaveOut<'_>,
+    tip_names: Option<&HashMap<ObjectId, Vec<u8>>>,
+    release: Option<fn()>,
 ) -> Result<Vec<ListedObject>, WriteError> {
     let (omit, stop) = match leave_out {
         LeaveOut::Nothing => (None, None),
@@ -729,6 +977,11 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         source,
         hash,
         commits: HashMap::new(),
+        unnamed: Default::default(),
+        last: Default::default(),
+        last_bytes: Default::default(),
+        ticks: Default::default(),
+        release,
     };
 
     // Sort the tips by type after peeling tags.
@@ -736,8 +989,8 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     let mut exclude_commits = Vec::new();
     let mut pending: Vec<ListedObject> = Vec::new(); // tags, trees, blobs named directly
     // Trees and blobs from tips nobody named: a filter applies to them.
-    let unnamed_tips: HashSet<ObjectId> = unnamed_tips.iter().copied().collect();
-    let mut unnamed: HashSet<ObjectId> = HashSet::new();
+    let unnamed_tips: IdSet = unnamed_tips.iter().copied().collect();
+    let mut unnamed: IdSet = IdSet::default();
     let mut excluded_roots: Vec<(ObjectId, ObjectKind)> = Vec::new();
     for tip in tips {
         let (tags, id, kind) = w.peel(tip.id)?;
@@ -765,11 +1018,13 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     // The commit walk: one queue for both sides, newest first. Exclusion
     // spreads from excluded commits to their parents; the walk ends as
     // soon as only excluded commits are left in the queue.
-    let mut excluded: HashSet<ObjectId> = HashSet::new();
+    let mut excluded: IdSet = IdSet::default();
     // Objects to leave out count as seen from the start: the walk neither
     // lists them nor goes past them.
-    let mut seen: HashSet<ObjectId> = omit.cloned().unwrap_or_default();
-    let mut in_queue: HashSet<ObjectId> = HashSet::new();
+    let mut seen: IdSet = omit
+        .map(|s| s.iter().copied().collect())
+        .unwrap_or_default();
+    let mut in_queue: IdSet = IdSet::default();
     let mut queue = BinaryHeap::new();
     let mut seq = 0u64;
     let mut included_in_queue = 0usize;
@@ -845,18 +1100,24 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         }
     }
     let commits: Vec<ObjectId> = popped
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|id| !excluded.contains(id))
         .collect();
 
     // Objects the other side has: everything in the trees of the excluded
     // parents of the listed commits (the edge of the excluded history).
-    let mut seen: HashSet<ObjectId> = omit.or(stop).cloned().unwrap_or_default();
-    let mut edges = HashSet::new();
+    let mut seen: IdSet = omit
+        .or(stop)
+        .map(|s| s.iter().copied().collect())
+        .unwrap_or_default();
+    let mut edges = IdSet::default();
     let mut edge_trees = Vec::new();
-    for id in &commits {
-        for p in w.commit(id)?.parents.clone() {
-            if excluded.contains(&p) && edges.insert(p) {
+    for id in &popped {
+        let listed = !excluded.contains(id);
+        let parents = w.commit(id)?.parents.clone();
+        for p in parents.iter().copied() {
+            if excluded.contains(&p) && (listed || parents.len() > 1) && edges.insert(p) {
                 // A shallow history may lack the excluded parent.
                 if let Ok(c) = w.commit(&p) {
                     let tree = c.tree;
@@ -897,10 +1158,10 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     }
 
     let mut out: Vec<ListedObject> = Vec::with_capacity(commits.len() * 4);
-    let mut listed: HashSet<ObjectId> = HashSet::new();
+    let mut listed: IdSet = IdSet::default();
     if let Some((compiled, filter, extra)) = filter {
         // The tips are listed whatever the filter says.
-        let provided: HashSet<ObjectId> = include_commits.iter().copied().collect();
+        let provided: IdSet = include_commits.iter().copied().collect();
         let all_commits = filter.shows(ObjectKind::Commit);
         for id in &commits {
             if all_commits || provided.contains(id) {
@@ -914,7 +1175,7 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         let mut state = WalkState::default();
         // The root tree of a listed commit is not given by the user even
         // when a tip names it too.
-        let mut commit_roots: HashSet<ObjectId> = HashSet::new();
+        let mut commit_roots: IdSet = IdSet::default();
         for id in &commits {
             commit_roots.insert(w.commit(id)?.tree);
         }
@@ -975,19 +1236,32 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     for id in &commits {
         out.push(ListedObject::new(*id, ObjectKind::Commit));
     }
-    let mut trees_from_tips = Vec::new();
+    // The tips in the order given: a tree is followed by what is in it.
     for o in pending {
+        let name: &[u8] = tip_names
+            .and_then(|n| n.get(&o.id))
+            .map_or(&[], |n| n.as_slice());
         match o.kind {
-            ObjectKind::Tree => trees_from_tips.push(o.id),
+            ObjectKind::Tree => {
+                // What is in a tree named as a tip is named from the tree.
+                if !seen.contains(&o.id) {
+                    w.unnamed.borrow_mut().insert(o.id, out.len());
+                }
+                w.walk_named_tree(o.id, b"", &mut seen, Some(&mut out))?;
+            }
             _ => {
                 if !seen.contains(&o.id) && listed.insert(o.id) {
-                    out.push(o);
+                    seen.insert(o.id);
+                    if name.is_empty() {
+                        w.unnamed.borrow_mut().insert(o.id, out.len());
+                    }
+                    out.push(ListedObject {
+                        name_hash: name_hash(name),
+                        ..o
+                    });
                 }
             }
         }
-    }
-    for t in trees_from_tips {
-        w.walk_tree(t, &mut seen, Some(&mut out))?;
     }
     for id in commits.iter().filter(|id| !stops(id)) {
         let tree = w.commit(id)?.tree;
@@ -1019,55 +1293,97 @@ pub fn tag_targets<S: ObjectSource + ?Sized>(
     out
 }
 
-/// Rearrange `objects` into pack order: commits, each followed by the tags
-/// pointing at it, then the remaining tags, trees and blobs; the relative
-/// order inside each group is kept. Duplicates are dropped. `tag_targets`
-/// tells what the annotated tags point to (see [`tag_targets`]).
+/// Rearrange `objects` into pack order (see [`pack_order_tagged`]), taking
+/// as the objects the tags point to those of the annotated tags among
+/// `objects`. `tag_targets` tells what the annotated tags point to (see
+/// [`tag_targets`]).
 pub fn pack_order(objects: &[ListedObject], tag_targets: &OidMap<ObjectId>) -> Vec<ListedObject> {
+    let mut tagged = rgit_hash::OidSet::default();
+    for t in tag_targets.keys() {
+        tagged.insert(peel_tag(tag_targets, *t));
+    }
+    pack_order_tagged(objects, tag_targets, &tagged)
+}
+
+fn peel_tag(tag_targets: &OidMap<ObjectId>, mut id: ObjectId) -> ObjectId {
+    let mut hops = 0usize;
+    while let Some(t) = tag_targets.get(&id) {
+        id = *t;
+        hops += 1;
+        if hops > tag_targets.len() {
+            break;
+        }
+    }
+    id
+}
+
+/// Rearrange `objects` into pack order, as git writes them: first the
+/// objects up to the first one that a tag under `refs/tags/` points to
+/// (`tagged`: what those references peel to), then the tagged objects,
+/// then the annotated tags (each with the tags it points to), the
+/// remaining commits and finally the trees and the rest in list order
+/// (the pack writer writes the trees ahead of the rest); the relative
+/// order inside each group is kept. Duplicates are dropped.
+pub fn pack_order_tagged(
+    objects: &[ListedObject],
+    tag_targets: &OidMap<ObjectId>,
+    tagged: &rgit_hash::OidSet,
+) -> Vec<ListedObject> {
     let mut seen = rgit_hash::OidSet::with_capacity_and_hasher(objects.len(), Default::default());
     let unique: Vec<&ListedObject> = objects.iter().filter(|o| seen.insert(o.id)).collect();
-    drop(seen);
-    let commits: rgit_hash::OidSet = unique
-        .iter()
-        .filter(|o| o.kind == ObjectKind::Commit)
-        .map(|o| o.id)
-        .collect();
-    // Tags of tags count for the commit at the end of the chain, after the
-    // tags they point to.
-    let peel = |mut id: ObjectId| {
+    seen.clear();
+    let in_list: rgit_hash::OidSet = unique.iter().map(|o| o.id).collect();
+    let mut out: Vec<ListedObject> = Vec::with_capacity(unique.len());
+    let mut add = |o: &ListedObject, phase: Phase, seen: &mut rgit_hash::OidSet| {
+        if seen.insert(o.id) {
+            out.push(ListedObject { phase, ..*o });
+        }
+    };
+    let mut at = 0;
+    while at < unique.len() && !tagged.contains(&unique[at].id) {
+        add(unique[at], Phase::Lead, &mut seen);
+        at += 1;
+    }
+    for o in &unique[at..] {
+        if tagged.contains(&o.id) {
+            add(o, Phase::Lead, &mut seen);
+        }
+    }
+    let by_id: HashMap<ObjectId, &ListedObject> = if tag_targets.is_empty() {
+        HashMap::new()
+    } else {
+        unique.iter().map(|o| (o.id, *o)).collect()
+    };
+    for o in unique.iter().filter(|o| o.kind == ObjectKind::Tag) {
+        // The tag, then the tags it points to.
+        let mut id = o.id;
         let mut hops = 0usize;
-        while let Some(t) = tag_targets.get(&id) {
-            id = *t;
-            hops += 1;
-            if hops > tag_targets.len() {
-                break;
+        loop {
+            match by_id.get(&id) {
+                Some(t) if t.kind == ObjectKind::Tag => add(t, Phase::Lead, &mut seen),
+                _ => break,
+            }
+            match tag_targets.get(&id) {
+                Some(next) if in_list.contains(next) && hops <= tag_targets.len() => {
+                    id = *next;
+                    hops += 1;
+                }
+                _ => break,
             }
         }
-        (id, hops)
-    };
-    let mut tags_of: HashMap<ObjectId, Vec<(usize, &ListedObject)>> = HashMap::new();
-    let mut other_tags = Vec::new();
-    for o in unique.iter().filter(|o| o.kind == ObjectKind::Tag) {
-        let (target, hops) = peel(o.id);
-        if commits.contains(&target) {
-            tags_of.entry(target).or_default().push((hops, o));
-        } else {
-            other_tags.push(*o);
-        }
     }
-    for tags in tags_of.values_mut() {
-        tags.sort_by_key(|(hops, _)| *hops);
-    }
-    let mut out = Vec::with_capacity(unique.len());
     for o in unique.iter().filter(|o| o.kind == ObjectKind::Commit) {
-        out.push(**o);
-        if let Some(tags) = tags_of.get(&o.id) {
-            out.extend(tags.iter().map(|(_, t)| **t));
-        }
+        add(o, Phase::Middle, &mut seen);
     }
-    out.extend(other_tags.into_iter().copied());
-    for kind in [ObjectKind::Tree, ObjectKind::Blob] {
-        out.extend(unique.iter().filter(|o| o.kind == kind).map(|o| **o));
+    // The trees and the rest in list order: the trees that are not deltas
+    // are written in the first run, the others with their families.
+    for o in &unique {
+        let phase = if o.kind == ObjectKind::Tree {
+            Phase::Middle
+        } else {
+            Phase::Rest
+        };
+        add(o, phase, &mut seen);
     }
     out
 }
@@ -1077,8 +1393,8 @@ pub fn pack_order(objects: &[ListedObject], tag_targets: &OidMap<ObjectId>) -> V
 fn mark_excluded<S: ObjectSource + ?Sized>(
     w: &Walker<'_, S>,
     id: ObjectId,
-    excluded: &mut HashSet<ObjectId>,
-    in_queue: &HashSet<ObjectId>,
+    excluded: &mut IdSet,
+    in_queue: &IdSet,
     included_in_queue: &mut usize,
 ) {
     let mut stack = vec![id];

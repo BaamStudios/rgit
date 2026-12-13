@@ -32,6 +32,21 @@ pub struct FanEntry {
     pub temporary: bool,
 }
 
+/// Put `packs` in the order `pack-objects --stdin-packs` takes them: the
+/// newest file first (modification time in seconds), packs of the same
+/// time by name.
+pub fn newest_first(packs: &mut [Arc<Pack>]) {
+    let key = |p: &Arc<Pack>| {
+        let secs = std::fs::metadata(p.path())
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        (std::cmp::Reverse(secs), p.path().to_path_buf())
+    };
+    packs.sort_by_cached_key(key);
+}
+
 /// The files of `objects/<fan>/`, sorted by name.
 pub fn fan_entries(objects: &Path, fan: u8, hash: HashKind) -> Vec<FanEntry> {
     let hex = format!("{fan:02x}");
@@ -243,6 +258,19 @@ pub struct PackOptions {
 }
 
 impl PackOptions {
+    /// The options for reading objects from these packs only, in this order
+    /// (see `WriteOptions::source_packs`).
+    pub fn with_source_packs(&self, packs: Vec<PathBuf>) -> PackOptions {
+        let mut write = self.write.clone();
+        write.source_packs = Some(packs);
+        PackOptions {
+            write,
+            rev: self.rev,
+            idx_version: self.idx_version,
+            shared: self.shared,
+        }
+    }
+
     /// Defaults from the configuration. Deltas use offsets unless
     /// `repack.useDeltaBaseOffset` is false.
     #[allow(clippy::field_reassign_with_default)]
@@ -268,6 +296,19 @@ impl PackOptions {
             .map_err(|e| Error::fatal(e.to_string()))?
         {
             write.big_file_threshold = v;
+        }
+        // The delta search settings pack-objects reads.
+        if let Ok(Some(v)) = config.int("pack.window") {
+            write.window = v.max(0) as usize;
+        }
+        if let Ok(Some(v)) = config.int("pack.depth") {
+            write.max_depth = v.max(0) as u32;
+        }
+        if let Ok(Some(v)) = config.int64("pack.windowmemory") {
+            write.window_memory = v.max(0) as u64;
+        }
+        if let Ok(Some(v)) = config.int("pack.threads") {
+            write.threads = v.max(0) as usize;
         }
         let rev = config
             .bool("pack.writereverseindex")

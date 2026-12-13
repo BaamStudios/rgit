@@ -407,6 +407,12 @@ impl ObjectDatabase {
         }
     }
 
+    /// The limit of the delta base caches of the packs of the main
+    /// `objects` directory (`core.deltaBaseCacheLimit`).
+    pub fn delta_base_cache_limit(&self) -> usize {
+        self.packs.as_ref().map_or(0, |packs| packs.cache_limit())
+    }
+
     /// The packs of the main `objects` directory, if the database was
     /// opened with them.
     pub fn packs(&self) -> Option<&Arc<PackStore>> {
@@ -1170,6 +1176,10 @@ impl rgit_pack::write::ObjectSource for ObjectDatabase {
 impl rgit_pack::index_pack::ObjectDb for ObjectDatabase {
     fn contains(&self, id: &ObjectId) -> bool {
         id.kind() == self.hash && ObjectDatabase::contains(self, id)
+    }
+
+    fn contains_cached(&self, id: &ObjectId) -> bool {
+        id.kind() == self.hash && ObjectDatabase::contains_cached(self, id)
     }
 
     /// Thin pack bases missing in a partial clone are fetched from a
