@@ -1331,10 +1331,29 @@ pub(crate) fn update_head(
     message: &str,
 ) -> Result<(), Die> {
     let setup = &repo.setup;
-    let config = refs_support::load_config(ctx, setup)?;
-    let store = refs_support::ref_store(setup, &config);
-    let objects = Objects::open(setup);
-    let mut hooks = UpdateHooks::new(setup, &config, &objects);
+    // The configuration the repository was opened with.
+    let _ = ctx;
+    let config = &repo.config;
+    let store = refs_support::ref_store(setup, config);
+    thread_local! {
+        /// The objects of the last repository a head was moved in: the pack
+        /// directory is not scanned again for every pick.
+        static OBJECTS: std::cell::RefCell<Option<(std::path::PathBuf, std::rc::Rc<Objects>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let dir = crate::odb_env::objects_dir(&setup.common_dir);
+    let objects = OBJECTS.with(|o| {
+        let mut o = o.borrow_mut();
+        match &*o {
+            Some((d, objects)) if *d == dir => objects.clone(),
+            _ => {
+                let objects = std::rc::Rc::new(Objects::open(setup));
+                *o = Some((dir.clone(), objects.clone()));
+                objects
+            }
+        }
+    });
+    let mut hooks = UpdateHooks::new(setup, config, &objects);
     let update = match old {
         Some(o) => RefUpdate::update("HEAD", new, Some(o)),
         None => RefUpdate::create("HEAD", new),

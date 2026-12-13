@@ -1139,6 +1139,13 @@ fn build_cache_tree(odb: &ObjectDatabase, index: &Index) -> Option<CacheTree> {
     if index.has_conflicts() {
         return None;
     }
+    // A cache tree that is valid for exactly these entries is the one
+    // to use: nothing needs to be hashed.
+    if let Some(old) = index.cache_tree() {
+        if let Some(root) = rgit_unpack::reuse_node(&old.root, index.entries(), 0) {
+            return Some(CacheTree { root });
+        }
+    }
     let entries: Vec<&rgit_index::Entry> = index.entries().iter().collect();
     let (_, root) = build(odb, &entries, 0, b"", false)?;
     Some(CacheTree { root })

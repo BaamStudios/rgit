@@ -119,6 +119,32 @@ fn flatten_tree_with(
 /// two lists gives the same pairs as of the full lists, without reading
 /// the unchanged parts of the trees.
 pub fn changed_flats(repo: &Repo, old: &ObjectId, new: &ObjectId) -> Result<(Flat, Flat), Die> {
+    thread_local! {
+        /// The last pair of trees compared and what changed between them
+        /// (a pick compares the same two trees to move the work tree and
+        /// to print the summary).
+        static LAST: std::cell::RefCell<Option<(ObjectId, ObjectId, (Flat, Flat))>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let hit = LAST.with(|l| {
+        l.borrow()
+            .as_ref()
+            .filter(|(o, n, _)| o == old && n == new)
+            .map(|(_, _, flats)| flats.clone())
+    });
+    if let Some(flats) = hit {
+        return Ok(flats);
+    }
+    let flats = changed_flats_uncached(repo, old, new)?;
+    LAST.with(|l| *l.borrow_mut() = Some((*old, *new, flats.clone())));
+    Ok(flats)
+}
+
+fn changed_flats_uncached(
+    repo: &Repo,
+    old: &ObjectId,
+    new: &ObjectId,
+) -> Result<(Flat, Flat), Die> {
     fn entries(repo: &Repo, tree: Option<&ObjectId>) -> Result<Vec<rgit_object::TreeEntry>, Die> {
         let Some(tree) = tree else {
             return Ok(Vec::new());

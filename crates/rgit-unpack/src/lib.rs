@@ -149,7 +149,7 @@ mod path;
 mod submodule;
 mod unpack;
 
-pub use cache_tree::repair_cache_tree;
+pub use cache_tree::{repair_cache_tree, reuse_node};
 pub use checkout::{
     CheckoutError, Filter, Identity, create_leading_dirs, remove_empty_parents, remove_entry,
     set_fatal_handler, stream_entry, write_entry,
