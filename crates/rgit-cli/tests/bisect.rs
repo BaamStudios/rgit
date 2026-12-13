@@ -807,6 +807,7 @@ fn skip_sessions() {
             &["skip", "t6"],
             &["skip"],
             &["skip", "t7"],
+            &["skip", "t9..t9"],
             &["good"],
             &["skip"],
             &["skip"],
