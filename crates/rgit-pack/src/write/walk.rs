@@ -41,14 +41,16 @@ pub struct Tip {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
     /// The list order up to the first tagged object (or all of it), the
-    /// tagged objects, the tags and the trees: a delta is written after its base,
+    /// tagged objects and the tags: a delta is written after its base,
     /// even when the base comes later.
     #[default]
     Lead,
-    /// The other commits: in list order, but the deltas wait for the last
-    /// phase.
+    /// The other commits and the trees: in list order, but the deltas
+    /// taken from a pack wait for the last phase.
     Middle,
-    /// The rest: family by family (a base with the deltas against it).
+    /// The rest: family by family (a base with the deltas against it),
+    /// going through the list in order, the trees and the waiting deltas
+    /// among them.
     Rest,
 }
 
@@ -1296,8 +1298,9 @@ fn peel_tag(tag_targets: &OidMap<ObjectId>, mut id: ObjectId) -> ObjectId {
 /// objects up to the first one that a tag under `refs/tags/` points to
 /// (`tagged`: what those references peel to), then the tagged objects,
 /// then the annotated tags (each with the tags it points to), the
-/// remaining commits, the remaining trees and finally the rest; the
-/// relative order inside each group is kept. Duplicates are dropped.
+/// remaining commits and finally the trees and the rest in list order
+/// (the pack writer writes the trees ahead of the rest); the relative
+/// order inside each group is kept. Duplicates are dropped.
 pub fn pack_order_tagged(
     objects: &[ListedObject],
     tag_targets: &OidMap<ObjectId>,
@@ -1346,22 +1349,18 @@ pub fn pack_order_tagged(
             }
         }
     }
-    for (kind, phase) in [
-        (ObjectKind::Commit, Phase::Middle),
-        (ObjectKind::Tree, Phase::Lead),
-    ] {
-        for o in unique.iter().filter(|o| o.kind == kind) {
-            add(o, phase, &mut seen);
-        }
+    for o in unique.iter().filter(|o| o.kind == ObjectKind::Commit) {
+        add(o, Phase::Middle, &mut seen);
     }
+    // The trees and the rest in list order: the trees that are not deltas
+    // are written in the first run, the others with their families.
     for o in &unique {
-        if !seen.contains(&o.id) {
-            seen.insert(o.id);
-            out.push(ListedObject {
-                phase: Phase::Rest,
-                ..**o
-            });
-        }
+        let phase = if o.kind == ObjectKind::Tree {
+            Phase::Middle
+        } else {
+            Phase::Rest
+        };
+        add(o, phase, &mut seen);
     }
     out
 }

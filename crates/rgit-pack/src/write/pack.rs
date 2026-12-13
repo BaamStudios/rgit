@@ -796,7 +796,20 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
     const NONE: u32 = u32::MAX;
     const UNLINKED: u32 = u32::MAX - 1;
     if !reps.iter().any(|r| r.base().is_some()) {
-        return None;
+        // No deltas: the trees (and commits) before the rest, each in
+        // list order.
+        if listed.iter().all(|o| o.phase != Phase::Rest) {
+            return None;
+        }
+        let first_rest = listed.iter().position(|o| o.phase == Phase::Rest)?;
+        if listed[first_rest..].iter().all(|o| o.phase == Phase::Rest) {
+            return None;
+        }
+        let mut out: Vec<u32> = (0..n as u32)
+            .filter(|&i| listed[i as usize].phase != Phase::Rest)
+            .collect();
+        out.extend((0..n as u32).filter(|&i| listed[i as usize].phase == Phase::Rest));
+        return Some(out);
     }
     let total = n + thin;
     let mut head = vec![NONE; total];
@@ -825,7 +838,11 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
         // A delta whose base is not written yet waits for the last phase.
         if listed[first].phase == Phase::Middle {
             if let Some(b) = reps[first].base() {
-                if b < n {
+                // A delta found by the search is written after its base at
+                // its place; one taken from a pack waits.
+                let waits = listed[first].kind == ObjectKind::Commit
+                    || matches!(reps[first], Rep::PackedDelta { .. });
+                if b < n && waits {
                     continue;
                 }
             }

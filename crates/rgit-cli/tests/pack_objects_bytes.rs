@@ -172,6 +172,22 @@ fn pack_objects_all_with_tags() {
     }
 }
 
+/// A packed history with tags: the deltas taken from the pack wait for the
+/// last phase of the write order (the trees' too), the ones found anew do
+/// not.
+#[test]
+fn pack_objects_packed_with_tags() {
+    let mut fx = history(24, true).git(["gc", "-q", "--aggressive"]);
+    for variant in [
+        &["--all", "--window=0"][..],
+        &["--all", "--window=10"],
+        &["--all", "--window=10", "--delta-base-offset"],
+        &["--all", "--window=10", "--no-reuse-delta"],
+    ] {
+        same_pack(&mut fx, variant);
+    }
+}
+
 #[test]
 fn pack_objects_all_without_tags() {
     let mut fx = history(14, false);
