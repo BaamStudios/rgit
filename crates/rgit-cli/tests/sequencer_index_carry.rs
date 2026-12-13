@@ -103,3 +103,35 @@ fn autostash_around_the_picks() {
         .checks(all())
         .run();
 }
+
+/// The repository handle of a pick is kept for the next one only while the
+/// configuration files are as they were: a hook that changes the identity
+/// after the first commit gives the next commits the new one.
+#[test]
+fn a_hook_changing_the_configuration_between_picks() {
+    let mut fx = fixture().write_executable(
+        ".git/hooks/post-commit",
+        "#!/bin/sh\n[ -e .git/hooked ] || { : >.git/hooked; git config user.name Other; }\n",
+    );
+    fx.compare(["cherry-pick", "topic~3..topic"])
+        .checks(all())
+        .run();
+}
+
+/// The same with a rewrite in place that keeps size and modification time.
+#[test]
+fn a_same_size_configuration_rewrite_between_picks() {
+    let mut fx = fixture()
+        .git(["config", "user.name", "Aaaaa"])
+        .write_executable(
+            ".git/hooks/post-commit",
+            "#!/bin/sh\n[ -e .git/hooked ] && exit 0\n: >.git/hooked\n\
+         cp -p .git/config .git/config.ref\n\
+         sed 's/Aaaaa/Bbbbb/' .git/config.ref >.git/config.new\n\
+         cat .git/config.new >.git/config\n\
+         touch -r .git/config.ref .git/config\n",
+        );
+    fx.compare(["cherry-pick", "topic~3..topic"])
+        .checks(all())
+        .run();
+}

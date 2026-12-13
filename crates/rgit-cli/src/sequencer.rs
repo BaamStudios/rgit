@@ -238,6 +238,55 @@ pub struct Sequencer<'c> {
     pub reflog_action: String,
     /// The picks this run has made.
     picked: usize,
+    /// The repository the last step used, with what its configuration was
+    /// read from: the next step takes it over while that is unchanged
+    /// (see [`ConfigStamp`]).
+    held: Option<(Repo, ConfigStamp)>,
+}
+
+/// The identity of the configuration files a repository was opened with
+/// (inode, size, modification and change times), or `None` when its
+/// configuration includes other files (then every step opens it anew).
+type ConfigStamp = Option<Vec<Option<(u64, u64, i64, i64)>>>;
+
+fn config_stamp(repo: &Repo) -> ConfigStamp {
+    use std::os::unix::fs::MetadataExt;
+    let includes = repo.config.entries().iter().any(|e| {
+        e.include_depth > 0 || e.name.starts_with(b"include.") || e.name.starts_with(b"includeif.")
+    });
+    if includes {
+        return None;
+    }
+    let home = crate::argv::env_string("HOME").unwrap_or_default();
+    let mut files = vec![
+        repo.setup.common_dir.join("config"),
+        repo.setup.git_dir.join("config"),
+        repo.setup.git_dir.join("config.worktree"),
+        PathBuf::from(format!("{home}/.gitconfig")),
+        PathBuf::from(format!("{home}/.config/git/config")),
+        PathBuf::from("/etc/gitconfig"),
+    ];
+    for var in ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
+        if let Some(v) = crate::argv::env_string(var) {
+            files.push(PathBuf::from(&v).join("git/config"));
+            files.push(PathBuf::from(v));
+        }
+    }
+    Some(
+        files
+            .iter()
+            .map(|f| {
+                std::fs::metadata(repo.setup.cwd.join(f)).ok().map(|m| {
+                    (
+                        m.ino(),
+                        m.size(),
+                        m.mtime_nsec(),
+                        m.ctime_nsec() ^ m.mtime(),
+                    )
+                })
+            })
+            .collect(),
+    )
 }
 
 impl<'c> Sequencer<'c> {
@@ -252,17 +301,37 @@ impl<'c> Sequencer<'c> {
         let reflog_action = crate::argv::env_string("GIT_REFLOG_ACTION")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| opts.action.name().to_owned());
+        let stamp = config_stamp(&repo);
         Ok(Sequencer {
             ctx,
             opts,
             git_dir,
             reflog_action,
             picked: 0,
+            held: Some((repo, stamp)),
         })
     }
 
     fn repo(&self) -> Result<Repo, Die> {
         Repo::open(self.ctx, Mode::Required)
+    }
+
+    /// The repository for a step: the one the last step left, when its
+    /// configuration files are as they were, else a new opening.
+    fn step_repo(&mut self) -> Result<Repo, Die> {
+        if let Some((repo, stamp)) = self.held.take()
+            && stamp.is_some()
+            && config_stamp(&repo) == stamp
+        {
+            return Ok(repo);
+        }
+        self.repo()
+    }
+
+    /// Keeps `repo` for the next step.
+    fn hold(&mut self, repo: Repo) {
+        let stamp = config_stamp(&repo);
+        self.held = Some((repo, stamp));
     }
 
     fn dir(&self) -> PathBuf {
@@ -399,7 +468,7 @@ impl<'c> Sequencer<'c> {
     /// Picks or reverts `id` onto `HEAD` (the shared step,
     /// [`pick::pick`], with the command line's host).
     fn do_pick(&mut self, id: &ObjectId) -> Result<Step, Fail> {
-        let repo = self.repo()?;
+        let repo = self.step_repo()?;
         let action = self.opts.action;
         let help = match action {
             Action::Pick => crate::argv::env_string("GIT_CHERRY_PICK_HELP"),
@@ -425,9 +494,12 @@ impl<'c> Sequencer<'c> {
             later_pick: self.picked > 0,
         };
         let mut host = PickCli { seq: self, repo };
-        Ok(match pick::pick(&mut host, &flags, action, id)? {
+        let picked = pick::pick(&mut host, &flags, action, id)?;
+        let repo = host.repo;
+        Ok(match picked {
             pick::Picked::Done => {
                 self.picked += 1;
+                self.hold(repo);
                 Step::Done
             }
             pick::Picked::Stopped(_) => Step::Stopped,
@@ -729,8 +801,10 @@ impl engine::PickSteps for Steps<'_, '_> {
     }
 
     fn head(&mut self) -> Result<Option<ObjectId>, Die> {
-        let mut repo = self.seq.repo()?;
-        Ok(head_commit(&mut repo))
+        let mut repo = self.seq.step_repo()?;
+        let head = head_commit(&mut repo);
+        self.seq.hold(repo);
+        Ok(head)
     }
 
     fn completed(&mut self) -> Result<i32, Die> {
