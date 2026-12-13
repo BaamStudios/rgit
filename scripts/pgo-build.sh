@@ -128,8 +128,65 @@ export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:
 export PATH=$(dirname "$git"):$PATH
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_EXEC_PATH
 mkdir -p "$HOME/.config"
-printf '[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[core]\n\tpager = cat\n[advice]\n\tdetachedHead = false\n[init]\n\tdefaultBranch = main\n' \
-    >"$HOME/.gitconfig"
+# A global configuration of the kind people have (aliases, credential
+# helpers, includes, colours, ...): it decides which configuration code a
+# short command runs, and so the layout of that code.
+mkdir -p "$HOME/.config/git"
+cat >"$HOME/.gitconfig" <<'CONFIG'
+[gc]
+	auto = 0
+[maintenance]
+	auto = false
+[core]
+	pager = cat
+	editor = vi
+	autocrlf = input
+	excludesFile = ~/.config/git/ignore
+[advice]
+	detachedHead = false
+[init]
+	defaultBranch = main
+[user]
+	name = bench
+	email = bench@example.com
+[include]
+	path = ~/.gitconfig-extra
+[includeIf "gitdir:~/work/"]
+	path = ~/.gitconfig-work
+[alias]
+	st = status --short
+	co = checkout
+	lg = log --oneline --graph --decorate
+	last = log -1 HEAD
+[color]
+	ui = auto
+[diff]
+	algorithm = histogram
+	renames = true
+[pull]
+	rebase = true
+[push]
+	autoSetupRemote = true
+[fetch]
+	prune = true
+[merge]
+	conflictstyle = zdiff3
+[rerere]
+	enabled = true
+[branch]
+	sort = -committerdate
+[credential]
+	helper = cache
+[credential "https://example.com"]
+	username = bench
+[filter "lfs"]
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	required = true
+CONFIG
+printf '[url "https://example.org/"]\n\tinsteadOf = ex:\n' >"$HOME/.gitconfig-extra"
+printf '[user]\n\temail = work@example.com\n' >"$HOME/.gitconfig-work"
+printf '*.o\n*.tmp\nbuild/\n' >"$HOME/.config/git/ignore"
 
 prep() { [[ -z $1 ]] || bash "$bench_dir/lib/prep.sh" $1 >/dev/null; }
 
@@ -189,9 +246,37 @@ for REPO in "${repo_names[@]}"; do
             "$rgit" -C "$WT" $c >/dev/null 2>&1 || true
         done
     done
+    # Dirty and untracked trees: status, diff and add -A with changed,
+    # untracked and ignored files and nested .gitignore files.
+    UNT=$TMP/untracked
+    rm -rf "$UNT"
+    if "$git" clone -q "$BARE" "$UNT" 2>/dev/null; then
+        mkdir -p "$UNT/.untrk/deep/er" "$UNT/.untrk/build"
+        for i in 1 2 3 4 5 6 7 8; do
+            echo "file $i" >"$UNT/.untrk/f$i.txt"
+            echo "obj $i" >"$UNT/.untrk/f$i.o"
+            echo "deep $i" >"$UNT/.untrk/deep/er/g$i.txt"
+            echo "out $i" >"$UNT/.untrk/build/h$i"
+        done
+        printf '*.log\n!keep.log\n/build/\n' >"$UNT/.untrk/.gitignore"
+        printf 'deep/er/*.tmp\n' >"$UNT/.untrk/deep/.gitignore"
+        echo t >"$UNT/.untrk/deep/er/x.tmp"
+        echo t >"$UNT/.untrk/a.log"
+        for c in "status --short" "status" "status --short --ignored" "status --porcelain=v2 -b" \
+            "diff" "diff --stat" "ls-files -o --exclude-standard" "add -A" "status --short" \
+            "diff --cached --stat"; do
+            # shellcheck disable=SC2086
+            "$rgit" -C "$UNT" $c >/dev/null 2>&1 || true
+        done
+        for c in "status --short" "diff" "add -A"; do
+            # shellcheck disable=SC2086
+            "$rgit" -C "$DIRTY" $c >/dev/null 2>&1 || true
+        done
+        rm -rf "$UNT"
+    fi
     rm -rf "$TMP/stream"
     mkdir -p "$TMP/stream"
-    printf 'HEAD\n^HEAD~300\n' | "$git" -C "$BARE" pack-objects --revs --delta-base-offset \
+    printf 'HEAD\\n^HEAD~300\\n' | "$git" -C "$BARE" pack-objects --revs --delta-base-offset \
         --stdout >"$TMP/stream/t.pack" 2>/dev/null || true
     "$git" -C "$BARE" fast-export HEAD~20..HEAD >"$TMP/stream/t.fi" 2>/dev/null || true
     "$git" init -q "$TMP/stream/up"

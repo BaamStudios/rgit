@@ -499,6 +499,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Some(v) => return Err(Die::Fatal(msg::unsupported_porcelain(v))),
     };
 
+    crate::memstat::mark("status: start");
     let mut repo = Repo::open(ctx, Mode::RequiredQuiet)?;
     repo.read_grafts();
     let advisor = ctx.advisor(&repo.config)?;
@@ -586,6 +587,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         },
     };
 
+    crate::memstat::mark("status: config done");
     let work_tree = repo.work_tree()?;
     let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
     let info = branch_info(&mut repo, &revs, count)?;
@@ -619,6 +621,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         None
     };
+    crate::memstat::mark("status: before index");
     let (mut index, index_mtime) = repo.read_index_sparse()?;
     // Sparse directory entries stay when they hold what HEAD has there:
     // nothing below them is staged, and their files are not in the work
@@ -628,6 +631,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         crate::sparse_index::expand_unless_same(&repo, &mut index, Some(base_tree))?;
     }
+    crate::memstat::mark("status: index read");
     let checker = repo.checker(index_mtime)?;
     let ignored_mode = match ignored.borrow().as_deref() {
         None | Some("no") => Ok(IgnoredMode::No),
@@ -647,6 +651,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None => None,
     };
     // The untracked cache serves the plain listing in the configured mode.
+    crate::memstat::mark("status: excludes ready");
     let original_uc = index.untracked_cache().cloned();
     let mut cache = None;
     if walk_mode == Some(IgnoredMode::No)
@@ -674,6 +679,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let walk_pathspec = (!pathspec.is_empty() && attr_tree.is_none()).then_some(&pathspec);
     // On an unborn branch everything in the index is new.
     let unborn = info.head.is_none();
+    crate::memstat::mark("status: before walk");
     let (metas, statuses, heads, walked) = std::thread::scope(|s| {
         let index = &index;
         let work_tree = &work_tree;
@@ -734,6 +740,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         });
         (metas, statuses, heads, walked)
     });
+    crate::memstat::mark("status: walked");
     // Like git, status refreshes the stat data of the index and writes it
     // back when that changed something or when entries are racily clean.
     let (walked, cached) = match walked {
@@ -799,6 +806,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let _ = crate::switch_branch::write_index(&repo, &index, lock);
         }
     }
+    crate::memstat::mark("status: index written");
     let index = index;
     let mut heads = heads?;
     heads.sort_unstable_by(|a, b| a.0.cmp(&b.0));
