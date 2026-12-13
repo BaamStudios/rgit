@@ -211,6 +211,9 @@ pub fn is_nothing_to_unset(e: &WriteError) -> bool {
 pub fn write_die(e: WriteError) -> Die {
     let mut err = crate::argv::stderr();
     for (level, line) in e.report() {
+        // The note of a lock whose permission bits could not be fixed
+        // comes out first, as `error: cannot fix permission bits on ...`.
+        let line = crate::argv::permission_notes(line);
         let _ = writeln!(err, "{} {line}", level.prefix());
     }
     Die::Exit(e.exit_code())

@@ -345,3 +345,22 @@ fn tempfile_persist_and_drop() {
     let (_f, p) = t.keep();
     assert!(p.exists());
 }
+
+#[test]
+fn permission_notes_travel_in_the_message() {
+    use rgit_fs::messages::{lock_io_failed, split_permission_notes};
+    let err = std::io::Error::from_raw_os_error(1);
+    let path = std::path::Path::new(".git/index.lock");
+    let plain = lock_io_failed(path, &err, false);
+    assert_eq!(
+        plain,
+        "Unable to create '.git/index.lock': Operation not permitted"
+    );
+    assert_eq!(split_permission_notes(&plain), (Vec::new(), plain.clone()));
+    let noted = lock_io_failed(path, &err, true);
+    // Wrapped in another message, the note is found again and taken out.
+    let wrapped = format!("cannot lock ref 'x': {noted}");
+    let (paths, rest) = split_permission_notes(&wrapped);
+    assert_eq!(paths, vec![".git/index.lock".to_owned()]);
+    assert_eq!(rest, format!("cannot lock ref 'x': {plain}"));
+}

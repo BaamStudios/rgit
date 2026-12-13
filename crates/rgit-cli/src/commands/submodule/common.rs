@@ -448,10 +448,11 @@ impl Super {
 
     /// Set (or unset) a key in `.gitmodules` of the work tree.
     pub fn set_gitmodules(&self, key: &str, value: Option<&str>) -> Result<(), Die> {
-        // `.gitmodules` is a file of the work tree: not shared.
+        // Edited through the lock of a config file, `.gitmodules` gets the
+        // setting of the superproject like any config file.
         set_in_file(
             &self.work_tree.join_git(".gitmodules"),
-            rgit_fs::SharedRepository::Umask,
+            self.repo.shared(),
             key,
             value,
         )

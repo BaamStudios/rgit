@@ -53,9 +53,6 @@ pub fn lock_failed(e: LockError) -> Die {
     if let Some(w) = e.warning() {
         eprintln!("warning: {w}");
     }
-    if let Some(l) = e.error_line(&std::env::current_dir().unwrap_or_default()) {
-        eprintln!("error: {l}");
-    }
     Die::Fatal(e.to_string())
 }
 

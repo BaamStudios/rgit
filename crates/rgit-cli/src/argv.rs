@@ -51,12 +51,40 @@ pub fn outln(line: &str) {
     let _ = out.write_all(b"\n");
 }
 
+/// Prints `error: cannot fix permission bits on <path>` for each lock whose
+/// permission bits could not be fixed (the notes in the message, see
+/// `rgit_fs::messages::split_permission_notes`) and returns the message
+/// without them. Like git, the path is absolute, also in the message
+/// that follows.
+pub fn permission_notes(message: String) -> String {
+    let (paths, mut rest) = rgit_fs::messages::split_permission_notes(&message);
+    if paths.is_empty() {
+        return message;
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for p in paths {
+        let abs = rgit_fs::messages::shown(&cwd.join(&p));
+        rest = rest.replace(&format!("'{p}'"), &format!("'{abs}'"));
+        use std::io::Write as _;
+        let line = format!("error: cannot fix permission bits on {abs}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+    rest
+}
+
 /// `eprintln!` for a message that may hold escaped names. Like the
 /// crate's `eprintln!`, the line goes out in a single write: a parent that
 /// relays our stderr packet by packet (`upload-archive`) must not see it
 /// in pieces.
 pub fn errln(line: &str) {
     use std::io::Write as _;
+    let noted;
+    let line = if line.contains('\u{1}') {
+        noted = permission_notes(line.to_owned());
+        &*noted
+    } else {
+        line
+    };
     let line = &*message_line(line);
     let mut bytes = rgit_bstr::to_bytes(line).into_owned();
     bytes.push(b'\n');

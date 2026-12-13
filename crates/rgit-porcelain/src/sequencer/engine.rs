@@ -87,6 +87,8 @@ pub enum Flow<S> {
 
 /// The commands of a cherry-pick or revert sequence, for [`run_picks`].
 pub trait PickSteps {
+    /// `core.sharedRepository` of the repository.
+    fn shared(&self) -> rgit_fs::SharedRepository;
     /// How a run ends when it does not fail.
     type Stop;
     /// How a run fails.
@@ -123,7 +125,11 @@ pub trait PickSteps {
 ///
 /// # Errors
 /// The file cannot be written.
-pub fn write_pick_todo(dir: &Path, picks: &[Pick]) -> std::io::Result<()> {
+pub fn write_pick_todo(
+    dir: &Path,
+    picks: &[Pick],
+    shared: rgit_fs::SharedRepository,
+) -> std::io::Result<()> {
     let mut out = String::new();
     for p in picks {
         out.push_str(p.action.word());
@@ -131,7 +137,10 @@ pub fn write_pick_todo(dir: &Path, picks: &[Pick]) -> std::io::Result<()> {
         out.push_str(&p.line);
         out.push('\n');
     }
-    std::fs::write(dir.join("todo"), out)
+    let path = dir.join("todo");
+    std::fs::write(&path, out)?;
+    // git gives the todo list the `core.sharedRepository` permissions.
+    shared.apply(&path)
 }
 
 /// Writes `.git/sequencer/abort-safety`: the commit `HEAD` is at after
@@ -221,7 +230,7 @@ pub fn parse_pick_todo(
 pub fn run_picks<S: PickSteps>(steps: &mut S, picks: &[Pick]) -> Result<S::Stop, S::Error> {
     let mut first = 0;
     while first < picks.len() {
-        write_pick_todo(steps.dir(), &picks[first..])
+        write_pick_todo(steps.dir(), &picks[first..], steps.shared())
             .map_err(|e| steps.io_error(&steps.dir().join("todo"), e))?;
         let r = steps.pick(&picks[first]);
         let head = steps.head()?;

@@ -113,6 +113,7 @@ impl PreparedTransaction for Prepared<'_> {
                     created = true;
                     f.write_all(&packed.serialize())
                 })
+                .and_then(|()| self.store.options.shared.apply(&path))
                 .and_then(|()| rgit_fs::rename(&path, self.store.packed_refs_path()));
             self.store.forget_packed();
             if let Err(source) = result {

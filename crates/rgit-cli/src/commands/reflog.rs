@@ -253,7 +253,9 @@ fn expire(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .then(|| crate::reflog_expire::StaleFix::new(&repo));
     for log in &logs {
         let rule = crate::reflog_expire::Rule::Age(settings.cutoffs(&log.name));
-        crate::reflog_expire::prune(&repo, &common, log, rule, o, stale.as_mut())?;
+        if !crate::reflog_expire::prune(&repo, &common, log, rule, o, stale.as_mut())? {
+            status = 255;
+        }
     }
     Ok(status)
 }
@@ -349,7 +351,9 @@ fn delete(ctx: &mut Context, argv: &[String]) -> CmdResult {
             listed: true,
         };
         let rule = crate::reflog_expire::Rule::Nth(n);
-        crate::reflog_expire::prune(&repo, &common, &log, rule, o, None)?;
+        if !crate::reflog_expire::prune(&repo, &common, &log, rule, o, None)? {
+            status = 255;
+        }
     }
     Ok(status)
 }

@@ -15,7 +15,7 @@ rm -rf "$OUT"; mkdir -p "$OUT"; cd "$OUT"; (umask 022; $G init -q --bare pushed 
 mkdir src && (cd src && umask 022 && $G init -q -b main . && echo s>s && $G add s && $G commit -qm s)
 mkdir r && cd r
 snap() { # label
-  ( find .git -printf '%y %m %p\n' ; find . -path ./.git -prune -o -printf '%y %m %p\n' ; find ../wt ../b.bundle ../pushed ../cl -printf '%y %m %p\n' 2>/dev/null ) | grep -v '^[fd] [0-9]* ./\.git$' | grep -v '/hooks\|/info\|/description\|/maintenance.lock\|/gc.pid\|/gc.log\|^d [0-9]* .git/refs/heads/feat$' \
+  ( find .git -printf '%y %m %p\n' ; find . -path ./.git -prune -o -printf '%y %m %p\n' ; find ../wt ../b.bundle ../pushed ../cl -printf '%y %m %p\n' 2>/dev/null ) | grep -v '^[fd] [0-9]* ./\.git$' | grep -v '/hooks\|/info\|/description\|/maintenance.lock\|/gc.pid\|/gc.log' \
    | sed -E 's/pack-[0-9a-f]{40,64}/pack-X/; s/multi-pack-index-[0-9a-f]{40,64}/multi-pack-index-X/' | LC_ALL=C sort -k3 > "$OUT/snap.$1" 2>/dev/null
 }
 step() { # label cmd...
@@ -76,3 +76,19 @@ step pushdir $G push -q ../pushed main
 step bisect $G bisect start HEAD c1~1
 step bisectreset $G bisect reset
 step clonenew $G clone -q ../src ../cl
+$G checkout -q -b cs1 main; echo s1>a; $G commit -qam s1; echo s2>a; $G commit -qam s2; $G checkout -q main; echo m3>a; $G commit -qam m3
+step seqstop $G cherry-pick cs1~1 cs1
+step seqabort $G cherry-pick --abort
+step seqquit $G cherry-pick cs1~1 cs1
+$G cherry-pick --quit >/dev/null 2>&1; $G reset -q --hard
+mkdir subz && (cd subz && umask 022 && $G init -q -b main . && echo z>z && $G add z && $G commit -qm z)
+step subembed $G add subz
+step absorbfirst $G submodule absorbgitdirs
+step subadd $G -c protocol.file.allow=always submodule add -q ../src sub
+mkdir subx && (cd subx && umask 022 && $G init -q -b main . && echo q>q && $G add q && $G commit -qm q)
+step subadd2 $G submodule add -q ./subx subx
+step absorb $G submodule absorbgitdirs
+step subupdate $G -c protocol.file.allow=always submodule update --init
+step branchd $G branch -q -D feat/x
+step updrefd $G update-ref -d refs/heads/up/x
+step tagd $G tag -d v1

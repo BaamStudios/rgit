@@ -184,7 +184,7 @@ pub enum LockError {
         holder: LockHolder,
     },
     /// Any other error while creating the lock file.
-    #[error("{}", messages::unable_to_create(lock_path, source))]
+    #[error("{}", messages::lock_io_failed(lock_path, source, *permission_fix_failed))]
     Io {
         /// The `.lock` path.
         lock_path: PathBuf,
@@ -193,7 +193,10 @@ pub enum LockError {
         source: io::Error,
         /// The file was created but its `core.sharedRepository`
         /// permissions could not be set (it is removed again).
-        /// [`LockError::error_line`] has the message git prints for it.
+        /// The `Display` text then starts with a note
+        /// ([`crate::messages::split_permission_notes`]) that the command
+        /// line turns into git's `error: cannot fix permission bits on
+        /// <lock path>` line before the fatal message.
         permission_fix_failed: bool,
     },
 }
@@ -206,26 +209,16 @@ impl LockError {
         }
     }
 
-    /// The line git prints (as `error: <line>`) before the fatal message
-    /// when the permissions of a new lock file could not be fixed
-    /// (`core.sharedRepository`): `cannot fix permission bits on <lock
-    /// path>`, the path made absolute below `cwd`. The lock is then not taken and the
-    /// message that follows is the usual `Unable to create ...` with the
-    /// error of the failed `chmod`.
-    pub fn error_line(&self, cwd: &Path) -> Option<String> {
+    /// The permission note ([`crate::messages::split_permission_notes`]) of
+    /// a lock whose permission bits could not be fixed, else empty.
+    pub fn permission_note(&self) -> String {
         match self {
             Self::Io {
                 lock_path,
                 permission_fix_failed: true,
                 ..
-            } => {
-                let abs = cwd.join(lock_path);
-                Some(format!(
-                    "cannot fix permission bits on {}",
-                    crate::messages::shown(&abs)
-                ))
-            }
-            _ => None,
+            } => crate::messages::permission_note(lock_path),
+            _ => String::new(),
         }
     }
 

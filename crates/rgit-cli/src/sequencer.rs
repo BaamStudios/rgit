@@ -236,6 +236,8 @@ pub struct Sequencer<'c> {
     pub git_dir: PathBuf,
     /// `GIT_REFLOG_ACTION` or the action name.
     pub reflog_action: String,
+    /// `core.sharedRepository` of the repository.
+    pub shared: rgit_fs::SharedRepository,
 }
 
 impl<'c> Sequencer<'c> {
@@ -251,6 +253,7 @@ impl<'c> Sequencer<'c> {
             opts,
             git_dir,
             reflog_action,
+            shared: repo.shared(),
         })
     }
 
@@ -331,10 +334,16 @@ impl<'c> Sequencer<'c> {
             })
             .collect();
         let head = head_commit(&mut repo);
+        // The directory keeps what the umask gives; `head` and `todo` in it
+        // get the shared permissions (as in git).
         std::fs::create_dir_all(self.dir()).map_err(|e| Die::Fatal(e.to_string()))?;
         if let Some(h) = head {
             let hex = format!("{}\n", h.to_hex());
-            std::fs::write(self.dir().join("head"), &hex).map_err(|e| Die::Fatal(e.to_string()))?;
+            let path = self.dir().join("head");
+            std::fs::write(&path, &hex).map_err(|e| Die::Fatal(e.to_string()))?;
+            self.shared
+                .apply(&path)
+                .map_err(|e| Die::Fatal(e.to_string()))?;
         }
         self.write_todo(&items)?;
         let opts_file = self.opts.to_file();
@@ -367,7 +376,8 @@ impl<'c> Sequencer<'c> {
     }
 
     fn write_todo(&self, items: &[Item]) -> Result<(), Die> {
-        engine::write_pick_todo(&self.dir(), items).map_err(|e| Die::Fatal(e.to_string()))
+        engine::write_pick_todo(&self.dir(), items, self.shared)
+            .map_err(|e| Die::Fatal(e.to_string()))
     }
 
     fn write_abort_safety(&self, head: Option<ObjectId>) -> Result<(), Die> {
@@ -695,6 +705,10 @@ struct Steps<'s, 'c> {
 impl engine::PickSteps for Steps<'_, '_> {
     type Stop = i32;
     type Error = Die;
+
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.seq.shared
+    }
 
     fn dir(&self) -> &std::path::Path {
         &self.dir
