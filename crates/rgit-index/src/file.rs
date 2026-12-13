@@ -52,7 +52,7 @@ pub fn index_path(git_dir: &Path, index_file: Option<&Path>) -> PathBuf {
 /// let hooks = IndexHooks { write_observer: Some(&observer), ..IndexHooks::NONE };
 /// let index = Index::read_file_with(".git/index", kind, &ReadOptions::default(), None, &hooks).unwrap();
 /// index
-///     .write_file_with(".git/index", &Default::default(), &WriteOptions::default(), &hooks)
+///     .write_file_with(".git/index", &rgit_fs::LockOptions::outside_repository(), &WriteOptions::default(), &hooks)
 ///     .unwrap();
 /// ```
 #[derive(Clone, Copy, Default)]

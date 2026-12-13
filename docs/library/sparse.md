@@ -103,7 +103,7 @@ fn stage(repo: &rgit_porcelain::Repo) -> Result<(), Box<dyn std::error::Error>> 
     IndexIo::new().sparse(&sparse).write(
         &index,
         &path,
-        &rgit_fs::LockOptions::default(),
+        &rgit_fs::LockOptions::outside_repository(),
         &rgit_index::WriteOptions::default(),
     )?;
     Ok(())
