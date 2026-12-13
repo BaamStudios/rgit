@@ -590,13 +590,16 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     crate::memstat::mark("status: config done");
     let work_tree = repo.work_tree()?;
     let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    crate::memstat::mark("status: revs ready");
     let info = branch_info(&mut repo, &revs, count)?;
+    crate::memstat::mark("status: branch info");
     let mut base_tree = ObjectId::empty_tree(repo.hash);
     if let Some(h) = info.head {
         base_tree = repo
             .peel_to(h, ObjectKind::Tree)
             .ok_or_else(|| Die::Fatal(crate::messages::ls_tree::NOT_A_TREE.to_string()))?;
     }
+    crate::memstat::mark("status: base tree");
     let root = work_tree.as_os_str().as_encoded_bytes().to_vec();
     let opts = ParseOptions {
         prefix: repo.prefix(),
