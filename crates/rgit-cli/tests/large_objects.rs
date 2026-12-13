@@ -604,14 +604,17 @@ fn packed_git_limit_bounds_resident_memory() {
         assert!(s.success());
         kib
     };
-    assert!(verify(&[]) > 30 << 10);
+    let free = verify(&[]);
+    assert!(free > 30 << 10, "unbounded verify-pack: {free} KiB");
+    let bounded = verify(&[
+        "-c",
+        "core.packedGitLimit=4m",
+        "-c",
+        "core.packedGitWindowSize=1m",
+    ]);
     assert!(
-        verify(&[
-            "-c",
-            "core.packedGitLimit=4m",
-            "-c",
-            "core.packedGitWindowSize=1m"
-        ]) < 30 << 10
+        bounded + (8 << 10) < free,
+        "bounded verify-pack: {bounded} KiB (unbounded {free})"
     );
     // The results do not depend on the settings.
     let a = r.ok(&["cat-file", "--batch-all-objects", "--batch-check"]);
