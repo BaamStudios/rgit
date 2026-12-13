@@ -71,7 +71,7 @@ pub use hidden::{HideDotFiles, hide_if_dot_file, hides_dot_git, set_hidden, set_
 pub use link::{finish_symlinks, probe_symlinks, read_link_bytes, symlink};
 pub use lock::{
     LOCK_SUFFIX, LockError, LockFile, LockHolder, LockOptions, PID_LOCK_SUFFIX, Timeout,
-    process_alive,
+    process_alive, take_permission_failures,
 };
 pub use perm::{
     SharedRepository, SharedRepositoryError, create_dir_all_in_work_tree, create_dir_all_shared,

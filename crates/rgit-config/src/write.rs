@@ -20,7 +20,7 @@ use crate::messages;
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
     /// `<file>.lock` could not be created.
-    #[error("{}{}", .source.permission_note(), messages::could_not_lock(.path.display(), &lock_io(.source)))]
+    #[error("{}", messages::could_not_lock(.path.display(), &lock_io(.source)))]
     Lock {
         /// The file as named by the caller.
         path: PathBuf,
@@ -86,16 +86,10 @@ impl WriteError {
     pub fn report(&self) -> Vec<(Level, String)> {
         match self {
             WriteError::Lock {
-                path,
-                source,
-                terse: true,
+                path, terse: true, ..
             } => vec![(
                 Level::Error,
-                format!(
-                    "{}could not lock config file {}",
-                    source.permission_note(),
-                    path.display()
-                ),
+                format!("could not lock config file {}", path.display()),
             )],
             WriteError::Read {
                 path,

@@ -1159,6 +1159,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let opts = crate::index_config::write_options(&repo.config, &index)?;
         crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
             .map_err(|e| Die::Fatal(e.to_string()))?;
+    } else {
+        // git takes the index lock even when nothing changes, and gives it
+        // back without writing.
+        let path = repo.setup.cwd.join(repo.index_path());
+        let lock = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
+            .map_err(|e| Die::Fatal(e.to_string()))?;
+        lock.rollback();
     }
     Ok(code)
 }

@@ -1662,7 +1662,11 @@ impl Repository {
                 return Ok(GcReport::default());
             }
         }
-        let _lock = match pm::gc::PidLock::take(&self.setup.common_dir, options.force) {
+        let _lock = match pm::gc::PidLock::take(
+            &self.setup.common_dir,
+            options.force,
+            self.repo.shared(),
+        ) {
             Ok(Ok(lock)) => lock,
             Ok(Err(_)) if options.auto => return Ok(GcReport::default()),
             Ok(Err(r)) => return Err(maintenance(gc_running(&r.host, r.pid))),

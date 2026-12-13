@@ -835,7 +835,17 @@ impl Create<'_> {
         let message = rgit_porcelain::tag::reflog_message(repo, &target, kind, repo.default_abbrev());
         let mut hooks = UpdateHooks::new(&repo.setup, config, objects);
         rgit_porcelain::tag::update(store, &mut hooks, &refname, new, existing, &message, self.create_reflog)
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| {
+                let text = e.to_string();
+                if !(self.annotate || self.sign) {
+                    return fatal(text);
+                }
+                // git points at the message it keeps in TAG_EDITMSG, after
+                // the note about locks and before the fatal line.
+                let text = crate::argv::permission_notes(text);
+                crate::argv::errln(&msg::message_left_in(&editmsg_shown(repo)));
+                fatal(text)
+            })?;
         if edited {
             let _ = std::fs::remove_file(&editmsg);
         }

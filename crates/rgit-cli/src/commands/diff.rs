@@ -453,9 +453,6 @@ fn auto_refresh_index(repo: &Repo, known: &[Vec<u8>]) {
         return;
     }
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let Ok(lock) = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options()) else {
-        return;
-    };
     let Ok((mut index, mtime)) = repo.read_index_sparse() else {
         return;
     };
@@ -500,6 +497,10 @@ fn auto_refresh_index(repo: &Repo, known: &[Vec<u8>]) {
     if !changed {
         return;
     }
+    // As git, the index is locked only once there is something to write.
+    let Ok(lock) = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options()) else {
+        return;
+    };
     if let Some(reference) = mtime {
         let _ = rgit_worktree::stat::smudge_racy_entries(&mut index, reference, &checker);
     }

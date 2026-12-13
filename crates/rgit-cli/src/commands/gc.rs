@@ -200,7 +200,11 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let children = Children::new(ctx, &setup)?;
-    let _pid_lock = match gc::PidLock::take(&common, force.get()) {
+    let _pid_lock = match gc::PidLock::take(
+        &common,
+        force.get(),
+        config.shared_repository(),
+    ) {
         Ok(Ok(lock)) => lock,
         Ok(Err(_)) if auto.get() => return Ok(0),
         Ok(Err(running)) => {

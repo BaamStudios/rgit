@@ -52,19 +52,20 @@ pub fn outln(line: &str) {
 }
 
 /// Prints `error: cannot fix permission bits on <path>` for each lock whose
-/// permission bits could not be fixed (the notes in the message, see
-/// `rgit_fs::messages::split_permission_notes`) and returns the message
-/// without them. Like git, the path is absolute, also in the message
+/// permission bits could not be fixed (`rgit_fs::take_permission_failures`)
+/// and returns the message. Like git, the path is absolute, also in the message
 /// that follows.
 pub fn permission_notes(message: String) -> String {
-    let (paths, mut rest) = rgit_fs::messages::split_permission_notes(&message);
+    let paths = rgit_fs::take_permission_failures();
     if paths.is_empty() {
         return message;
     }
+    let mut rest = message;
     let cwd = std::env::current_dir().unwrap_or_default();
     for p in paths {
         let abs = rgit_fs::messages::shown(&cwd.join(&p));
-        rest = rest.replace(&format!("'{p}'"), &format!("'{abs}'"));
+        let rel = rgit_fs::messages::shown(&p);
+        rest = rest.replace(&format!("'{rel}'"), &format!("'{abs}'"));
         use std::io::Write as _;
         let line = format!("error: cannot fix permission bits on {abs}\n");
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
@@ -78,13 +79,8 @@ pub fn permission_notes(message: String) -> String {
 /// in pieces.
 pub fn errln(line: &str) {
     use std::io::Write as _;
-    let noted;
-    let line = if line.contains('\u{1}') {
-        noted = permission_notes(line.to_owned());
-        &*noted
-    } else {
-        line
-    };
+    let noted = permission_notes(line.to_owned());
+    let line = &*noted;
     let line = &*message_line(line);
     let mut bytes = rgit_bstr::to_bytes(line).into_owned();
     bytes.push(b'\n');

@@ -139,3 +139,5 @@ crates/rgit-pack/src/mmap.rs:static TRACKING  #654 core.packedGitLimit is set on
 crates/rgit-pack/src/mmap.rs:static NEXT_ID  #654 id of a mapped pack in the window registry, no observable state
 crates/rgit-pack/src/mmap.rs:static WINDOWS  #654 recently read windows of the mapped packs of the process, which core.packedGitLimit bounds (pages given back, no observable result)
 crates/rgit-pack/src/mmap.rs:static SHARED  #654 the live mappings of pack files of the process, so that opening the object store twice maps each file once (resident size); no observable result
+crates/rgit-fs/src/lock.rs:static PERMISSION_FAILURES  #985 lock files whose core.sharedRepository bits could not be fixed, for the command line to report as git does (error: cannot fix permission bits); no effect on results
+crates/rgit-fs/src/lock.rs:static PERMISSION_FAILED  #985 flag that PERMISSION_FAILURES is not empty

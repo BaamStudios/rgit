@@ -36,58 +36,6 @@ pub fn unable_to_create(lock_path: &Path, err: &io::Error) -> String {
     format!("Unable to create '{}': {}", shown(lock_path), strerror(err))
 }
 
-/// Start and end of a note inside a message: the lock path of a lock whose
-/// permission bits could not be fixed (`core.sharedRepository`). git prints
-/// `error: cannot fix permission bits on <absolute lock path>` before the
-/// message that reports the failure, wherever that message is wrapped; the
-/// library cannot print, so the note travels in the text and the command
-/// line takes it out again ([`split_permission_notes`]).
-const NOTE_START: char = '\u{1}';
-const NOTE_END: char = '\u{2}';
-
-/// [`unable_to_create`], with the permission note when the lock file was
-/// created but its permission bits could not be fixed.
-pub fn lock_io_failed(lock_path: &Path, err: &io::Error, permission_fix_failed: bool) -> String {
-    let text = unable_to_create(lock_path, err);
-    if permission_fix_failed {
-        format!("{}{text}", permission_note(lock_path))
-    } else {
-        text
-    }
-}
-
-/// The note for the lock file `lock_path`.
-pub fn permission_note(lock_path: &Path) -> String {
-    format!("{NOTE_START}{}{NOTE_END}", shown(lock_path))
-}
-
-/// Takes the permission notes ([`lock_io_failed`]) out of `message`:
-/// returns the lock paths they name, in order, and the message without
-/// them.
-pub fn split_permission_notes(message: &str) -> (Vec<String>, String) {
-    if !message.contains(NOTE_START) {
-        return (Vec::new(), message.to_owned());
-    }
-    let mut paths = Vec::new();
-    let mut rest = String::with_capacity(message.len());
-    let mut chars = message.chars();
-    while let Some(c) = chars.next() {
-        if c != NOTE_START {
-            rest.push(c);
-            continue;
-        }
-        let mut path = String::new();
-        for c in chars.by_ref() {
-            if c == NOTE_END {
-                break;
-            }
-            path.push(c);
-        }
-        paths.push(path);
-    }
-    (paths, rest)
-}
-
 /// Explanation when the PID file names a process that no longer exists.
 pub fn holder_stale(pid: u64) -> String {
     format!(

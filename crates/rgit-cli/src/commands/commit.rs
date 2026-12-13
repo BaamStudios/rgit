@@ -1582,6 +1582,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // target that does not exist fails only after that.
     if !deferred && !args.all && !args.only {
         write_index(&repo, &mut index, index_mtime)?;
+    } else if deferred || args.all {
+        // git locks the index before it does anything else with the
+        // result (the lock is taken again when the index is written), so
+        // a lock that cannot be taken fails first.
+        let path = rgit_fs::path::join(&repo.setup.cwd, repo.index_path());
+        let probe = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
+            .map_err(|e| fatal(e.to_string()))?;
+        probe.rollback();
     }
     // An amend! message comes from the target commit (checked once the
     // index is prepared, as in git).

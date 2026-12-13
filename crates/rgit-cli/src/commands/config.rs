@@ -339,16 +339,7 @@ fn print_report(lines: &[(Level, String)]) {
     for (level, m) in lines {
         // A lock whose permission bits could not be fixed: git says so
         // (with the absolute path) before the line.
-        let (notes, m) = rgit_fs::messages::split_permission_notes(m);
-        for note in notes {
-            let abs = std::env::current_dir().unwrap_or_default().join(note);
-            let _ = writeln!(
-                err,
-                "{} cannot fix permission bits on {}",
-                Level::Error.prefix(),
-                rgit_fs::messages::shown(&abs)
-            );
-        }
+        let m = crate::argv::permission_notes(m.clone());
         let _ = writeln!(err, "{} {m}", level.prefix());
     }
 }

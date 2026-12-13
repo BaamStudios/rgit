@@ -119,13 +119,13 @@ impl Repo {
     /// `git config <key> <value>`.
     pub fn set(&self, key: &str, value: &str) -> Result<(), Die> {
         self.set_request(key, Some(value), &ValuePattern::Any, false)
-            .map_err(write_die)
+            .map_err(|e| could_not_set(e, key, value))
     }
 
     /// `git config --add <key> <value>`.
     pub fn add(&self, key: &str, value: &str) -> Result<(), Die> {
         self.set_request(key, Some(value), &ValuePattern::Never, false)
-            .map_err(write_die)
+            .map_err(|e| could_not_set(e, key, value))
     }
 
     /// `git config --unset-all <key>`; `Ok(false)` when there was nothing
@@ -208,6 +208,12 @@ pub fn is_nothing_to_unset(e: &WriteError) -> bool {
 }
 
 /// Print a configuration write error like git and exit with its code.
+/// A failed write of `key`: the reasons, then git's `fatal: could not set`.
+fn could_not_set(e: WriteError, key: &str, value: &str) -> Die {
+    let _ = write_die(e);
+    Die::Fatal(crate::messages::remote::could_not_set(key, value))
+}
+
 pub fn write_die(e: WriteError) -> Die {
     let mut err = crate::argv::stderr();
     for (level, line) in e.report() {

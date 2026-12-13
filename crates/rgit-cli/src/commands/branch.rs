@@ -712,6 +712,16 @@ fn delete_branches(c: &Ctx<'_>, args: &[String], force: bool, remote: bool) -> C
                 code = 1;
                 continue;
             }
+            Err(DeleteError::Failed(e)) => {
+                let full = if remote {
+                    format!("refs/remotes/{name}")
+                } else {
+                    format!("refs/heads/{name}")
+                };
+                crate::argv::errln(&format!("error: could not delete reference {full}: {e}"));
+                code = 1;
+                continue;
+            }
             Err(e) => {
                 crate::argv::errln(&format!("error: {e}"));
                 code = 1;

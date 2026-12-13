@@ -1160,6 +1160,9 @@ fn run_command_line(args: Vec<String>) -> i32 {
         Ok(code) => code,
         Err(die) => die.emit(),
     };
+    // Locks that failed to fix their permission bits without an error
+    // that says so (git prints the line when it happens).
+    let _ = argv::permission_notes(String::new());
     convert::hand_over();
     if code == 0 && global::failure_at_end() {
         return 1;

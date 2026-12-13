@@ -161,6 +161,38 @@ impl LockHolder {
     }
 }
 
+static PERMISSION_FAILURES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static PERMISSION_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+fn record_permission_failure(lock_path: &Path) {
+    if let Ok(mut list) = PERMISSION_FAILURES.lock() {
+        list.push(lock_path.to_path_buf());
+        PERMISSION_FAILED.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The lock files (as named when they were taken) whose
+/// `core.sharedRepository` permission bits could not be fixed since the
+/// last call. git says `error: cannot fix permission bits on <absolute
+/// lock path>` for each, before the message that reports the failure; the
+/// library cannot print, and the error that follows has often become text
+/// by then, so the command line asks for the failures when it prints an
+/// error. (A lock error also tells it itself: [`LockError::Io`] has
+/// `permission_fix_failed`.)
+pub fn take_permission_failures() -> Vec<PathBuf> {
+    if !PERMISSION_FAILED.load(std::sync::atomic::Ordering::Acquire) {
+        return Vec::new();
+    }
+    match PERMISSION_FAILURES.lock() {
+        Ok(mut list) => {
+            PERMISSION_FAILED.store(false, std::sync::atomic::Ordering::Release);
+            std::mem::take(&mut *list)
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Failure to take a lock.
 ///
 /// `Display` gives git's message without the `fatal: ` prefix, for example
@@ -184,7 +216,7 @@ pub enum LockError {
         holder: LockHolder,
     },
     /// Any other error while creating the lock file.
-    #[error("{}", messages::lock_io_failed(lock_path, source, *permission_fix_failed))]
+    #[error("{}", messages::unable_to_create(lock_path, source))]
     Io {
         /// The `.lock` path.
         lock_path: PathBuf,
@@ -193,10 +225,9 @@ pub enum LockError {
         source: io::Error,
         /// The file was created but its `core.sharedRepository`
         /// permissions could not be set (it is removed again).
-        /// The `Display` text then starts with a note
-        /// ([`crate::messages::split_permission_notes`]) that the command
-        /// line turns into git's `error: cannot fix permission bits on
-        /// <lock path>` line before the fatal message.
+        /// The failure was also recorded
+        /// ([`take_permission_failures`]) for the command line to print
+        /// git's `error: cannot fix permission bits on <lock path>` line.
         permission_fix_failed: bool,
     },
 }
@@ -206,19 +237,6 @@ impl LockError {
     pub fn lock_path(&self) -> &Path {
         match self {
             Self::Exists { lock_path, .. } | Self::Io { lock_path, .. } => lock_path,
-        }
-    }
-
-    /// The permission note ([`crate::messages::split_permission_notes`]) of
-    /// a lock whose permission bits could not be fixed, else empty.
-    pub fn permission_note(&self) -> String {
-        match self {
-            Self::Io {
-                lock_path,
-                permission_fix_failed: true,
-                ..
-            } => crate::messages::permission_note(lock_path),
-            _ => String::new(),
         }
     }
 
@@ -504,6 +522,7 @@ fn try_create(
             Ok(())
         };
         if let Err(e) = adjust() {
+            record_permission_failure(lock_path);
             drop(file);
             let _ = std::fs::remove_file(lock_path);
             registry::unregister(reg);

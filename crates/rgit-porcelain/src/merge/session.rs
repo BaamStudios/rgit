@@ -812,11 +812,24 @@ impl<H: Host> Session<'_, H> {
     }
 
     fn transaction(&mut self, update: RefUpdate) -> Result<(), H::Error> {
+        self.transaction_as(update, false)
+    }
+
+    /// Like [`Self::transaction`]; `wrapped` words a failure as git's
+    /// `update_ref failed for ref '<name>': ...`.
+    fn transaction_as(&mut self, update: RefUpdate, wrapped: bool) -> Result<(), H::Error> {
+        let name = update.name.clone();
         let r = self.host.with_refs(|store, hooks| {
             let mut tx = Transaction::new(store);
             tx.push(update).and_then(|()| tx.commit(hooks))
         })?;
-        r.map_err(|e| self.fatal(e.to_string()))
+        r.map_err(|e| {
+            if wrapped && e.to_string().starts_with("cannot lock ref") {
+                self.fatal(format!("update_ref failed for ref '{name}': {e}"))
+            } else {
+                self.fatal(e.to_string())
+            }
+        })
     }
 
     /// Moves `HEAD` (its branch) to `new` with the reflog message `what`.
@@ -840,10 +853,11 @@ impl<H: Host> Session<'_, H> {
 
     /// Records `ORIG_HEAD`.
     fn write_orig_head(&mut self, head: ObjectId) -> Result<(), H::Error> {
-        self.transaction(
+        self.transaction_as(
             RefUpdate::update("ORIG_HEAD", head, None)
                 .no_deref(true)
                 .message(msg::UPDATING_ORIG_HEAD),
+            true,
         )
     }
 
