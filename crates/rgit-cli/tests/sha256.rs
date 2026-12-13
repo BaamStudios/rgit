@@ -486,7 +486,12 @@ fn remotes() -> Fixture {
 /// Compare `args` with the reference git as the server on both sides.
 fn transport(fx: &mut Fixture, args: &[&str], dir: &str) {
     let path = server_path(fx);
-    let c = fx.compare(args).repo(dir).env("PATH", path);
+    // A slow runner lets git print an intermediate progress line.
+    let c = fx
+        .compare(args)
+        .repo(dir)
+        .env("PATH", path)
+        .env("GIT_PROGRESS_DELAY", "1000");
     if dir.ends_with(".git") {
         c.skip(Check::Worktree).run();
     } else {
