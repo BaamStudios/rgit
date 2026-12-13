@@ -117,10 +117,11 @@ impl Checker {
         let hash = self.hash;
         let loose: Vec<Vec<(ObjectId, PathBuf)>> =
             dirs.iter().map(|d| loose_ids(d, hash)).collect();
-        let packs: Vec<_> = dirs
+        let packs_by_dir: Vec<Vec<_>> = dirs
             .iter()
-            .flat_map(|dir| PackSet::open(dir.join("pack"), hash).packs())
+            .map(|dir| PackSet::open(dir.join("pack"), hash).packs())
             .collect();
+        let packs: Vec<_> = packs_by_dir.iter().flatten().cloned().collect();
         // Number the objects: sorted, so that a number is found by binary
         // search.
         let mut ids: Vec<ObjectId> = Vec::with_capacity(
@@ -141,25 +142,23 @@ impl Checker {
         ids.dedup();
         self.set_ids(ids);
         self.ref_tips = Checker::ref_tips(repo);
-        self.ref_tips = Checker::ref_tips(repo);
         if self.opts.connectivity_only {
-            // git enters all objects, last to first, before it follows
-            // their links.
-            for objects in loose.iter().rev() {
-                for (id, _) in objects.iter().rev() {
-                    self.touch(id);
+            // git goes through the objects of each source before it
+            // follows any link: first the loose ones, then pack by pack
+            // (newest first) in index order.
+            let mut seq = Vec::with_capacity(self.ids.len());
+            for (objects, packs) in loose.iter().zip(&packs_by_dir) {
+                for (id, _) in objects {
+                    seq.push(self.number(id));
+                }
+                for pack in packs.iter().rev() {
+                    let index = pack.index();
+                    for pos in 0..index.len() {
+                        seq.push(self.number(&index.id_at(pos)));
+                    }
                 }
             }
-            for pack in packs.iter().rev() {
-                let index = pack.index();
-                let mut entries: Vec<(u64, u32)> = (0..index.len())
-                    .filter_map(|pos| index.offset_at(pos).ok().map(|off| (off, pos)))
-                    .collect();
-                entries.sort_unstable();
-                for &(_, pos) in entries.iter().rev() {
-                    self.touch(&index.id_at(pos));
-                }
-            }
+            self.store_seq = seq;
         }
 
         // Like git, the meters follow the checks of object contents: none
@@ -226,6 +225,7 @@ impl Checker {
             m.stop();
         }
         self.check_special_blobs(repo, emit);
+        self.logging = self.opts.connectivity_only;
         // Missing promisor objects are expected only in a repository with
         // a promisor remote.
         if self.any_promisor && !crate::maintenance::has_promisor_remote(&repo.config) {
@@ -525,7 +525,13 @@ impl Checker {
         let mut mismatch = false;
         for i in 0..buf.links.len() {
             let (lid, lkind) = buf.links[i];
-            let t = self.touch(&lid);
+            // With connectivity_only the objects enter git's table when the
+            // walk meets them.
+            let t = if self.opts.connectivity_only {
+                self.number(&lid)
+            } else {
+                self.touch(&lid)
+            };
             buf.nums.push(t);
             self.flags[t as usize] |= USED;
             match self.kind_of(t) {

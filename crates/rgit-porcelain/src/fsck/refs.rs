@@ -308,6 +308,10 @@ impl Checker {
             return;
         }
         if !has {
+            if self.logging {
+                let n = self.number(&oid);
+                self.lookup_log.push(n);
+            }
             emit(Event::InvalidPointer { name, id: &oid });
             self.errors |= ERROR_REACHABLE;
             return;
