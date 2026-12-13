@@ -859,6 +859,8 @@ fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    // A relative target with `/` does not resolve on Windows.
+    let target = &PathBuf::from(target.to_string_lossy().replace('/', "\\"));
     let resolved = link
         .parent()
         .map_or_else(|| target.to_path_buf(), |p| p.join(target));
