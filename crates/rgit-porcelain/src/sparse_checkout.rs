@@ -44,7 +44,12 @@ fn lossy(b: &[u8]) -> String {
 ///
 /// # Errors
 /// The file cannot be written (the message of the configuration code).
-pub fn config_set(path: &Path, key: &str, value: Option<&str>) -> Result<(), String> {
+pub fn config_set(
+    path: &Path,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
     let req = SetRequest {
         key: key.as_bytes(),
         value: value.map(str::as_bytes),
@@ -52,7 +57,7 @@ pub fn config_set(path: &Path, key: &str, value: Option<&str>) -> Result<(), Str
         all: false,
         comment: None,
     };
-    match rgit_config::write::set_in_file(path, &LockOptions::default(), &req) {
+    match rgit_config::write::set_in_file(path, &LockOptions::new(shared), &req) {
         Ok(()) => Ok(()),
         Err(e) if matches!(e.edit_error(), Some(rgit_config::EditError::NothingToUnset)) => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -69,6 +74,7 @@ pub fn worktree_config(
     common: &Path,
     git_dir: &Path,
     config: &ConfigSet,
+    shared: rgit_fs::SharedRepository,
 ) -> Result<PathBuf, String> {
     let on = config
         .bool("extensions.worktreeconfig")
@@ -78,6 +84,7 @@ pub fn worktree_config(
     if !on {
         config_set(
             &common.join_git("config"),
+            shared,
             "extensions.worktreeConfig",
             Some("true"),
         )?;
@@ -95,16 +102,17 @@ pub fn write_config(
     common: &Path,
     git_dir: &Path,
     config: &ConfigSet,
+    shared: rgit_fs::SharedRepository,
     enabled: bool,
     cone: bool,
     sparse_index: Option<bool>,
 ) -> Result<(), String> {
-    let path = worktree_config(common, git_dir, config)?;
+    let path = worktree_config(common, git_dir, config, shared)?;
     let b = |v: bool| if v { "true" } else { "false" };
-    config_set(&path, "core.sparseCheckout", Some(b(enabled)))?;
-    config_set(&path, "core.sparseCheckoutCone", Some(b(cone)))?;
+    config_set(&path, shared, "core.sparseCheckout", Some(b(enabled)))?;
+    config_set(&path, shared, "core.sparseCheckoutCone", Some(b(cone)))?;
     if let Some(si) = sparse_index {
-        config_set(&path, "index.sparse", Some(b(si)))?;
+        config_set(&path, shared, "index.sparse", Some(b(si)))?;
     }
     Ok(())
 }

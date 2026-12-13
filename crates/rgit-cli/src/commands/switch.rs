@@ -150,6 +150,7 @@ pub fn lookup(
         let trepo = tracking::Repo {
             setup: &repo.setup,
             config: &repo.config,
+            shared: repo.shared(),
             store: &store,
             revs,
         };
@@ -247,6 +248,7 @@ pub fn create_and_switch(
     let trepo = tracking::Repo {
         setup: &repo.setup,
         config: &repo.config,
+        shared: repo.shared(),
         store: &store,
         revs,
     };

@@ -518,6 +518,10 @@ impl Lib<'_> {
 impl session::Host for Lib<'_> {
     type Error = Error;
 
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.repo.shared()
+    }
+
     fn fatal(&mut self, message: String) -> Error {
         conflict(message)
     }

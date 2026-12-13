@@ -834,6 +834,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         .map(|v| v.max(1 << 20));
         let files = PackFiles {
+            shared: config.shared_repository(),
             base: crate::argv::path(&args[0]).into_owned(),
             hash,
             index_version: match idx_version {
@@ -1228,6 +1229,8 @@ struct PackFiles<'a> {
     max_pack_size: Option<u64>,
     /// For a cruft pack: the time of each object, written as `.mtimes`.
     mtimes: Option<&'a std::collections::HashMap<ObjectId, u32>>,
+    /// `core.sharedRepository`.
+    shared: rgit_fs::SharedRepository,
 }
 
 impl PackFiles<'_> {
@@ -1330,7 +1333,7 @@ impl PackFiles<'_> {
             std::fs::write(&tmp, bytes).map_err(|e| write_error(&tmp, &e))?;
             files.push((tmp, "idx"));
             for (tmp, ext) in &files {
-                set_read_only(tmp);
+                let _ = rgit_fs::make_read_only(tmp, self.shared);
                 let dest = self.final_name(&summary.checksum, ext);
                 rgit_fs::rename(tmp, &dest).map_err(|e| write_error(&dest, &e))?;
                 temps.0.retain(|(p, _)| p != tmp);
@@ -1353,21 +1356,6 @@ impl Drop for TempFiles {
         for (p, _) in &self.0 {
             let _ = std::fs::remove_file(p);
         }
-    }
-}
-
-#[cfg(unix)]
-fn set_read_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444));
-}
-
-#[cfg(not(unix))]
-fn set_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut p = meta.permissions();
-        p.set_readonly(true);
-        let _ = std::fs::set_permissions(path, p);
     }
 }
 

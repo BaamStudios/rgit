@@ -851,8 +851,8 @@ impl Session {
         };
 
         let pack_dir = repo.objects_dir().join("pack");
-        std::fs::create_dir_all(&pack_dir)?;
-        let mut tmp = TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444)?;
+        rgit_fs::create_dir_all_shared(&pack_dir, repo.shared())?;
+        let mut tmp = TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444, repo.shared())?;
         let tmp_path = tmp.path().to_path_buf();
         let mut file = tmp.file_mut().try_clone()?;
 
@@ -1161,7 +1161,8 @@ impl Session {
                 }
                 Error::fatal(messages::NO_HTTP_FETCH_OUTPUT)
             })?;
-            let mut tmp = TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444)?;
+            let mut tmp =
+                TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444, repo.shared())?;
             let tmp_path = tmp.path().to_path_buf();
             let mut file = tmp.file_mut().try_clone()?;
             let indexed = ip::index_pack(
@@ -2000,8 +2001,8 @@ pub(crate) fn index_stream(
     fsck: Option<&FsckCheck>,
 ) -> Result<ReceivedPack> {
     let pack_dir = repo.objects_dir().join("pack");
-    std::fs::create_dir_all(&pack_dir)?;
-    let mut tmp = TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444)?;
+    rgit_fs::create_dir_all_shared(&pack_dir, repo.shared())?;
+    let mut tmp = TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444, repo.shared())?;
     let tmp_path = tmp.path().to_path_buf();
     let mut file = tmp.file_mut().try_clone()?;
     let ip_opts = index_pack_options(repo);
@@ -2111,7 +2112,12 @@ fn store_pack(
     let keep = with("keep");
     let kept = write_keep(&keep)?;
     if let Some(text) = promisor {
-        write_file(&with("promisor"), "tmp_promisor_", text.as_bytes())?;
+        write_file(
+            &with("promisor"),
+            "tmp_promisor_",
+            repo.shared(),
+            text.as_bytes(),
+        )?;
     }
     tmp.persist(with("pack"))?;
     let write_rev = repo
@@ -2121,7 +2127,12 @@ fn store_pack(
         .flatten()
         .unwrap_or(true);
     if write_rev {
-        write_file(&with("rev"), "tmp_rev_", &indexed.rev_bytes()?)?;
+        write_file(
+            &with("rev"),
+            "tmp_rev_",
+            repo.shared(),
+            &indexed.rev_bytes()?,
+        )?;
     }
     let version = match repo.config.int("pack.indexversion").ok().flatten() {
         Some(1) => IndexVersion {
@@ -2130,13 +2141,23 @@ fn store_pack(
         },
         _ => IndexVersion::default(),
     };
-    write_file(&with("idx"), "tmp_idx_", &indexed.index_bytes(version)?)?;
+    write_file(
+        &with("idx"),
+        "tmp_idx_",
+        repo.shared(),
+        &indexed.index_bytes(version)?,
+    )?;
     Ok((with("pack"), kept.then_some(keep)))
 }
 
-fn write_file(dest: &Path, prefix: &str, data: &[u8]) -> Result<()> {
+fn write_file(
+    dest: &Path,
+    prefix: &str,
+    shared: rgit_fs::SharedRepository,
+    data: &[u8],
+) -> Result<()> {
     let dir = dest.parent().unwrap_or(Path::new("."));
-    let mut tmp = TempFile::with_mode(dir, prefix, 0o444)?;
+    let mut tmp = TempFile::with_mode(dir, prefix, 0o444, shared)?;
     tmp.file_mut().write_all(data)?;
     tmp.persist(dest)?;
     Ok(())

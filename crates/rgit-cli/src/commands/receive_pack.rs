@@ -715,7 +715,7 @@ impl Backend for CliBackend {
         let path = self
             .git_dir
             .join(format!("shallow_receive-pack_{}", std::process::id()));
-        if rgit_fetch::shallow::write(&path, &all).is_ok() {
+        if rgit_fetch::shallow::write(&path, &all, self.config.shared_repository()).is_ok() {
             self.shallow_file = Some(path);
         }
     }
@@ -738,7 +738,7 @@ impl Backend for CliBackend {
         let path = self.git_dir.join("shallow");
         let mut all: std::collections::BTreeSet<ObjectId> = self.shallow().into_iter().collect();
         all.extend(roots.iter().copied());
-        let _ = rgit_fetch::shallow::write(&path, &all);
+        let _ = rgit_fetch::shallow::write(&path, &all, self.config.shared_repository());
     }
 
     fn is_bare(&self) -> bool {

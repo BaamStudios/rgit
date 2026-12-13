@@ -8,7 +8,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_index::{Entry, Index, Stage};
 use rgit_unpack::messages as umsg;
 use rgit_unpack::CheckoutError;
@@ -225,7 +225,7 @@ impl State<'_> {
             if entry.mode.is_symlink() {
                 return Ok(None);
             }
-            let name = rgit_fs::TempFile::new_in(&self.root, ".merge_file_")
+            let name = rgit_fs::TempFile::new_outside_repository(&self.root, ".merge_file_")
                 .ok()
                 .and_then(|t| t.path().file_name().map(|n| n.to_string_lossy().into_owned()));
             return Ok(name);
@@ -247,7 +247,7 @@ impl State<'_> {
                 128,
             )
         };
-        let mut tmp = rgit_fs::TempFile::new_in(&self.root, prefix).map_err(fail)?;
+        let mut tmp = rgit_fs::TempFile::new_outside_repository(&self.root, prefix).map_err(fail)?;
         tmp.file_mut().write_all(&data).map_err(fail)?;
         let (file, path) = tmp.keep();
         drop(file);
@@ -368,7 +368,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let index_path = repo.setup.cwd.join(repo.index_path());
     let mut lock = if update.get() {
         Some(
-            LockFile::acquire(&index_path, &LockOptions::default())
+            LockFile::acquire(&index_path, &repo.index_lock_options())
                 .map_err(super::read_tree::lock_failed)?,
         )
     } else {

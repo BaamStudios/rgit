@@ -388,7 +388,7 @@ pub fn fetch(
     // filters.
     let accepted = session.accept_promisor_remotes(&repo.config);
     if let Some(a) = &accepted {
-        a.write(&repo.common_dir.join("config"));
+        a.write(&repo.common_dir.join("config"), repo.shared());
     }
     let filter = match opts.filter.as_deref() {
         Some("auto") => accepted.as_ref().and_then(|a| a.auto_filter()),
@@ -805,7 +805,7 @@ pub fn fetch(
         return Ok(result);
     }
     if let (Some(set), false) = (&new_shallow, opts.dry_run) {
-        shallow::write(&repo.shallow_file(), set)?;
+        shallow::write(&repo.shallow_file(), set, repo.shared())?;
     }
 
     // `--atomic`: every ref update (prunes included) in one transaction,

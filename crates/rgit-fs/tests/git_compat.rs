@@ -68,8 +68,12 @@ fn git_fails_on_our_lock_with_same_message() {
     let Some(()) = init_repo(&s) else { return };
     let index = rgit_fs::path::join(s.path(), ".git/index");
     for pid_file in [false, true] {
-        let lock = LockFile::acquire(&index, &LockOptions::new().pid_file(pid_file)).unwrap();
-        let ours = LockFile::acquire(&index, &LockOptions::new()).unwrap_err();
+        let lock = LockFile::acquire(
+            &index,
+            &LockOptions::outside_repository().pid_file(pid_file),
+        )
+        .unwrap();
+        let ours = LockFile::acquire(&index, &LockOptions::outside_repository()).unwrap_err();
         if pid_file {
             assert!(matches!(
                 ours,
@@ -111,8 +115,8 @@ fn ref_lock_message_matches() {
     ]);
     assert_eq!(run(cmd).0, 0);
     let refpath = rgit_fs::path::join(s.path(), ".git/refs/heads/main");
-    let _lock = LockFile::acquire(&refpath, &LockOptions::new()).unwrap();
-    let ours = LockFile::acquire(&refpath, &LockOptions::new()).unwrap_err();
+    let _lock = LockFile::acquire(&refpath, &LockOptions::outside_repository()).unwrap();
+    let ours = LockFile::acquire(&refpath, &LockOptions::outside_repository()).unwrap_err();
     let mut cmd = git(s.path()).unwrap();
     cmd.args(["update-ref", "refs/heads/main", "HEAD"]);
     let (code, stderr) = run(cmd);
@@ -153,8 +157,11 @@ fn pid_file_variants_match_git() {
     ];
     for content in cases {
         std::fs::write(rgit_fs::path::join(&git_dir, "index~pid.lock"), content).unwrap();
-        let ours = LockFile::acquire(rgit_fs::path::join(&git_dir, "index"), &LockOptions::new())
-            .unwrap_err();
+        let ours = LockFile::acquire(
+            rgit_fs::path::join(&git_dir, "index"),
+            &LockOptions::outside_repository(),
+        )
+        .unwrap_err();
         let mut cmd = git(s.path()).unwrap();
         cmd.args(["add", "f"]);
         let (code, stderr) = run(cmd);
@@ -203,7 +210,7 @@ fn we_fail_while_git_holds_the_lock() {
     let git_pid = git_pid(&child, s.path());
     let err = LockFile::acquire(
         rgit_fs::path::join(s.path(), ".git/index"),
-        &LockOptions::new(),
+        &LockOptions::outside_repository(),
     )
     .unwrap_err();
     match &err {
@@ -221,7 +228,7 @@ fn we_fail_while_git_holds_the_lock() {
     // git is done: we get the lock, and the commit is visible to git.
     let mut lock = LockFile::acquire(
         rgit_fs::path::join(s.path(), ".git/config"),
-        &LockOptions::new(),
+        &LockOptions::outside_repository(),
     )
     .unwrap();
     let mut config = std::fs::read(rgit_fs::path::join(s.path(), ".git/config")).unwrap();

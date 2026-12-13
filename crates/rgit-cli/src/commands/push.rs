@@ -1421,7 +1421,7 @@ impl Push<'_> {
                     all: false,
                     comment: None,
                 };
-                rgit_config::write::set_in_file(&path, &rgit_fs::LockOptions::default(), &req)
+                rgit_config::write::set_in_file(&path, &rgit_fs::LockOptions::new(self.config.shared_repository()), &req)
                     .map_err(fatal)?;
             }
             if !self.flags.quiet {

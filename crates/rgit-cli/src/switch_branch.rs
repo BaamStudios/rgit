@@ -13,7 +13,7 @@
 use crate::argv::CommandArgs as _;
 use std::io::Write as _;
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_index::{Entry, Index, Stage};
 use rgit_object::ObjectKind;
@@ -303,7 +303,7 @@ fn move_index_inner(
 ) -> Result<Option<Moved>, Die> {
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
@@ -628,6 +628,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
             let trepo = tracking::Repo {
                 setup: &repo.setup,
                 config: &repo.config,
+                shared: repo.shared(),
                 store: &store,
                 revs,
             };
@@ -1085,7 +1086,8 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
             repo.setup.git_dir.clone(),
             repo.setup.common_dir.clone(),
             repo.hash,
-        );
+        )
+        .with_shared(repo.shared());
         logs.create(&full).map_err(|e| Die::Fatal(e.to_string()))?;
     }
     if !quiet {

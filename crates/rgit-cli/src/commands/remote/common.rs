@@ -109,7 +109,11 @@ impl Repo {
             all,
             comment: None,
         };
-        config_write::set_in_file(&self.config_path(), &Default::default(), &req)
+        config_write::set_in_file(
+            &self.config_path(),
+            &rgit_fs::LockOptions::new(self.config.shared_repository()),
+            &req,
+        )
     }
 
     /// `git config <key> <value>`.
@@ -139,7 +143,7 @@ impl Repo {
     pub fn rename_section(&self, old: &str, new: Option<&str>) -> Result<(), Die> {
         match config_write::rename_section_in_file(
             &self.config_path(),
-            &Default::default(),
+            &rgit_fs::LockOptions::new(self.config.shared_repository()),
             &rgit_bstr::to_bytes(old),
             new.map(rgit_bstr::to_bytes).as_deref(),
         ) {

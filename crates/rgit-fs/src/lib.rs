@@ -30,7 +30,7 @@
 //! use rgit_fs::{LockFile, LockOptions, Timeout};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let opts = LockOptions::new().timeout(Timeout::CONFIG_DEFAULT);
+//! let opts = LockOptions::outside_repository().timeout(Timeout::CONFIG_DEFAULT);
 //! let mut lock = LockFile::acquire(".git/config", &opts)?;
 //! lock.write_all(b"[core]\n\tbare = false\n")?;
 //! lock.commit()?;
@@ -73,7 +73,10 @@ pub use lock::{
     LOCK_SUFFIX, LockError, LockFile, LockHolder, LockOptions, PID_LOCK_SUFFIX, Timeout,
     process_alive,
 };
-pub use perm::{SharedRepository, SharedRepositoryError};
+pub use perm::{
+    SharedRepository, SharedRepositoryError, create_dir_all_in_work_tree, create_dir_all_shared,
+    make_read_only,
+};
 #[cfg(windows)]
 pub use redirect::redirect_std_handles;
 pub use registry::{

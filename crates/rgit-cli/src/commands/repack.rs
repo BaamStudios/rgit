@@ -915,8 +915,12 @@ impl LayerPlan {
             let bytes = mw::compact_bytes(kind, &layers[g.clone()]).map_err(map_err)?;
             let sum = ObjectId::from_bytes(kind, &bytes[bytes.len() - kind.byte_len()..])
                 .map_err(|e| Die::Fatal(e.to_string()))?;
-            mw::write_file(&rgit_pack::midx::layer_path(pack_dir, &sum), &bytes)
-                .map_err(map_err)?;
+            mw::write_file(
+                &rgit_pack::midx::layer_path(pack_dir, &sum),
+                &bytes,
+                config.shared_repository(),
+            )
+            .map_err(map_err)?;
             chain.push(sum);
         }
         let staying = absorbed;
@@ -953,7 +957,15 @@ impl LayerPlan {
             };
             let display = pack_dir.display().to_string();
             let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
-            let outcome = mw::write(pack_dir, &display, kind, &opts, &mut notice).map_err(map_err)?;
+            let outcome = mw::write(
+                pack_dir,
+                &display,
+                kind,
+                &opts,
+                config.shared_repository(),
+                &mut notice,
+            )
+            .map_err(map_err)?;
             chain.extend(outcome.written);
         }
         let unchanged = chain.len() == layers.len()
@@ -961,7 +973,7 @@ impl LayerPlan {
         if chain.is_empty() {
             store::remove_multi_pack_index(pack_dir);
         } else if !unchanged || !pack_dir.join(rgit_pack::midx::CHAIN_DIR).exists() {
-            mw::write_chain(pack_dir, &chain).map_err(map_err)?;
+            mw::write_chain(pack_dir, &chain, config.shared_repository()).map_err(map_err)?;
         }
         Ok(())
     }
@@ -1069,7 +1081,15 @@ fn write_midx_after(
     };
     let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
     let outcome =
-        rgit_pack::midx::write::write(pack_dir, &display, kind, &opts, &mut notice).map_err(|e| match e {
+        rgit_pack::midx::write::write(
+            pack_dir,
+            &display,
+            kind,
+            &opts,
+            config.shared_repository(),
+            &mut notice,
+        )
+        .map_err(|e| match e {
             rgit_pack::midx::write::WriteError::Error(m) => Die::Error(m, 255),
             rgit_pack::midx::write::WriteError::Fatal(m) => Die::Fatal(m),
         })?;

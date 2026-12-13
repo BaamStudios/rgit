@@ -377,7 +377,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // git's `fetch-pack` does not check that the pack completes the
     // objects it fetched: it reports the refs and exits 0.
     if let Some(set) = &new_shallow {
-        shallow::write(&repo.shallow_file(), set).map_err(fatal)?;
+        shallow::write(&repo.shallow_file(), set, repo.shared()).map_err(fatal)?;
     }
 
     let mut out = rgit_fs::stdio::stdout().lock();

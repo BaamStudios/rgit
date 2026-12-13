@@ -62,6 +62,7 @@ impl Ctx<'_> {
         tracking::Repo {
             setup: self.setup,
             config: self.config,
+            shared: self.config.shared_repository(),
             store: &self.store,
             revs: &self.revs,
         }
@@ -127,6 +128,7 @@ impl Ctx<'_> {
         let pc = rgit_porcelain::branch::Context {
             setup: self.setup,
             config: self.config,
+            shared: self.config.shared_repository(),
             store: &self.store,
             objects: self.objects,
             current: self.current.as_deref(),
@@ -158,7 +160,11 @@ impl Ctx<'_> {
             all: true,
             comment: None,
         };
-        match config_write::set_in_file(&self.config_path(), &Default::default(), &req) {
+        match config_write::set_in_file(
+            &self.config_path(),
+            &rgit_fs::LockOptions::new(self.config.shared_repository()),
+            &req,
+        ) {
             Ok(()) => Ok(()),
             Err(e) if value.is_none() && e.exit_code() == 5 => Ok(()),
             Err(e) => Err(Die::Fatal(e.to_string())),

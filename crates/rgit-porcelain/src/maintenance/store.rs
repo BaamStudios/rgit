@@ -454,14 +454,14 @@ fn write_packs_any(
     max_size: Option<u64>,
 ) -> Result<Vec<ObjectId>, Error> {
     let hash = odb.hash_kind();
-    std::fs::create_dir_all(pack_dir).map_err(|e| io_fatal(pack_dir, e))?;
+    rgit_fs::create_dir_all_shared(pack_dir, opts.shared).map_err(|e| io_fatal(pack_dir, e))?;
     let prefix = format!(".tmp-{}-pack-", std::process::id());
     let packs: Vec<Arc<Pack>> = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
     let mut temps: Vec<rgit_fs::TempFile> = Vec::new();
     let mut summaries: Vec<pw::PackSummary> = Vec::new();
     match max_size {
         None => {
-            let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444)
+            let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444, opts.shared)
                 .map_err(|e| io_fatal(pack_dir, e))?;
             let tmp_path = tmp.path().to_path_buf();
             {
@@ -476,7 +476,7 @@ fn write_packs_any(
         }
         Some(limit) => {
             let mut open = || -> std::io::Result<std::fs::File> {
-                let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444)?;
+                let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444, opts.shared)?;
                 let file = tmp.file_mut().try_clone()?;
                 temps.push(tmp);
                 Ok(file)
@@ -509,7 +509,6 @@ fn install_pack(
     indexed: &ip::IndexedPack,
     opts: &PackOptions,
 ) -> Result<ObjectId, Error> {
-    let tmp_path = tmp.path().to_path_buf();
     let checksum = indexed.checksum();
     let base = pack_dir.join(format!("{prefix_name}-{}", checksum.to_hex()));
     let with = |ext: &str| base.with_extension(ext);
@@ -525,7 +524,6 @@ fn install_pack(
         }
         return Ok(checksum);
     }
-    share(&tmp_path, opts.shared);
     tmp.persist(with("pack"))
         .map_err(|e| io_fatal(&with("pack"), e))?;
     if opts.rev {
@@ -548,31 +546,12 @@ fn write_file(
     shared: rgit_fs::SharedRepository,
 ) -> Result<(), Error> {
     let dir = dest.parent().unwrap_or(Path::new("."));
-    let mut tmp = rgit_fs::TempFile::with_mode(dir, prefix, 0o444).map_err(|e| io_fatal(dir, e))?;
+    let mut tmp =
+        rgit_fs::TempFile::with_mode(dir, prefix, 0o444, shared).map_err(|e| io_fatal(dir, e))?;
     tmp.file_mut()
         .write_all(data)
         .map_err(|e| io_fatal(dest, e))?;
-    share(tmp.path(), shared);
     tmp.persist(dest).map_err(|e| io_fatal(dest, e))
-}
-
-/// Apply `core.sharedRepository` to a new file; a read-only file stays
-/// read-only.
-pub fn share(path: &Path, shared: rgit_fs::SharedRepository) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let before = std::fs::metadata(path).map_or(0o644, |m| m.permissions().mode());
-        let _ = shared.apply(path);
-        if before & 0o200 == 0 {
-            if let Ok(m) = std::fs::metadata(path) {
-                let mode = m.permissions().mode() & !0o222;
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (path, shared);
 }
 
 /// Write `id` as a loose object with modification time `mtime` (seconds),

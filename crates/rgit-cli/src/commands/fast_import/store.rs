@@ -95,6 +95,8 @@ pub struct Store {
     config_threshold: Option<u64>,
     /// The previous blob written: the base for the next one.
     last_blob: Option<(ObjectId, Vec<u8>)>,
+    /// `core.sharedRepository`.
+    pub shared: rgit_fs::SharedRepository,
 }
 
 /// Takes the pieces of a streamed blob.
@@ -172,6 +174,7 @@ impl Store {
             big_file_threshold,
             config_threshold: Some(big_file_threshold),
             last_blob: None,
+            shared: rgit_fs::SharedRepository::Umask,
         }
     }
 
@@ -574,13 +577,13 @@ impl Store {
         let pack_path = self.pack_dir.join(format!("pack-{hex}.pack"));
         let idx_path = self.pack_dir.join(format!("pack-{hex}.idx"));
         drop(open.file);
-        set_read_only(&open.path);
+        let _ = rgit_fs::make_read_only(&open.path, self.shared);
         rgit_fs::rename(&open.path, &pack_path).map_err(|e| io_fatal(&pack_path, &e))?;
         let tmp_idx = self
             .pack_dir
             .join(format!("tmp_idx_{}_{id}", std::process::id()));
         std::fs::write(&tmp_idx, idx).map_err(|e| io_fatal(&tmp_idx, &e))?;
-        set_read_only(&tmp_idx);
+        let _ = rgit_fs::make_read_only(&tmp_idx, self.shared);
         rgit_fs::rename(&tmp_idx, &idx_path).map_err(|e| io_fatal(&idx_path, &e))?;
         self.packs_written += 1;
         Ok(Some(ClosedPack {
@@ -637,21 +640,6 @@ impl Write for PackWriter<'_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-#[cfg(unix)]
-fn set_read_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444));
-}
-
-#[cfg(not(unix))]
-fn set_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perms = meta.permissions();
-        perms.set_readonly(true);
-        let _ = std::fs::set_permissions(path, perms);
     }
 }
 

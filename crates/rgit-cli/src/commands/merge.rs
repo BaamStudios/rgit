@@ -61,7 +61,7 @@ use std::path::{Path, PathBuf};
 
 use rgit_commit::message::Cleanup;
 use rgit_config::SystemEnv;
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
@@ -761,7 +761,7 @@ impl Session<'_> {
         let repo = &self.repo;
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
-        let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+        let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
         let (mut index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         crate::switch_branch::refresh_stat(&mut index, &checker);
@@ -971,7 +971,7 @@ impl session::Host for Session<'_> {
         let repo = &self.repo;
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
-        let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+        let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
         let (index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
@@ -1039,7 +1039,7 @@ impl session::Host for Session<'_> {
         let repo = &self.repo;
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
-        let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+        let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
         let (index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         let wt = Worktree {
@@ -1144,7 +1144,12 @@ impl session::Host for Session<'_> {
         if dirty.is_empty() && tree == head_tree {
             return Ok(());
         }
-        rgit_refs::write_root_ref_file(&self.git_dir, "AUTO_MERGE", format!("{}\n", tree.to_hex()).as_bytes())
+        rgit_refs::write_root_ref_file(
+            &self.git_dir,
+            "AUTO_MERGE",
+            format!("{}\n", tree.to_hex()).as_bytes(),
+            repo.shared(),
+        )
             .map_err(|e| fatal(e.to_string()))?;
         if dirty.is_empty() {
             return Ok(());

@@ -161,7 +161,12 @@ pub fn deinit(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // The git directory no longer has a work tree.
         let git_dir = sup.module_git_dir(&name)?;
         if git_dir.join_git("config").exists() {
-            common::set_in_file(&git_dir.join_git("config"), "core.worktree", None)?;
+            common::set_in_file(
+                &git_dir.join_git("config"),
+                sup.repo.shared(),
+                "core.worktree",
+                None,
+            )?;
         } else {
             let cwd = rgit_fs::path::current_dir().unwrap_or_else(|_| sup.work_tree.clone());
             let shown = common::relative_path(&git_dir.join_git("config"), &common::absolute(&cwd));
@@ -250,7 +255,12 @@ fn sync_one(sup: &mut Super, m: &common::Module, quiet: bool, recursive: bool) -
     };
     if let Some(u) = &sub_url {
         let remote = common::sub_default_remote(&git_dir);
-        common::set_in_file(&git_dir.join_git("config"), &format!("remote.{remote}.url"), Some(u))?;
+        common::set_in_file(
+            &git_dir.join_git("config"),
+            sup.repo.shared(),
+            &format!("remote.{remote}.url"),
+            Some(u),
+        )?;
     }
     if recursive {
         let mut a = vec![

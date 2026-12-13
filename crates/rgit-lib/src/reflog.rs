@@ -195,6 +195,7 @@ impl Repository {
             &self.setup.common_dir,
             self.object_format(),
         )
+        .with_shared(self.shared())
     }
 
     /// The full name of the reference whose reflog `name` means, as `git

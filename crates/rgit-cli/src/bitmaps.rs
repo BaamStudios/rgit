@@ -142,7 +142,11 @@ pub fn write_for_pack(
         true,
     );
     trace_pseudo_merges(&written);
-    write_file(&idx.with_extension("bitmap"), &written.bytes)
+    write_file(
+        &idx.with_extension("bitmap"),
+        &written.bytes,
+        config.shared_repository(),
+    )
 }
 
 /// The `bitmapPseudoMerge.<name>.*` groups with the commits their patterns
@@ -268,31 +272,16 @@ fn trace_pseudo_merges(written: &bw::Written) {
 }
 
 /// Write `bytes` to `path` through a temporary file, read-only.
-pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Die> {
+pub fn write_file(path: &Path, bytes: &[u8], shared: rgit_fs::SharedRepository) -> Result<(), Die> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let tmp = dir.join(format!("tmp_bitmap_{}", std::process::id()));
     let fail = |e: std::io::Error| Die::Fatal(format!("unable to write '{}': {e}", path.display()));
     std::fs::write(&tmp, bytes).map_err(fail)?;
-    set_read_only(&tmp);
+    let _ = rgit_fs::make_read_only(&tmp, shared);
     rgit_fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         fail(e)
     })
-}
-
-#[cfg(unix)]
-fn set_read_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444));
-}
-
-#[cfg(not(unix))]
-fn set_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut p = meta.permissions();
-        p.set_readonly(true);
-        let _ = std::fs::set_permissions(path, p);
-    }
 }
 
 /// Print the errors of a bitmap that could not be loaded.
@@ -714,7 +703,11 @@ pub fn write_for_midx(
                     let listed = rgit_pack::midx::read_chain_file(pack_dir, hash)
                         .is_some_and(|l| l.last() == Some(&c.layer));
                     if listed && !c.base.is_empty() {
-                        let _ = rgit_pack::midx::write::write_chain(pack_dir, c.base);
+                        let _ = rgit_pack::midx::write::write_chain(
+                            pack_dir,
+                            c.base,
+                            config.shared_repository(),
+                        );
                     } else if listed {
                         let _ = std::fs::remove_file(chain_dir.join(rgit_pack::midx::CHAIN_FILE));
                     }
@@ -733,6 +726,7 @@ pub fn write_for_midx(
     write_file(
         &rgit_pack::bitmap::midx_bitmap_path(out_dir, &midx_sum),
         &written.bytes,
+        config.shared_repository(),
     )
 }
 

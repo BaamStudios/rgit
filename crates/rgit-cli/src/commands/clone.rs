@@ -1062,7 +1062,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         }
     }
     if let Some(a) = &accepted {
-        a.write(&config_path);
+        a.write(&config_path, repo.shared());
     }
     // Take over the remote's object format: record it, and open the
     // repository again so that objects and references use it.
@@ -1289,7 +1289,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         }
         if !shallow.is_empty() {
             let set: std::collections::BTreeSet<ObjectId> = shallow.iter().copied().collect();
-            rgit_fetch::shallow::write(&repo.shallow_file(), &set).map_err(|e| fatal(&e))?;
+            rgit_fetch::shallow::write(&repo.shallow_file(), &set, repo.shared()).map_err(|e| fatal(&e))?;
         }
 
         // The initial reference transaction: one new `packed-refs` file,
@@ -1597,7 +1597,7 @@ fn initial_checkout(
         .peel_to(commit, ObjectKind::Tree)
         .ok_or_else(|| Die::Fatal(msg::unable_to_read_tree(&commit.to_hex())))?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let mut lock = rgit_fs::LockFile::acquire(&index_path, &rgit_fs::LockOptions::default())
+    let mut lock = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options())
         .map_err(|e| Die::Fatal(e.to_string()))?;
     let (old, old_mtime) = repo.read_index()?;
     let root = repo.setup.cwd.join(repo.work_tree()?);
@@ -1720,6 +1720,23 @@ fn config_bool(config: &rgit_config::ConfigSet, key: &str) -> bool {
     config.bool(key).ok().flatten().unwrap_or(false)
 }
 
+/// `core.sharedRepository` as the configuration file `path` of a new
+/// repository has it (the file the clone writes its settings into): what
+/// the clone writes there from then on takes it.
+fn shared_in_file(path: &Path) -> rgit_fs::SharedRepository {
+    std::fs::read(path)
+        .ok()
+        .and_then(|data| {
+            rgit_config::parse_bytes(
+                &data,
+                rgit_config::Origin::File(path.to_path_buf()),
+                rgit_config::Scope::Local,
+            )
+            .ok()
+        })
+        .map_or_else(Default::default, |c| c.shared_repository())
+}
+
 fn config_write(path: &Path, key: &str, value: &str, add: bool) -> Result<(), Die> {
     use rgit_config::edit::{SetRequest, ValuePattern};
     let pattern = if add {
@@ -1746,7 +1763,7 @@ fn config_write(path: &Path, key: &str, value: &str, add: bool) -> Result<(), Di
         all: false,
         comment: None,
     };
-    rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::default(), &req)
+    rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared_in_file(path)), &req)
         .map(|_| ())
         .map_err(|e| Die::Fatal(e.to_string()))
 }
@@ -1844,7 +1861,10 @@ fn defer_reftable_head(
 }
 
 fn set_head_symref(git_dir: &Path, target: &str) -> Result<(), Die> {
-    let mut lock = rgit_fs::LockFile::acquire(git_dir.join("HEAD"), &rgit_fs::LockOptions::default())
+    let mut lock = rgit_fs::LockFile::acquire(
+        git_dir.join("HEAD"),
+        &rgit_fs::LockOptions::new(shared_in_file(&git_dir.join("config"))),
+    )
         .map_err(|e| Die::Fatal(e.to_string()))?;
     lock.write_all(&rgit_bstr::to_bytes(&format!("ref: {target}\n")))
         .and_then(|()| lock.commit())
@@ -1872,7 +1892,11 @@ fn write_packed_refs(setup: &Setup, config: &ConfigSet, refs: &[PackedRef]) -> R
             .commit(&mut hooks)
             .map_err(|e| Die::Fatal(e.to_string()));
     }
-    Ok(steps::write_packed_refs(&store.packed_refs_path(), refs)?)
+    Ok(steps::write_packed_refs(
+        &store.packed_refs_path(),
+        refs,
+        config.shared_repository(),
+    )?)
 }
 
 

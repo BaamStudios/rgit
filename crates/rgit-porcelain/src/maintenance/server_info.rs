@@ -189,11 +189,9 @@ fn write_atomic(
 ) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     if !dir.is_dir() {
-        std::fs::create_dir_all(dir)?;
-        let _ = shared.apply(dir);
+        rgit_fs::create_dir_all_shared(dir, shared)?;
     }
-    let mut tmp = rgit_fs::TempFile::with_mode(dir, "tmp_info_", 0o666)?;
+    let mut tmp = rgit_fs::TempFile::with_mode(dir, "tmp_info_", 0o666, shared)?;
     tmp.file_mut().write_all(data)?;
-    super::store::share(tmp.path(), shared);
     tmp.persist(path)
 }

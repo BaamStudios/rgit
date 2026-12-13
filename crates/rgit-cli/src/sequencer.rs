@@ -33,7 +33,7 @@ use std::path::PathBuf;
 
 use rgit_commit::message as cmsg;
 use rgit_config::SystemEnv;
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
@@ -738,6 +738,10 @@ struct PickCli<'s, 'c> {
 impl pick::PickHost for PickCli<'_, '_> {
     type Error = Fail;
 
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.repo.shared()
+    }
+
     fn git_dir(&self) -> &std::path::Path {
         &self.seq.git_dir
     }
@@ -1353,7 +1357,7 @@ pub(crate) fn two_way(
 ) -> Result<(), Fail> {
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;

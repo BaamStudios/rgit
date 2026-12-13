@@ -235,7 +235,7 @@ impl Index {
         let target = file.target().to_path_buf();
         let transformed = hooks.transform(&target, self);
         let index = transformed.as_ref().unwrap_or(self);
-        let bytes = index.file_bytes(&target, &LockOptions::default(), opts);
+        let bytes = index.file_bytes(&target, &LockOptions::new(file.shared()), opts);
         file.write_all(&bytes)
     }
 

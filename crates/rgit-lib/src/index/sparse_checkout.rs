@@ -121,6 +121,7 @@ impl Repository {
             &self.setup.absolute_common_dir(),
             &self.setup.absolute_git_dir(),
             &self.config,
+            self.repo.shared(),
             enabled,
             cone,
             si,
@@ -131,9 +132,9 @@ impl Repository {
     fn lock_sparse_file(&self) -> Result<LockFile> {
         let path = self.sparse_file();
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = rgit_fs::create_dir_all_shared(dir, self.repo.shared());
         }
-        LockFile::acquire(&path, &LockOptions::default()).map_err(|e| Error::Locked {
+        LockFile::acquire(&path, &LockOptions::new(self.repo.shared())).map_err(|e| Error::Locked {
             path: BString::from(e.lock_path().as_os_str().as_encoded_bytes()),
             message: e.to_string(),
         })

@@ -15,7 +15,7 @@ pub const LOCK_EXISTS_HINT: &str =
     "Another git process seems to be running in this repository, or the lock file may be stale";
 
 /// The path as git prints it: `/` between the components on Windows too.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     crate::path::to_slash(path.to_path_buf())
         .display()
         .to_string()

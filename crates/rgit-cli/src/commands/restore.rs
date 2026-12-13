@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_index::Stage;
 use rgit_object::ObjectKind;
@@ -116,7 +116,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
     };
     let ps = Pathspec::parse(specs, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Sparse directory entries stay: they are outside the checkout, and
     // what a pathspec names inside them is not found (as in git).
     let (mut index, mtime) = repo.read_index_sparse()?;

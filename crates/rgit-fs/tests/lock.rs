@@ -15,7 +15,7 @@ fn commit_replaces_target() {
     let s = Scratch::new("commit");
     let target = s.path().join("config");
     std::fs::write(&target, "old").unwrap();
-    let mut lock = LockFile::acquire(&target, &LockOptions::new()).unwrap();
+    let mut lock = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap();
     assert_eq!(lock.lock_path(), s.path().join("config.lock"));
     lock.write_all(b"new").unwrap();
     // Readers still see the old content until commit.
@@ -29,15 +29,15 @@ fn commit_replaces_target() {
 fn close_keeps_the_lock() {
     let s = Scratch::new("close");
     let target = s.path().join("ref");
-    let mut lock = LockFile::acquire(&target, &LockOptions::new()).unwrap();
+    let mut lock = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap();
     lock.write_all(b"new").unwrap();
     lock.close().unwrap();
     assert!(s.path().join("ref.lock").exists());
-    assert!(LockFile::acquire(&target, &LockOptions::new()).is_err());
+    assert!(LockFile::acquire(&target, &LockOptions::outside_repository()).is_err());
     lock.commit().unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
 
-    let mut lock = LockFile::acquire(&target, &LockOptions::new()).unwrap();
+    let mut lock = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap();
     lock.close().unwrap();
     lock.rollback();
     assert!(!s.path().join("ref.lock").exists());
@@ -49,14 +49,14 @@ fn rollback_and_drop_remove_lock() {
     let s = Scratch::new("rollback");
     let target = s.path().join("index");
     std::fs::write(&target, "old").unwrap();
-    let mut lock = LockFile::acquire(&target, &LockOptions::new()).unwrap();
+    let mut lock = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap();
     lock.write_all(b"new").unwrap();
     lock.rollback();
     assert!(!s.path().join("index.lock").exists());
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
 
     {
-        let _lock = LockFile::acquire(&target, &LockOptions::new()).unwrap();
+        let _lock = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap();
         assert!(s.path().join("index.lock").exists());
     }
     assert!(!s.path().join("index.lock").exists());
@@ -67,7 +67,7 @@ fn existing_lock_fails_with_git_message() {
     let s = Scratch::new("exists");
     let target = s.path().join("index");
     std::fs::write(s.path().join("index.lock"), "").unwrap();
-    let err = LockFile::acquire(&target, &LockOptions::new()).unwrap_err();
+    let err = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap_err();
     assert!(matches!(
         err,
         LockError::Exists {
@@ -92,8 +92,11 @@ fn existing_lock_fails_with_git_message() {
 #[test]
 fn other_errors_use_strerror() {
     let s = Scratch::new("enoent");
-    let err =
-        LockFile::acquire(s.path().join("missing/dir/file"), &LockOptions::new()).unwrap_err();
+    let err = LockFile::acquire(
+        s.path().join("missing/dir/file"),
+        &LockOptions::outside_repository(),
+    )
+    .unwrap_err();
     assert_eq!(
         err.to_string(),
         format!(
@@ -115,7 +118,7 @@ fn exactly_one_concurrent_writer_wins() {
             let (target, barrier, done) = (target.clone(), barrier.clone(), done.clone());
             std::thread::spawn(move || {
                 barrier.wait();
-                let res = LockFile::acquire(&*target, &LockOptions::new());
+                let res = LockFile::acquire(&*target, &LockOptions::outside_repository());
                 // Hold the lock until everybody has tried.
                 done.wait();
                 match res {
@@ -141,12 +144,12 @@ fn exactly_one_concurrent_writer_wins() {
 fn timeout_retries_until_lock_is_released() {
     let s = Scratch::new("retry");
     let target = s.path().join("HEAD");
-    let held = LockFile::acquire(&target, &LockOptions::new()).unwrap();
+    let held = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap();
     let t2 = target.clone();
     let waiter = std::thread::spawn(move || {
         LockFile::acquire(
             &t2,
-            &LockOptions::new().timeout(Timeout::After(Duration::from_secs(5))),
+            &LockOptions::outside_repository().timeout(Timeout::After(Duration::from_secs(5))),
         )
         .map(|l| l.rollback())
         .is_ok()
@@ -160,11 +163,11 @@ fn timeout_retries_until_lock_is_released() {
 fn timeout_gives_up_after_duration() {
     let s = Scratch::new("giveup");
     let target = s.path().join("HEAD");
-    let _held = LockFile::acquire(&target, &LockOptions::new()).unwrap();
+    let _held = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap();
     let start = Instant::now();
     let err = LockFile::acquire(
         &target,
-        &LockOptions::new().timeout(Timeout::FILES_REF_DEFAULT),
+        &LockOptions::outside_repository().timeout(Timeout::FILES_REF_DEFAULT),
     )
     .unwrap_err();
     let took = start.elapsed();
@@ -179,7 +182,8 @@ fn follows_symlinks() {
     let s = Scratch::new("symlink");
     std::fs::write(s.path().join("real"), "old").unwrap();
     std::os::unix::fs::symlink("real", s.path().join("link")).unwrap();
-    let mut lock = LockFile::acquire(s.path().join("link"), &LockOptions::new()).unwrap();
+    let mut lock =
+        LockFile::acquire(s.path().join("link"), &LockOptions::outside_repository()).unwrap();
     assert_eq!(lock.lock_path(), s.path().join("real.lock"));
     lock.write_all(b"new").unwrap();
     lock.commit().unwrap();
@@ -196,7 +200,7 @@ fn follows_symlinks() {
 
     let lock = LockFile::acquire(
         s.path().join("link"),
-        &LockOptions::new().follow_symlinks(false),
+        &LockOptions::outside_repository().follow_symlinks(false),
     )
     .unwrap();
     assert_eq!(lock.lock_path(), s.path().join("link.lock"));
@@ -207,13 +211,14 @@ fn pid_file_written_and_removed() {
     let s = Scratch::new("pid");
     let target = s.path().join("index");
     let pid_path = s.path().join("index~pid.lock");
-    let lock = LockFile::acquire(&target, &LockOptions::new().pid_file(true)).unwrap();
+    let lock =
+        LockFile::acquire(&target, &LockOptions::outside_repository().pid_file(true)).unwrap();
     assert_eq!(
         std::fs::read_to_string(&pid_path).unwrap(),
         format!("pid {}\n", std::process::id())
     );
     // A second writer learns who holds the lock.
-    let err = LockFile::acquire(&target, &LockOptions::new()).unwrap_err();
+    let err = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap_err();
     assert!(
         matches!(err, LockError::Exists { holder: LockHolder::Alive { pid }, .. } if pid == u64::from(std::process::id()))
     );
@@ -221,7 +226,7 @@ fn pid_file_written_and_removed() {
     assert!(!pid_path.exists());
 
     // Default: no PID file.
-    let lock = LockFile::acquire(&target, &LockOptions::new()).unwrap();
+    let lock = LockFile::acquire(&target, &LockOptions::outside_repository()).unwrap();
     assert!(!pid_path.exists());
     lock.rollback();
 }
@@ -231,7 +236,8 @@ fn malformed_pid_file_warns() {
     let s = Scratch::new("malformed");
     std::fs::write(s.path().join("index.lock"), "").unwrap();
     std::fs::write(s.path().join("index~pid.lock"), "garbage").unwrap();
-    let err = LockFile::acquire(s.path().join("index"), &LockOptions::new()).unwrap_err();
+    let err =
+        LockFile::acquire(s.path().join("index"), &LockOptions::outside_repository()).unwrap_err();
     assert_eq!(
         err.warning().unwrap(),
         format!(
@@ -251,7 +257,7 @@ fn shared_repository_adjusts_lock_mode() {
     let s = Scratch::new("shared");
     let lock = LockFile::acquire(
         s.path().join("index"),
-        &LockOptions::new().shared(rgit_fs::SharedRepository::Mode(0o640)),
+        &LockOptions::new(rgit_fs::SharedRepository::Mode(0o640)),
     )
     .unwrap();
     let mode = std::fs::metadata(lock.lock_path())
@@ -262,10 +268,58 @@ fn shared_repository_adjusts_lock_mode() {
     assert_eq!(mode, 0o640);
 }
 
+#[cfg(unix)]
+#[test]
+fn shared_repository_adjusts_temp_file_and_directories() {
+    use rgit_fs::SharedRepository::{Group, Mode};
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("shared-temp");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+
+    // A read-only file loses the write bits the setting would add.
+    let t = TempFile::with_mode(s.path(), "tmp_", 0o444, Mode(0o660)).unwrap();
+    assert_eq!(mode(t.path()), 0o440);
+    drop(t);
+    let t = TempFile::new_in(s.path(), "tmp_", Group).unwrap();
+    assert_eq!(mode(t.path()) & 0o070, mode(t.path()) & 0o700 >> 3);
+    drop(t);
+
+    // Every new directory gets the setting (with set-group-id), existing
+    // ones are left alone.
+    let deep = s.path().join("a/b/c");
+    rgit_fs::create_dir_all_shared(&deep, Mode(0o660)).unwrap();
+    for d in ["a", "a/b", "a/b/c"] {
+        assert_eq!(mode(&s.path().join(d)), 0o2770, "{d}");
+    }
+    let plain = s.path().join("w/x");
+    rgit_fs::create_dir_all_in_work_tree(&plain).unwrap();
+    assert_eq!(mode(&plain) & 0o2000, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn make_read_only_drops_write_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("ro");
+    let f = s.path().join("f");
+    std::fs::write(&f, "x").unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+    rgit_fs::make_read_only(&f, rgit_fs::SharedRepository::Group).unwrap();
+    assert_eq!(
+        std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    rgit_fs::make_read_only(&f, rgit_fs::SharedRepository::Mode(0o640)).unwrap();
+    assert_eq!(
+        std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+        0o440
+    );
+}
+
 #[test]
 fn tempfile_persist_and_drop() {
     let s = Scratch::new("temp");
-    let mut t = TempFile::new_in(s.path(), rgit_fs::OBJECT_PREFIX).unwrap();
+    let mut t = TempFile::new_outside_repository(s.path(), rgit_fs::OBJECT_PREFIX).unwrap();
     let name = t.path().file_name().unwrap().to_str().unwrap().to_owned();
     assert!(
         name.starts_with("tmp_obj_") && name.len() == "tmp_obj_".len() + 6,
@@ -276,13 +330,13 @@ fn tempfile_persist_and_drop() {
     t.persist(&dest).unwrap();
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), "data");
 
-    let t = TempFile::new_in(s.path(), rgit_fs::PACK_PREFIX).unwrap();
+    let t = TempFile::new_outside_repository(s.path(), rgit_fs::PACK_PREFIX).unwrap();
     let p = t.path().to_owned();
     assert!(p.exists());
     drop(t);
     assert!(!p.exists());
 
-    let t = TempFile::new_in(s.path(), "keep_").unwrap();
+    let t = TempFile::new_outside_repository(s.path(), "keep_").unwrap();
     let (_f, p) = t.keep();
     assert!(p.exists());
 }

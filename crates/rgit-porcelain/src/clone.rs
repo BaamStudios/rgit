@@ -154,7 +154,7 @@ pub fn initial_checkout(
         .index
         .write_file(
             target.index_path,
-            &rgit_fs::LockOptions::default(),
+            &rgit_fs::LockOptions::new(target.config.shared_repository()),
             &rgit_index::WriteOptions::default(),
         )
         .map_err(|e| Error::fatal(e.to_string()))?;
@@ -796,13 +796,17 @@ pub fn collided_paths<'i>(
 /// # Errors
 ///
 /// The file cannot be locked or written.
-pub fn write_packed_refs(path: &Path, refs: &[PackedRef]) -> Result<()> {
+pub fn write_packed_refs(
+    path: &Path,
+    refs: &[PackedRef],
+    shared: rgit_fs::SharedRepository,
+) -> Result<()> {
     use std::io::Write as _;
     if refs.is_empty() {
         return Ok(());
     }
     let packed = rgit_refs::packed::PackedRefs::from_refs(refs.to_vec());
-    let mut lock = rgit_fs::LockFile::acquire(path, &rgit_fs::LockOptions::default())
+    let mut lock = rgit_fs::LockFile::acquire(path, &rgit_fs::LockOptions::new(shared))
         .map_err(|e| Error::fatal(e.to_string()))?;
     lock.write_all(&packed.serialize())
         .and_then(|()| lock.commit())

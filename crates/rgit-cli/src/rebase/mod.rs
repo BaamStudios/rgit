@@ -1007,7 +1007,11 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
     if !o.interactive {
         // The comments of the generated list stay in the backup only.
         todo.strip_comments(&comment);
-        write(&state_dir(&repo).join("git-rebase-todo"), todo.text())?;
+        write_adj(
+            &state_dir(&repo).join("git-rebase-todo"),
+            todo.text(),
+            repo.shared(),
+        )?;
     }
     let action = reflog_action();
     let onto_name = onto_name.clone();
@@ -1091,7 +1095,7 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
             done.push('\n');
         }
         write(&dir.join("done"), done)?;
-        write(&dir.join("git-rebase-todo"), todo.text())?;
+        write_adj(&dir.join("git-rebase-todo"), todo.text(), repo.shared())?;
     }
 
     // Check out the new base.
@@ -1602,6 +1606,17 @@ fn is_empty_commit(repo: &Repo, commit: &Commit) -> bool {
     tree.is_some() && tree == parent_tree
 }
 
+/// [`write`] for the state files git gives the `core.sharedRepository`
+/// permissions (`git-rebase-todo`, `author-script`, ...).
+fn write_adj(
+    path: &Path,
+    data: impl AsRef<[u8]>,
+    shared: rgit_fs::SharedRepository,
+) -> Result<(), Die> {
+    write(path, data)?;
+    shared.apply(path).map_err(io_die)
+}
+
 fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Die> {
     std::fs::write(path, unescape(data.as_ref())).map_err(io_die)
 }
@@ -1622,8 +1637,13 @@ pub(crate) fn read_text(path: impl AsRef<Path>) -> std::io::Result<String> {
 /// Writes the root reference `name` (`REBASE_HEAD`, `AUTO_MERGE`, ...) of
 /// the git directory `git_dir`: a file, or in a reftable repository a
 /// record in the stack.
-fn write_root_ref(git_dir: &Path, name: &str, data: impl AsRef<[u8]>) -> Result<(), Die> {
-    rgit_refs::write_root_ref_file(git_dir, name, data.as_ref()).map_err(io_die)
+fn write_root_ref(
+    git_dir: &Path,
+    shared: rgit_fs::SharedRepository,
+    name: &str,
+    data: impl AsRef<[u8]>,
+) -> Result<(), Die> {
+    rgit_refs::write_root_ref_file(git_dir, name, data.as_ref(), shared).map_err(io_die)
 }
 
 /// Creates `.git/rebase-merge` for a new rebase; `help` is appended to
@@ -1636,7 +1656,7 @@ fn write_state(
     interactive: bool,
 ) -> Result<(), Die> {
     let dir = state_dir(repo);
-    std::fs::create_dir_all(&dir).map_err(io_die)?;
+    rgit_fs::create_dir_all_shared(&dir, repo.shared()).map_err(io_die)?;
     let f = |name: &str| dir.join(name);
     write(&f("head-name"), format!("{}\n", s.head_name))?;
     write(&f("onto"), format!("{}\n", s.onto.to_hex()))?;
@@ -1673,11 +1693,15 @@ fn write_state(
         write(&f("squash-onto"), format!("{}\n", sq.to_hex()))?;
     }
     let text = todo.text();
-    write(&f("git-rebase-todo.backup"), text.clone() + help)?;
+    write_adj(
+        &f("git-rebase-todo.backup"),
+        text.clone() + help,
+        repo.shared(),
+    )?;
     if interactive {
-        write(&f("git-rebase-todo"), text + help)?;
+        write_adj(&f("git-rebase-todo"), text + help, repo.shared())?;
     } else {
-        write(&f("git-rebase-todo"), &text)?;
+        write_adj(&f("git-rebase-todo"), &text, repo.shared())?;
         write(&f("done"), "")?;
         write(&f("msgnum"), "0\n")?;
         write(&f("end"), format!("{}\n", todo.count()))?;
@@ -1756,6 +1780,8 @@ struct Rebase<'c> {
     /// The repository as the current command reads it; opened again after
     /// anything that may change it behind the handle (a child process).
     cache: Option<Repo>,
+    /// `core.sharedRepository` of the repository.
+    shared: rgit_fs::SharedRepository,
 }
 
 impl<'c> Rebase<'c> {
@@ -1769,6 +1795,7 @@ impl<'c> Rebase<'c> {
             merge_dir: state_dir(repo),
             hash: repo.hash,
             cache: None,
+            shared: repo.shared(),
         }
     }
 
@@ -1988,16 +2015,21 @@ impl<'c> Rebase<'c> {
     fn reschedule(&mut self, todo: &todo::Todo) -> CmdResult {
         let repo = self.repo()?;
         let dir = state_dir(&repo);
-        write(&dir.join("git-rebase-todo"), todo.text())?;
+        write_adj(&dir.join("git-rebase-todo"), todo.text(), self.shared)?;
         let item = todo.peek().expect("rescheduled command").clone();
         if let Some(c) = item.commit
             && (item.cmd.picks() || item.cmd == todo::Cmd::Merge)
         {
-            write_root_ref(&git_dir(&repo), "REBASE_HEAD", format!("{}\n", c.to_hex()))?;
+            write_root_ref(
+                &git_dir(&repo),
+                repo.shared(),
+                "REBASE_HEAD",
+                format!("{}\n", c.to_hex()),
+            )?;
             if let Some(Object::Commit(cm)) = repo.read_object(&c)
                 && let Some(a) = cm.author().and_then(|a| a.to_owned())
             {
-                write(&dir.join("author-script"), author_script(&a))?;
+                write_adj(&dir.join("author-script"), author_script(&a), self.shared)?;
             }
         }
         let advisor = self.ctx.advisor(&repo.config)?;
@@ -2116,6 +2148,10 @@ fn add_trailers(
 /// git's messages.
 impl steps::StepHost for Rebase<'_> {
     type Error = Die;
+
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.shared
+    }
 
     fn dir(&self) -> &Path {
         &self.merge_dir
@@ -2805,7 +2841,7 @@ pub fn continue_rebase(ctx: &mut Context) -> CmdResult {
             Ok(t) => t,
             Err(()) => return Ok(1),
         };
-        write(&dir.join("git-rebase-todo"), todo.text())?;
+        write_adj(&dir.join("git-rebase-todo"), todo.text(), repo.shared())?;
         update_refs::sync(&repo, &todo)?;
         drop(repo);
         return rb.run(todo);
@@ -3105,7 +3141,11 @@ pub fn edit_todo(ctx: &mut Context) -> CmdResult {
         Ok(t) => {
             // Once the rebase runs, missing commits are those removed now.
             if dir.join("msgnum").exists() {
-                write(&dir.join("git-rebase-todo.backup"), t.text() + &help)?;
+                write_adj(
+                    &dir.join("git-rebase-todo.backup"),
+                    t.text() + &help,
+                    repo.shared(),
+                )?;
             }
             render_for_edit(&repo, &t)
         }

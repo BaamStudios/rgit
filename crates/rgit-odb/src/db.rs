@@ -982,6 +982,7 @@ impl ObjectDatabase {
                 BulkOptions {
                     compression: self.large.pack_compression,
                     size_limit: self.large.pack_size_limit,
+                    shared: self.loose.shared(),
                 },
             )
         });

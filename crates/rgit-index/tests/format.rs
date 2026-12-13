@@ -468,7 +468,7 @@ fn file_io() {
     index
         .write_file(
             &path,
-            &rgit_fs::LockOptions::new(),
+            &rgit_fs::LockOptions::outside_repository(),
             &WriteOptions::default(),
         )
         .unwrap();
@@ -477,11 +477,12 @@ fn file_io() {
     assert_eq!(back.entries(), index.entries());
 
     // A held lock makes the write fail with git's message.
-    let lock = rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::new()).unwrap();
+    let lock =
+        rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::outside_repository()).unwrap();
     let err = index
         .write_file(
             &path,
-            &rgit_fs::LockOptions::new(),
+            &rgit_fs::LockOptions::outside_repository(),
             &WriteOptions::default(),
         )
         .unwrap_err();

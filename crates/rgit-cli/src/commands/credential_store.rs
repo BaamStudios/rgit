@@ -134,7 +134,7 @@ fn rewrite(
     match_password: bool,
 ) -> Result<(), Die> {
     let options =
-        LockOptions::new().timeout(Timeout::After(Duration::from_millis(LOCK_TIMEOUT_MS)));
+        LockOptions::outside_repository().timeout(Timeout::After(Duration::from_millis(LOCK_TIMEOUT_MS)));
     let mut lock = LockFile::acquire(path, &options).map_err(|e| {
         let reason = match &e {
             LockError::Exists { .. } => strerror(&io::Error::from_raw_os_error(EEXIST)),

@@ -763,7 +763,7 @@ struct ConfigValues<'a> {
 /// Write the `core.*` settings git records, one key at a time and in git's
 /// order, keeping everything else in the file.
 fn write_config(path: &Path, config: &ConfigSet, v: &ConfigValues<'_>) -> Result<(), InitError> {
-    let lock = LockOptions::new().shared(v.shared);
+    let lock = LockOptions::new(v.shared);
     let set = |key: &str, value: &str| -> Result<(), InitError> {
         let req = SetRequest {
             key: key.as_bytes(),

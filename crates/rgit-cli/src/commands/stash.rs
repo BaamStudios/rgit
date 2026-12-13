@@ -786,7 +786,7 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
     let tmp = child::TempIndex::new(&repo, "stash-show-index");
     match index {
         Some(index) => {
-            crate::sparse_index::write_file(&index, &tmp.path, &rgit_fs::LockOptions::default(), &Default::default())
+            crate::sparse_index::write_file(&index, &tmp.path, &repo.index_lock_options(), &Default::default())
                 .map_err(|e| Die::Fatal(e.to_string()))?;
             argv.push("--cached".to_owned());
             argv.push(if untracked == Untracked::Only {

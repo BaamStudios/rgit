@@ -364,6 +364,7 @@ impl Plan {
         config: &ConfigSet,
         git_dir: &Path,
         config_path: &Path,
+        shared: rgit_fs::SharedRepository,
         branch: &str,
         auto: &AutoSetup,
     ) -> Result<Applied, TrackingError> {
@@ -408,6 +409,7 @@ impl Plan {
         out.rebase = auto.rebase(local);
         out.diagnostics.extend(crate::branch::write_upstream(
             config_path,
+            shared,
             branch,
             &remote,
             &merges,

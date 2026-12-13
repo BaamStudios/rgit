@@ -461,7 +461,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
     } else {
         let own = crate::argv::path(&file).into_owned();
         let target = std::path::absolute(&own).unwrap_or(own);
-        let mut lock = rgit_fs::LockFile::acquire(&target, &rgit_fs::LockOptions::default())
+        let mut lock = rgit_fs::LockFile::acquire(&target, &rgit_fs::LockOptions::new(config.shared_repository()))
             .map_err(|e| Die::Fatal(e.to_string()))?;
         let s = {
             let mut out = std::io::BufWriter::with_capacity(1 << 16, &mut lock);

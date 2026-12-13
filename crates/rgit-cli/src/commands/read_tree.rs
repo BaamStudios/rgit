@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockError, LockFile, LockOptions};
+use rgit_fs::{LockError, LockFile};
 use rgit_hash::ObjectId;
 use rgit_index::{AddOptions, CacheTree, Entry, Index, TreeNode};
 use rgit_object::ObjectKind;
@@ -52,6 +52,9 @@ pub fn path_options(repo: &Repo) -> PathOptions {
 pub fn lock_failed(e: LockError) -> Die {
     if let Some(w) = e.warning() {
         eprintln!("warning: {w}");
+    }
+    if let Some(l) = e.error_line(&std::env::current_dir().unwrap_or_default()) {
+        eprintln!("error: {l}");
     }
     Die::Fatal(e.to_string())
 }
@@ -192,7 +195,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let mut lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let mut lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Without -m the old index does not matter (an empty file is fine).
     let (old, old_mtime) = if mode == MODE_NONE {
         let path = repo.setup.cwd.join(repo.index_path());
@@ -382,7 +385,7 @@ fn write_index(
     match output {
         Some(path) => {
             let path: PathBuf = repo.setup.cwd.join(Path::new(path));
-            crate::sparse_index::write_file(index, &path, &LockOptions::default(), &opts)
+            crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
                 .map_err(|_| fail())
         }
         None => crate::sparse_index::write_locked(index, lock, &opts).map_err(|_| fail()),

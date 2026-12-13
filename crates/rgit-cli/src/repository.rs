@@ -260,7 +260,7 @@ impl Repo {
     /// Lock options for writing the index: permissions follow
     /// `core.sharedRepository`.
     pub fn index_lock_options(&self) -> rgit_fs::LockOptions {
-        rgit_fs::LockOptions::new().shared(crate::refs_support::shared_repository(&self.config))
+        rgit_fs::LockOptions::new(self.shared())
     }
 
     /// Read the index; also returns the index file's mtime for the racy-git

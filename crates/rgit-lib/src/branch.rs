@@ -528,7 +528,8 @@ impl Repository {
         let config = self.setup.common_dir.join("config");
         let to_config = |e: rgit_porcelain::Error| Error::config(&e);
         let Some(upstream) = upstream else {
-            rgit_porcelain::branch::unset_upstream(&config, short).map_err(to_config)?;
+            rgit_porcelain::branch::unset_upstream(&config, self.repo.shared(), short)
+                .map_err(to_config)?;
             return Ok(Vec::new());
         };
         if self
@@ -563,9 +564,15 @@ impl Repository {
             None if full.starts_with("refs/heads/") => (".".to_owned(), full),
             None => return Err(not_found()),
         };
-        let warnings =
-            rgit_porcelain::branch::write_upstream(&config, short, &remote, &[merge], false)
-                .map_err(to_config)?;
+        let warnings = rgit_porcelain::branch::write_upstream(
+            &config,
+            self.repo.shared(),
+            short,
+            &remote,
+            &[merge],
+            false,
+        )
+        .map_err(to_config)?;
         Ok(warnings.into_iter().map(diagnostic).collect())
     }
 }

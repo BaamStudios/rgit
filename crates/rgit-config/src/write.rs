@@ -66,7 +66,10 @@ pub enum WriteError {
 fn lock_io(e: &LockError) -> std::io::Error {
     match e {
         LockError::Exists { .. } => std::io::Error::from(std::io::ErrorKind::AlreadyExists),
-        LockError::Io { source, .. } => std::io::Error::new(source.kind(), source.to_string()),
+        LockError::Io { source, .. } => match source.raw_os_error() {
+            Some(code) => std::io::Error::from_raw_os_error(code),
+            None => std::io::Error::new(source.kind(), source.to_string()),
+        },
     }
 }
 

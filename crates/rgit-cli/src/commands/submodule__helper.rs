@@ -147,7 +147,7 @@ fn set_tracking(
         .unwrap_or_else(|| "true".to_owned());
     let auto_on = rgit_config::value::parse_bool(Some(auto.as_bytes())).unwrap_or(true);
     let config = repo.setup.common_dir.join_git("config");
-    let set = |key: &str, value: &str| common::set_in_file(&config, key, Some(value));
+    let set = |key: &str, value: &str| common::set_in_file(&config, repo.shared(), key, Some(value));
     match track {
         Track::Never => Ok(()),
         Track::Inherit => {

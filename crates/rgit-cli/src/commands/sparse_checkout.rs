@@ -19,7 +19,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_index::Index;
 use rgit_unpack::Worktree;
 use rgit_worktree::ignore::Excludes;
@@ -108,6 +108,7 @@ fn write_config(repo: &Repo, enabled: bool, cone: bool, sparse_index: Option<boo
         &cwd.join(&repo.setup.common_dir),
         &cwd.join(&repo.setup.git_dir),
         &repo.config,
+        repo.shared(),
         enabled,
         cone,
         sparse_index,
@@ -131,7 +132,7 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
         return Ok(());
     }
     let root = root(repo)?;
-    let lock = LockFile::acquire(&index_path, &LockOptions::default())
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options())
         .map_err(|e| Die::Fatal(e.to_string()))?;
     // Sparse directories that stay outside the checkout stay as they are.
     let (mut index, mtime) = repo.read_index_sparse()?;
@@ -221,9 +222,9 @@ fn remove_ignored_dirs(repo: &Repo, root: &Path, index: &Index, sparse: &Sparse)
 fn lock_file(repo: &Repo) -> Result<LockFile, Die> {
     let path = shared::file_path(repo);
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = rgit_fs::create_dir_all_shared(dir, repo.shared());
     }
-    LockFile::acquire(&path, &LockOptions::default()).map_err(|e| Die::Fatal(e.to_string()))
+    LockFile::acquire(&path, &repo.index_lock_options()).map_err(|e| Die::Fatal(e.to_string()))
 }
 
 /// Updates the work tree for `data` and writes it as the new
@@ -425,6 +426,7 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
             &cwd.join(&repo.setup.common_dir),
             &cwd.join(&repo.setup.git_dir),
             &repo.config,
+            repo.shared(),
         );
         Die::Fatal(e.to_string())
     })?;

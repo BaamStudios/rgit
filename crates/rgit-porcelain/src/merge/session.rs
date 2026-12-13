@@ -1588,7 +1588,12 @@ impl<H: Host> Session<'_, H> {
     /// Writes the state file `name`; a root reference (`AUTO_MERGE`,
     /// `MERGE_AUTOSTASH`) goes into the stack of a reftable repository.
     fn write_file(&mut self, name: &str, data: &[u8]) -> Result<(), H::Error> {
-        let r = rgit_refs::write_root_ref_file(self.host.git_dir(), name, data);
+        let r = rgit_refs::write_root_ref_file(
+            self.host.git_dir(),
+            name,
+            data,
+            self.host.repo().shared(),
+        );
         r.map_err(|e| self.fatal(e.to_string()))
     }
 

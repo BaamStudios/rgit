@@ -278,6 +278,7 @@ impl ps::ApplySteps for Steps<'_> {
             &self.repo.setup.cwd.join(&self.repo.setup.git_dir),
             "AUTO_MERGE",
             format!("{}\n", tree.to_hex()).as_bytes(),
+            self.repo.shared(),
         );
     }
 

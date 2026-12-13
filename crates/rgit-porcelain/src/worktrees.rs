@@ -553,6 +553,7 @@ pub fn use_relative(config: &rgit_config::ConfigSet, given: Option<bool>) -> boo
 pub fn enable_relative_extension(
     common: &Path,
     config: &rgit_config::ConfigSet,
+    shared: rgit_fs::SharedRepository,
 ) -> crate::Result<()> {
     if config
         .bool("extensions.relativeworktrees")
@@ -563,8 +564,8 @@ pub fn enable_relative_extension(
         return Ok(());
     }
     let file = common.join_git("config");
-    crate::submodule::set_in_file(&file, "core.repositoryformatversion", Some("1"))?;
-    crate::submodule::set_in_file(&file, "extensions.relativeWorktrees", Some("true"))
+    crate::submodule::set_in_file(&file, shared, "core.repositoryformatversion", Some("1"))?;
+    crate::submodule::set_in_file(&file, shared, "extensions.relativeWorktrees", Some("true"))
 }
 
 /// With `extensions.worktreeConfig` (`enabled`), the new worktree at
@@ -577,6 +578,7 @@ pub fn copy_worktree_config(
     enabled: bool,
     common: &Path,
     admin: &Path,
+    shared: rgit_fs::SharedRepository,
 ) -> Result<(), (PathBuf, std::io::Error)> {
     if !enabled {
         return Ok(());
@@ -588,7 +590,7 @@ pub fn copy_worktree_config(
     std::fs::write(&dst, data).map_err(|e| (dst.clone(), e))?;
     for key in ["core.bare", "core.worktree"] {
         // Not set is fine.
-        let _ = crate::submodule::set_in_file(&dst, key, None);
+        let _ = crate::submodule::set_in_file(&dst, shared, key, None);
     }
     Ok(())
 }

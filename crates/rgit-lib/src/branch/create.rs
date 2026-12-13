@@ -138,6 +138,7 @@ impl Repository {
         let c = rgit_porcelain::branch::Context {
             setup: &self.setup,
             config: &self.config,
+            shared: self.repo.shared(),
             store,
             objects: &kinds,
             current: current.as_deref(),

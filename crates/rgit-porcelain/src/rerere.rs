@@ -28,6 +28,8 @@ pub struct Rerere {
     /// The `rr-cache` directory.
     pub cache: Cache,
     git_dir: PathBuf,
+    /// `core.sharedRepository` of the repository.
+    shared: rgit_fs::SharedRepository,
 }
 
 impl Rerere {
@@ -57,7 +59,7 @@ impl Rerere {
             return Ok(None);
         }
         if !root.is_dir() {
-            std::fs::create_dir_all(&root).map_err(|e| {
+            rgit_fs::create_dir_all_shared(&root, repo.shared()).map_err(|e| {
                 Error::fatal(format!(
                     "cannot mkdir {}: {}",
                     root.display(),
@@ -68,6 +70,7 @@ impl Rerere {
         Ok(Some(Rerere {
             cache: Cache::new(root),
             git_dir,
+            shared: repo.shared(),
         }))
     }
 
@@ -92,7 +95,7 @@ impl Rerere {
     /// # Errors
     /// The lock is held by someone else or cannot be created.
     pub fn lock(&self) -> std::result::Result<LockFile, LockError> {
-        LockFile::acquire(self.merge_rr_path(), &LockOptions::default())
+        LockFile::acquire(self.merge_rr_path(), &LockOptions::new(self.shared))
     }
 
     /// Writes `MERGE_RR` through its lock.

@@ -28,14 +28,15 @@ fn child() {
     };
     rgit_fs::enable_cleanup_on_exit();
     let dir = std::path::PathBuf::from(std::env::var(DIR).unwrap());
-    let opts = LockOptions::new().pid_file(true);
+    let opts = LockOptions::outside_repository().pid_file(true);
     let mut locks = Vec::new();
     for name in ["index", "config", "refs/heads/main"] {
         let mut l = LockFile::acquire(dir.join(name), &opts).unwrap();
         l.write_all(b"partial").unwrap();
         locks.push(l);
     }
-    let _tmp = TempFile::new_in(dir.join("objects"), rgit_fs::OBJECT_PREFIX).unwrap();
+    let _tmp =
+        TempFile::new_outside_repository(dir.join("objects"), rgit_fs::OBJECT_PREFIX).unwrap();
     println!("ready");
     std::io::stdout().flush().unwrap();
     match mode.as_str() {
@@ -125,7 +126,8 @@ fn sigkill_leaves_lock_and_git_reports_it() {
     let pid = child.id();
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     child.wait().unwrap();
-    let err = LockFile::acquire(s.path().join("index"), &LockOptions::new()).unwrap_err();
+    let err =
+        LockFile::acquire(s.path().join("index"), &LockOptions::outside_repository()).unwrap_err();
     assert_eq!(
         err.to_string(),
         format!(

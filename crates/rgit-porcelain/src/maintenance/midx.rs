@@ -14,7 +14,7 @@
 //! let mut errors = Vec::new();
 //! if let Ok(Some(chain)) = rgit_pack::midx::MidxChain::open(pack_dir, kind, &mut errors) {
 //!     let meters = rgit_progress::Meters::hidden();
-//!     midx::expire(pack_dir, ".git/objects/pack", kind, chain.tip(), &meters, &mut |_| {}).unwrap();
+//!     midx::expire(pack_dir, ".git/objects/pack", kind, chain.tip(), Default::default(), &meters, &mut |_| {}).unwrap();
 //! }
 //! ```
 
@@ -63,6 +63,7 @@ pub fn expire(
     pack_display: &str,
     kind: HashKind,
     m: &MultiPackIndex,
+    shared: rgit_fs::SharedRepository,
     meters: &rgit_progress::Meters,
     notice: &mut dyn FnMut(rgit_pack::Notice<'_>),
 ) -> Result<(), mw::WriteError> {
@@ -100,7 +101,7 @@ pub fn expire(
         drop: dropped,
         ..Default::default()
     };
-    mw::write(pack_dir, pack_display, kind, &opts, notice).map(|_| ())
+    mw::write(pack_dir, pack_display, kind, &opts, shared, notice).map(|_| ())
 }
 
 /// `multi-pack-index repack --batch-size=<batch>`: the objects of `m` to

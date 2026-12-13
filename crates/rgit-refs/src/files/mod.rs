@@ -197,6 +197,11 @@ impl FilesStore {
         Self::with_options(git_dir, kind, FilesOptions::default())
     }
 
+    /// The `core.sharedRepository` setting the store was opened with.
+    pub fn shared(&self) -> SharedRepository {
+        self.options.shared
+    }
+
     /// A store with explicit options.
     pub fn with_options(
         git_dir: impl Into<PathBuf>,

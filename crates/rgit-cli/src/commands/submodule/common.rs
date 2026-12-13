@@ -72,8 +72,13 @@ pub fn real(p: &Path) -> PathBuf {
 
 /// Write `key` into the configuration file `path`
 /// ([`rgit_porcelain::submodule::set_in_file`]).
-pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<(), Die> {
-    Ok(rgit_porcelain::submodule::set_in_file(path, key, value)?)
+pub fn set_in_file(
+    path: &Path,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), Die> {
+    Ok(rgit_porcelain::submodule::set_in_file(path, shared, key, value)?)
 }
 
 /// Connect a work tree and a git directory
@@ -176,14 +181,14 @@ impl Super {
 
     /// `git config <key> <value>` (`None` unsets all values).
     pub fn set_config(&self, key: &str, value: Option<&str>) -> Result<(), Die> {
-        set_in_file(&self.config_path(), key, value)
+        set_in_file(&self.config_path(), self.repo.shared(), key, value)
     }
 
     /// Remove the section `submodule.<name>`.
     pub fn remove_section(&self, section: &str) -> Result<(), Die> {
         match rgit_config::write::rename_section_in_file(
             &self.config_path(),
-            &Default::default(),
+            &rgit_fs::LockOptions::new(self.repo.shared()),
             section.as_bytes(),
             None,
         ) {
@@ -443,7 +448,13 @@ impl Super {
 
     /// Set (or unset) a key in `.gitmodules` of the work tree.
     pub fn set_gitmodules(&self, key: &str, value: Option<&str>) -> Result<(), Die> {
-        set_in_file(&self.work_tree.join_git(".gitmodules"), key, value)
+        // `.gitmodules` is a file of the work tree: not shared.
+        set_in_file(
+            &self.work_tree.join_git(".gitmodules"),
+            rgit_fs::SharedRepository::Umask,
+            key,
+            value,
+        )
     }
 
     /// A child process of this binary running in the superproject.

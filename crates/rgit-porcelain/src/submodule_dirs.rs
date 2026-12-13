@@ -162,8 +162,12 @@ fn move_dot_git(
         all: false,
         comment: None,
     };
-    set_in_file(&target.join_git("config"), &Default::default(), &req)
-        .map_err(|e| Error::fatal(e.to_string()))
+    set_in_file(
+        &target.join_git("config"),
+        &rgit_fs::LockOptions::outside_repository(),
+        &req,
+    )
+    .map_err(|e| Error::fatal(e.to_string()))
 }
 
 /// Remove `[submodule "<name>"]` from the `.gitmodules` of the work tree
@@ -176,7 +180,13 @@ pub fn remove_section(root: &Path, name: &[u8]) -> bool {
     }
     let mut section = b"submodule.".to_vec();
     section.extend_from_slice(name);
-    rgit_config::write::rename_section_in_file(&file, &Default::default(), &section, None).is_ok()
+    rgit_config::write::rename_section_in_file(
+        &file,
+        &rgit_fs::LockOptions::outside_repository(),
+        &section,
+        None,
+    )
+    .is_ok()
 }
 
 /// The index entry of the `.gitmodules` of the work tree `root` as it is
@@ -234,7 +244,7 @@ pub fn moved(root: &Path, src: &[u8], dst: &[u8], warn: &mut dyn FnMut(String)) 
                         all: false,
                         comment: None,
                     };
-                    let _ = set_in_file(&config, &Default::default(), &req);
+                    let _ = set_in_file(&config, &rgit_fs::LockOptions::outside_repository(), &req);
                 }
             }
         }
@@ -261,6 +271,7 @@ pub fn moved(root: &Path, src: &[u8], dst: &[u8], warn: &mut dyn FnMut(String)) 
         all: false,
         comment: None,
     };
-    set_in_file(&file, &Default::default(), &req).map_err(|e| Error::fatal(e.to_string()))?;
+    set_in_file(&file, &rgit_fs::LockOptions::outside_repository(), &req)
+        .map_err(|e| Error::fatal(e.to_string()))?;
     Ok(true)
 }

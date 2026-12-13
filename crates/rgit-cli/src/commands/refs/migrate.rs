@@ -148,7 +148,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .as_ref()
         .filter(|p| !p.is_empty())
         .map(|p| p.to_string());
-    update_config(&rgit_fs::path::join(&setup.common_dir, "config"), target, payload.as_deref())?;
+    update_config(
+        &rgit_fs::path::join(&setup.common_dir, "config"),
+        shared,
+        target,
+        payload.as_deref(),
+    )?;
     Ok(0)
 }
 
@@ -248,8 +253,13 @@ fn remove_old(git_dir: &Path, old: RefStorage, refs: &[(String, Target)]) {
 }
 
 /// Records the new format in the repository configuration.
-fn update_config(path: &Path, target: RefStorage, payload: Option<&str>) -> Result<(), Die> {
-    let lock = rgit_fs::LockOptions::new();
+fn update_config(
+    path: &Path,
+    shared: rgit_fs::SharedRepository,
+    target: RefStorage,
+    payload: Option<&str>,
+) -> Result<(), Die> {
+    let lock = rgit_fs::LockOptions::new(shared);
     let set = |key: &str, value: Option<&str>| -> Result<(), Die> {
         let req = SetRequest {
             key: key.as_bytes(),

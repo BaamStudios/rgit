@@ -155,6 +155,8 @@ pub trait PickHost {
 
     /// The git directory.
     fn git_dir(&self) -> &Path;
+    /// `core.sharedRepository` of the repository.
+    fn shared(&self) -> rgit_fs::SharedRepository;
     /// The hash of the repository.
     fn hash(&self) -> HashKind;
     /// The word of the reflog entries of new commits
@@ -355,8 +357,17 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn write_state<H: PickHost>(host: &H, name: &str, data: &[u8]) -> Result<(), H::Error> {
-    rgit_refs::write_root_ref_file(host.git_dir(), name, data)
-        .map_err(|e| host.io_error(&host.git_dir().join(name), e))
+    let path = host.git_dir().join(name);
+    rgit_refs::write_root_ref_file(host.git_dir(), name, data, host.shared())
+        .map_err(|e| host.io_error(&path, e))?;
+    // A stopped pick or revert leaves `MERGE_MSG` with the shared
+    // permissions (a stopped merge does not).
+    if name == "MERGE_MSG" {
+        host.shared()
+            .apply(&path)
+            .map_err(|e| host.io_error(&path, e))?;
+    }
+    Ok(())
 }
 
 fn remove_state<H: PickHost>(host: &H, name: &str) {

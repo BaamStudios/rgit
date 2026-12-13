@@ -499,12 +499,17 @@ fn rev_name(idx: &str) -> String {
 }
 
 /// Write `data` to `dest` through a temporary file in its directory.
-fn write_file(dest: &Path, prefix: &str, data: &[u8]) -> Result<(), Die> {
+fn write_file(
+    dest: &Path,
+    prefix: &str,
+    shared: rgit_fs::SharedRepository,
+    data: &[u8],
+) -> Result<(), Die> {
     let dir = match dest.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let mut tmp = TempFile::with_mode(&dir, prefix, 0o444)
+    let mut tmp = TempFile::with_mode(&dir, prefix, 0o444, shared)
         .map_err(|e| Die::Fatal(m::cannot_create(&dir.join(format!("{prefix}XXXXXX")), &e)))?;
     tmp.write_all(data)
         .map_err(|e| Die::Fatal(m::cannot_create(tmp.path(), &e)))?;
@@ -547,6 +552,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .unwrap_or(HashKind::Sha1),
     )?;
     let cfg = load_config(ctx, repo.as_ref());
+    // Outside a repository nothing is shared.
+    let shared = if repo.is_some() {
+        cfg.shared_repository()
+    } else {
+        rgit_fs::SharedRepository::Umask
+    };
 
     if args.fix_thin && !args.stdin {
         return Err(Die::Fatal(m::FIX_THIN_NEEDS_STDIN.into()));
@@ -699,8 +710,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             None => {
                 let dir = repo.as_ref().expect("checked").objects_dir().join("pack");
-                let _ = std::fs::create_dir_all(&dir);
-                let mut t = TempFile::with_mode(&dir, rgit_fs::PACK_PREFIX, 0o444).map_err(|e| {
+                let _ = rgit_fs::create_dir_all_shared(&dir, cfg.shared_repository());
+                let mut t = TempFile::with_mode(&dir, rgit_fs::PACK_PREFIX, 0o444, cfg.shared_repository()).map_err(|e| {
                     Die::Fatal(m::cannot_create(&dir.join("tmp_pack_XXXXXX"), &e))
                 })?;
                 let f = t
@@ -822,7 +833,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 } else {
                     format!("{msg}\n")
                 };
-                write_file(&with("promisor"), "tmp_promisor_", text.as_bytes())?;
+                write_file(&with("promisor"), "tmp_promisor_", shared, text.as_bytes())?;
             }
             tmp.persist(with("pack"))
                 .map_err(|e| Die::Fatal(m::cannot_rename(&with("pack"), &e)))?;
@@ -835,9 +846,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     Some(i) => PathBuf::from(rev_name(i)),
                     None => with("rev"),
                 };
-                write_file(&rev_path, "tmp_rev_", rev)?;
+                write_file(&rev_path, "tmp_rev_", shared, rev)?;
             }
-            write_file(&idx, "tmp_idx_", &index)?;
+            write_file(&idx, "tmp_idx_", shared, &index)?;
         }
         None => {
             let idx = index_name.expect("named pack");
@@ -845,9 +856,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 kept = write_keep(Path::new(k), msg)?;
             }
             if let Some(rev) = &rev {
-                write_file(Path::new(&rev_name(&idx)), "tmp_rev_", rev)?;
+                write_file(Path::new(&rev_name(&idx)), "tmp_rev_", shared, rev)?;
             }
-            write_file(Path::new(&idx), "tmp_idx_", &index)?;
+            write_file(Path::new(&idx), "tmp_idx_", shared, &index)?;
         }
     }
     pack_guard.0 = None;

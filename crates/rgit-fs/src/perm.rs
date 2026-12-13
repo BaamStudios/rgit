@@ -179,6 +179,63 @@ impl SharedRepository {
     }
 }
 
+/// Takes the write bits off the new file `path` (a pack, an index, a
+/// bitmap: read-only like git's `0444`, reduced by the umask the file was
+/// created with) and gives it the `shared` permissions, which never add
+/// write bits to it.
+///
+/// # Errors
+/// From reading or setting the permissions.
+pub fn make_read_only(path: &Path, shared: SharedRepository) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)?.permissions().mode() & 0o7777 & !0o222;
+        let wanted = shared.adjust_file_mode(mode) & !0o222;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = shared;
+        let mut perms = std::fs::metadata(path)?.permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(path, perms)
+    }
+}
+
+/// Creates `path` and the missing directories above it inside a git
+/// directory, giving every directory it creates the `shared` permissions
+/// (git's `safe_create_leading_directories`). Takes the setting as an
+/// argument so that a call site cannot leave it out; for directories in a
+/// work tree use [`create_dir_all_in_work_tree`].
+///
+/// # Errors
+/// As [`std::fs::create_dir`], or from adjusting the permissions.
+pub fn create_dir_all_shared(path: &Path, shared: SharedRepository) -> io::Result<()> {
+    if path.as_os_str().is_empty() || path.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        create_dir_all_shared(parent, shared)?;
+    }
+    match std::fs::create_dir(path) {
+        Ok(()) => shared.apply(path),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Creates `path` and the missing directories above it in a work tree (or
+/// anywhere else outside a git directory). Their permissions are what the
+/// umask gives; `core.sharedRepository` does not apply there.
+///
+/// # Errors
+/// As [`std::fs::create_dir_all`].
+pub fn create_dir_all_in_work_tree(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
 fn c_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }

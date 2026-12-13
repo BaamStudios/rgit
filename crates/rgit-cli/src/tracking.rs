@@ -130,6 +130,8 @@ pub fn auto_setup(config: &ConfigSet) -> Result<AutoSetup, Die> {
 pub struct Repo<'a> {
     pub setup: &'a Setup,
     pub config: &'a ConfigSet,
+    /// `core.sharedRepository` of the repository.
+    pub shared: rgit_fs::SharedRepository,
     pub store: &'a FilesStore,
     pub revs: &'a Revs,
 }
@@ -252,6 +254,7 @@ pub fn apply(
             repo.config,
             &repo.setup.git_dir,
             &repo.config_path(),
+            repo.shared,
             branch,
             auto,
         )

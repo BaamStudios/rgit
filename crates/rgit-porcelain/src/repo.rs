@@ -80,6 +80,9 @@ pub struct Repo {
     /// What [`Repo::replacements`] lends when replacing is off (an empty
     /// map does not allocate).
     no_replacements: HashMap<ObjectId, ObjectId>,
+    /// `core.sharedRepository` of this repository, read from
+    /// [`Repo::config`] on first use ([`Repo::shared`]).
+    shared: OnceLock<rgit_fs::SharedRepository>,
 }
 
 // One handle may serve several threads (ADR 0005, "Threads").
@@ -142,6 +145,18 @@ pub fn load_replace_refs(setup: &Setup, base: &str) -> HashMap<ObjectId, ObjectI
 }
 
 impl Repo {
+    /// The `core.sharedRepository` setting of this repository: how the
+    /// files and directories created inside its git directory get their
+    /// permissions. Read from the configuration once, on first use; a bad
+    /// value counts as `umask` here (the configuration reader reports it).
+    /// Pass it to everything that creates a lock file, a temporary file or
+    /// a directory in the git directory.
+    pub fn shared(&self) -> rgit_fs::SharedRepository {
+        *self
+            .shared
+            .get_or_init(|| crate::ref_update::shared_repository(&self.config))
+    }
+
     /// Open the repository of `setup` (from [`crate::setup::discover`]):
     /// read its configuration and open its object database and
     /// references.
@@ -294,6 +309,7 @@ impl Repo {
             graph_paranoia: crate::commit_graph::paranoid(env),
             history: OnceLock::new(),
             no_replacements: HashMap::new(),
+            shared: OnceLock::new(),
             setup,
             config,
             hash,

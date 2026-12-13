@@ -1278,7 +1278,7 @@ fn set_upstream(
     let path = rgit_fs::path::join(&repo.common_dir, "config");
     for (key, value) in [("remote", remote_name.as_str()), ("merge", merge.as_str())] {
         let key = crate::tracking::branch_key(short, key);
-        config_set(&path, &key, &rgit_bstr::to_bytes(value))?;
+        config_set(&path, repo.shared(), &key, &rgit_bstr::to_bytes(value))?;
     }
     Ok(0)
 }
@@ -1313,6 +1313,7 @@ fn fetch_bundle_uri_once(repo: &LocalRepo, connect: &ConnectSettings<'_>) -> Res
     if let Some(t) = o.token.filter(|t| *t > stored) {
         config_set(
             &rgit_fs::path::join(&repo.common_dir, "config"),
+            repo.shared(),
             b"fetch.bundleCreationToken",
             t.to_string().as_bytes(),
         )?;
@@ -1320,7 +1321,12 @@ fn fetch_bundle_uri_once(repo: &LocalRepo, connect: &ConnectSettings<'_>) -> Res
     Ok(())
 }
 
-fn config_set(path: &std::path::Path, key: &[u8], value: &[u8]) -> Result<(), Die> {
+fn config_set(
+    path: &std::path::Path,
+    shared: rgit_fs::SharedRepository,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(), Die> {
     use rgit_config::edit::{SetRequest, ValuePattern};
     let req = SetRequest {
         key,
@@ -1329,7 +1335,7 @@ fn config_set(path: &std::path::Path, key: &[u8], value: &[u8]) -> Result<(), Di
         all: false,
         comment: None,
     };
-    rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::default(), &req)
+    rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared), &req)
         .map(|_| ())
         .map_err(|e| Die::Fatal(e.to_string()))
 }

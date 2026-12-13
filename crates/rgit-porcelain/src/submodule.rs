@@ -373,7 +373,12 @@ use crate::messages::submodule as msg;
 /// # Errors
 ///
 /// The file cannot be written.
-pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<()> {
+pub fn set_in_file(
+    path: &Path,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: Option<&str>,
+) -> Result<()> {
     // Names that are not UTF-8 go into the file as their raw bytes.
     let key = rgit_bstr::to_bytes(key);
     let raw = value.map(rgit_bstr::to_bytes);
@@ -384,7 +389,7 @@ pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<()> {
         all: value.is_none(),
         comment: None,
     };
-    match rgit_config::write::set_in_file(path, &Default::default(), &req) {
+    match rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared), &req) {
         Ok(()) => Ok(()),
         Err(_) if value.is_none() => Ok(()),
         Err(e) => Err(Error::fatal(e.to_string())),
@@ -444,6 +449,9 @@ pub fn connect(work_tree: &Path, git_dir: &Path) -> Result<()> {
     .map_err(|e| Error::fatal(e.to_string()))?;
     set_in_file(
         &git_dir.join_git("config"),
+        // The configuration of the submodule's own repository, whose
+        // `core.sharedRepository` is not read here.
+        rgit_fs::SharedRepository::Umask,
         "core.worktree",
         Some(&to_wt.to_string_lossy()),
     )

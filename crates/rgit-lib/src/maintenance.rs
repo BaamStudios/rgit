@@ -703,6 +703,7 @@ impl Repository {
             &display,
             self.object_format(),
             &opts,
+            self.repo.shared(),
             &mut notice,
         );
         self.push_diagnostics(notes);

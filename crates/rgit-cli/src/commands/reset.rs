@@ -249,7 +249,7 @@ fn split_args(repo: &Repo, revs: &Revs, args: &[String]) -> Result<Args, Die> {
 fn write_index(repo: &Repo, index: &Index) -> Result<(), Die> {
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, index)?;
-    match crate::sparse_index::write_file(index, &path, &rgit_fs::LockOptions::default(), &opts) {
+    match crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts) {
         Ok(()) => Ok(()),
         Err(rgit_index::WriteError::Lock(e)) => {
             if let Some(w) = e.warning() {
@@ -655,12 +655,12 @@ fn reset_worktree(
     rev: &str,
 ) -> Result<(), Die> {
     use crate::commands::read_tree::{lock_failed, path_options, unpack_failed};
-    use rgit_fs::{LockFile, LockOptions};
+    use rgit_fs::LockFile;
     use rgit_unpack::{Merge, Options, Worktree};
 
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Unpacking keeps sparse directory entries the trees agree with.
     let (index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;

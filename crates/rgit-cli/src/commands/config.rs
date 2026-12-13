@@ -1529,13 +1529,16 @@ impl<'o> Cmd<'o> {
     }
 
     fn lock_options(&self) -> LockOptions {
-        // core.configLockTimeout from the configuration on disk.
-        let timeout = self
-            .load_quiet()
+        // core.configLockTimeout and core.sharedRepository from the
+        // configuration on disk.
+        let loaded = self.load_quiet();
+        let timeout = loaded
+            .as_ref()
             .and_then(|s| s.int("core.configLockTimeout").ok().flatten())
             .map(Timeout::from_millis)
             .unwrap_or(Timeout::CONFIG_DEFAULT);
-        LockOptions::new().timeout(timeout)
+        let shared = loaded.as_ref().map_or_else(Default::default, ConfigSet::shared_repository);
+        LockOptions::new(shared).timeout(timeout)
     }
 
     fn load_quiet(&self) -> Option<ConfigSet> {

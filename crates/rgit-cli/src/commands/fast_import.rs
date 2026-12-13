@@ -269,6 +269,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         level,
         repo.odb.big_file_threshold(),
     );
+    store.shared = config.shared_repository();
     store.unpack_limit = int("fastimport.unpacklimit")
         .or_else(|| int("transfer.unpacklimit"))
         .map_or(100, |v| v.max(0) as u64);

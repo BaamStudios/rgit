@@ -170,7 +170,7 @@ pub fn run(
     let pid_file = config_bool(config, "core.lockfilepid")?.unwrap_or(false);
     let lock = match rgit_fs::LockFile::acquire(
         rgit_fs::path::join(&objects, "maintenance"),
-        &rgit_fs::LockOptions::new().pid_file(pid_file),
+        &repo.index_lock_options().pid_file(pid_file),
     ) {
         Ok(l) => l,
         Err(_) => {

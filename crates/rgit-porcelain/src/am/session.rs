@@ -31,6 +31,8 @@ pub trait Host {
     /// The error type.
     type Error;
 
+    /// `core.sharedRepository` of the repository.
+    fn shared(&self) -> rgit_fs::SharedRepository;
     /// A fatal error with `message` (exit 128).
     fn fatal(&mut self, message: String) -> Self::Error;
     /// An error that was already reported, ending with exit `code`.
@@ -632,6 +634,7 @@ impl<'h, H: Host> Session<'h, H> {
                     &self.git_dir,
                     "ORIG_HEAD",
                     format!("{}\n", h.to_hex()).as_bytes(),
+                    self.host.shared(),
                 )
                 .map_err(|e| self.host.io_error(e))?;
                 self.write("abort-safety", format!("{}\n", h.to_hex()))?;

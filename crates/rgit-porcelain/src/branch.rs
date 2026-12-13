@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use bstr::ByteSlice;
 use rgit_config::write as config_write;
 use rgit_config::{ConfigSet, EditError, SetRequest, ValuePattern};
+use rgit_fs::{LockOptions, SharedRepository};
 use rgit_hash::ObjectId;
 use rgit_refs::files::FilesStore;
 use rgit_refs::name::check_branch_name;
@@ -78,6 +79,7 @@ pub fn remotes_mapping(
 /// is only warned about (the returned diagnostic).
 fn config_edit(
     path: &Path,
+    shared: SharedRepository,
     key: &str,
     value: Option<&str>,
     add: bool,
@@ -97,7 +99,7 @@ fn config_edit(
         all: false,
         comment: None,
     };
-    match config_write::set_in_file(path, &Default::default(), &req) {
+    match config_write::set_in_file(path, &LockOptions::new(shared), &req) {
         Ok(()) => Ok(None),
         Err(e) => match e.edit_error() {
             Some(EditError::NothingToUnset) => Ok(None),
@@ -120,6 +122,7 @@ fn config_edit(
 /// that cannot be written.
 pub fn write_upstream(
     path: &Path,
+    shared: SharedRepository,
     branch: &str,
     remote: &str,
     merges: &[String],
@@ -130,7 +133,7 @@ pub fn write_upstream(
     }
     let mut warnings = Vec::new();
     let mut edit = |key: String, value: Option<&str>, add: bool| -> Result<()> {
-        warnings.extend(config_edit(path, &key, value, add)?);
+        warnings.extend(config_edit(path, shared, &key, value, add)?);
         Ok(())
     };
     edit(format!("branch.{branch}.remote"), Some(remote), false)?;
@@ -149,7 +152,7 @@ pub fn write_upstream(
 ///
 /// # Errors
 /// A configuration file that cannot be written.
-pub fn unset_upstream(path: &Path, branch: &str) -> Result<()> {
+pub fn unset_upstream(path: &Path, shared: SharedRepository, branch: &str) -> Result<()> {
     for var in ["remote", "merge"] {
         let key = config_key(branch, var);
         let pattern = ValuePattern::Any;
@@ -160,7 +163,7 @@ pub fn unset_upstream(path: &Path, branch: &str) -> Result<()> {
             all: true,
             comment: None,
         };
-        match config_write::set_in_file(path, &Default::default(), &req) {
+        match config_write::set_in_file(path, &LockOptions::new(shared), &req) {
             Ok(()) => {}
             Err(e) if e.exit_code() == 5 => {}
             Err(e) => return Err(Error::fatal(e.to_string())),
@@ -171,10 +174,10 @@ pub fn unset_upstream(path: &Path, branch: &str) -> Result<()> {
 
 /// Removes the section `branch.<branch>` from the configuration file
 /// `path`, if there is one (after deleting the branch).
-pub fn remove_config(path: &Path, branch: &str) {
+pub fn remove_config(path: &Path, shared: SharedRepository, branch: &str) {
     let _ = config_write::rename_section_in_file(
         path,
-        &Default::default(),
+        &LockOptions::new(shared),
         &config_key(branch, ""),
         None,
     );
@@ -194,6 +197,8 @@ pub struct Context<'a, O: ObjectInfo + ?Sized> {
     pub setup: &'a Setup,
     /// Its configuration.
     pub config: &'a ConfigSet,
+    /// Its `core.sharedRepository` (`Repo::shared`).
+    pub shared: SharedRepository,
     /// Its reference store.
     pub store: &'a FilesStore,
     /// The objects (peeling start points).
@@ -439,6 +444,7 @@ pub fn create<O: ObjectInfo + ?Sized>(
             c.config,
             &c.setup.git_dir,
             &c.config_path(),
+            c.shared,
             name,
             &options.auto,
         )?),
@@ -602,7 +608,7 @@ pub fn delete<O: ObjectInfo + ?Sized>(
     // As in git, no old value is expected: the hooks see the null id.
     run(RefUpdate::delete(refname.as_str(), hash, None).no_deref(true))?;
     if !remote {
-        remove_config(&c.config_path(), name);
+        remove_config(&c.config_path(), c.shared, name);
     }
     Ok(Deleted {
         id: Some(oid),
@@ -734,7 +740,7 @@ where
                 &mut hooks,
             )?;
         }
-        let problems = move_other_heads(&others, &new_ref, |_| {});
+        let problems = move_other_heads(&others, c.shared, &new_ref, |_| {});
         if !problems.is_empty() {
             return Err(Error::fatal(msg::renamed_head_not_updated(new))
                 .with_diagnostics(problems)
@@ -850,7 +856,7 @@ where
 
     if !is_copy && old != new {
         // Other worktrees on the renamed branch follow it.
-        let problems = move_other_heads(&others, &new_ref, |w| {
+        let problems = move_other_heads(&others, c.shared, &new_ref, |w| {
             let head = match &w.id {
                 Some(id) => format!("worktrees/{id}/HEAD"),
                 None => "main-worktree/HEAD".to_owned(),
@@ -871,14 +877,14 @@ where
         let r = if is_copy {
             config_write::copy_section_in_file(
                 &path,
-                &Default::default(),
+                &LockOptions::new(c.shared),
                 &old_section,
                 &new_section,
             )
         } else {
             config_write::rename_section_in_file(
                 &path,
-                &Default::default(),
+                &LockOptions::new(c.shared),
                 &old_section,
                 Some(&new_section),
             )
@@ -897,6 +903,7 @@ where
 /// that could not be updated (empty when all moved).
 fn move_other_heads(
     others: &[Worktree],
+    shared: SharedRepository,
     new_ref: &str,
     mut done: impl FnMut(&Worktree),
 ) -> Vec<Diagnostic> {
@@ -907,7 +914,7 @@ fn move_other_heads(
         let written = match in_stack {
             Ok(true) => Ok(()),
             Err(e) => Err(e),
-            Ok(false) => rgit_fs::LockFile::acquire(&head, &rgit_fs::LockOptions::new())
+            Ok(false) => rgit_fs::LockFile::acquire(&head, &rgit_fs::LockOptions::new(shared))
                 .map_err(|e| rgit_refs::messages::cannot_lock("HEAD", e))
                 .and_then(|mut lock| {
                     lock.file_mut()

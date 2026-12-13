@@ -18,12 +18,7 @@ use rgit_repo::Setup;
 /// `core.sharedRepository` (default `umask`; a bad value counts as the
 /// default here, the config reader reports it elsewhere).
 pub fn shared_repository(config: &ConfigSet) -> rgit_fs::SharedRepository {
-    config
-        .string("core.sharedrepository")
-        .ok()
-        .flatten()
-        .and_then(|v| rgit_fs::SharedRepository::parse(&v.to_string()).ok())
-        .unwrap_or_default()
+    config.shared_repository()
 }
 
 /// How reference files are flushed: the `core.fsyncMethod` when
