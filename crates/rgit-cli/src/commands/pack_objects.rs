@@ -1737,26 +1737,32 @@ pub(crate) fn release_memory() {
 fn drop_code_pages() {
     static RANGES: std::sync::OnceLock<Vec<(usize, usize)>> = std::sync::OnceLock::new();
     let ranges = RANGES.get_or_init(|| {
-        let (Ok(maps), Ok(exe)) = (
-            std::fs::read_to_string("/proc/self/maps"),
-            std::env::current_exe(),
-        ) else {
+        let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else {
             return Vec::new();
         };
+        // The read-only mappings of files (the program, libc, ...) that
+        // hold no written page (`Anonymous: 0`; a relocated table does).
         let mut out = Vec::new();
-        for line in maps.lines() {
+        let mut current: Option<(usize, usize)> = None;
+        for line in smaps.lines() {
             let mut f = line.split_whitespace();
-            let (Some(range), Some(perms)) = (f.next(), f.next()) else {
-                continue;
-            };
-            let path = f.nth(3);
-            if !perms.starts_with("r-x") || path.map(std::path::Path::new) != Some(exe.as_path()) {
-                continue;
-            }
-            if let Some((a, b)) = range.split_once('-')
-                && let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16))
-            {
-                out.push((a, b));
+            let first = f.next().unwrap_or("");
+            if first.contains('-') && !first.ends_with(':') {
+                current = None;
+                let perms = f.next().unwrap_or("");
+                let path = f.nth(3);
+                if (perms.starts_with("r-x") || perms.starts_with("r--"))
+                    && perms.ends_with('p')
+                    && path.is_some_and(|p| p.starts_with('/'))
+                    && let Some((a, b)) = first.split_once('-')
+                    && let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16))
+                {
+                    current = Some((a, b));
+                }
+            } else if first == "Anonymous:" {
+                if let (Some(range), Some("0")) = (current.take(), f.next()) {
+                    out.push(range);
+                }
             }
         }
         out

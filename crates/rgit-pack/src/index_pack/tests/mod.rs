@@ -624,3 +624,75 @@ fn humanised_sizes() {
     assert_eq!(messages::humanise_bytes(2000), "1.95 KiB");
     assert_eq!(messages::humanise_bytes(3_000_000), "2.86 MiB");
 }
+
+/// The objects the hook stored, readable as the database.
+struct Store(Mutex<HashMap<ObjectId, Object>>);
+
+impl ObjectDb for Store {
+    fn contains(&self, id: &ObjectId) -> bool {
+        self.0.lock().unwrap().contains_key(id)
+    }
+    fn read(&self, id: &ObjectId) -> Result<Option<Object>, String> {
+        Ok(self.0.lock().unwrap().get(id).cloned())
+    }
+}
+
+impl ObjectHook for Store {
+    fn object(&self, id: &ObjectId, kind: ObjectKind, data: &[u8]) -> Result<(), String> {
+        self.0.lock().unwrap().insert(
+            *id,
+            Object {
+                kind,
+                data: data.to_vec(),
+            },
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn stream_resolve_handles_bases_that_come_later() {
+    let a: &[u8] = b"the first object has some text in it";
+    let b: &[u8] = b"the first object has some other text in it";
+    let c: &[u8] = b"the first object has yet more text in it, too";
+    let x: &[u8] = b"a base that comes after its delta in the pack";
+    let y: &[u8] = b"a base that comes after its delta in the pack, extended";
+    let mut p = Builder::new(HashKind::Sha1);
+    // A ref delta whose base is the last entry of the pack.
+    p.ref_delta(x, y);
+    let first = p.blob(a);
+    let second = p.ofs_delta(first, a, b);
+    p.ofs_delta(second, b, c);
+    p.blob(x);
+    let pack = p.finish();
+    let store = Store(Mutex::new(HashMap::new()));
+    let mut o = opts();
+    o.stream_resolve = true;
+    o.keep_objects = false;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.pack");
+    std::fs::write(&path, &pack).unwrap();
+    let r = index_pack(Input::File(&path), &o, Some(&store), Some(&store), None).unwrap();
+    assert_eq!(r.deltas(), 3);
+    let map = store.0.lock().unwrap();
+    assert_eq!(map.len(), 5);
+    for d in [a, b, c, x, y] {
+        assert_eq!(map[&blob_id(HashKind::Sha1, d)].data, d);
+    }
+}
+
+#[test]
+fn stream_resolve_reports_missing_bases() {
+    let mut p = Builder::new(HashKind::Sha1);
+    p.blob(b"some object");
+    p.ref_delta(b"not in the pack", b"a delta against nothing");
+    let pack = p.finish();
+    let store = Store(Mutex::new(HashMap::new()));
+    let mut o = opts();
+    o.stream_resolve = true;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.pack");
+    std::fs::write(&path, &pack).unwrap();
+    let e = index_pack(Input::File(&path), &o, Some(&store), Some(&store), None).unwrap_err();
+    assert!(matches!(e, Error::Unresolved(1)), "{e}");
+}

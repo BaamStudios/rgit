@@ -7,9 +7,14 @@
 
 /// mimalloc instead of the system allocator (#596); feature `mimalloc`,
 /// on by default.
-#[cfg(feature = "mimalloc")]
+#[cfg(all(feature = "mimalloc", not(feature = "alloc-stats")))]
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL: heap::Switch = heap::Switch;
+
+/// The same, counting the heap bytes (a measuring build, see `memstat`).
+#[cfg(all(feature = "mimalloc", feature = "alloc-stats"))]
+#[global_allocator]
+static GLOBAL: memstat::Counting<heap::Switch> = memstat::Counting(heap::Switch);
 
 /// Replaces std's `eprintln!` in this crate (textual scope shadows the
 /// prelude). std writes the formatted pieces and the newline to the
@@ -69,6 +74,8 @@ mod global;
 mod grafts;
 mod grep;
 mod handoff;
+#[cfg(feature = "mimalloc")]
+mod heap;
 mod history;
 mod hooks;
 mod housekeeping;
@@ -77,6 +84,7 @@ mod interactive;
 mod large;
 mod library;
 mod maintenance;
+mod memstat;
 mod messages;
 mod modes;
 mod notes;
@@ -766,6 +774,11 @@ const SMALL_COMMANDS: &[&str] = &[
     "write-tree",
 ];
 
+/// Commands that read a stream and keep little of it: they take their
+/// memory from the system allocator (see `heap`).
+#[cfg(target_os = "linux")]
+const STREAMING_COMMANDS: &[&str] = &["fast-import", "unpack-objects"];
+
 /// The command `argv` runs: its first word after the global options (the
 /// value of `-C`, `-c` and the like skipped), or the command of a dashed
 /// `git-<cmd>` name. Only a guess, for process tuning.
@@ -797,7 +810,12 @@ fn command_name<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> Opti
 /// `rgit` child decides afresh.
 #[cfg(target_os = "linux")]
 fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) {
-    let small = command_name(argv).is_some_and(|c| SMALL_COMMANDS.contains(&c));
+    let command = command_name(argv);
+    let small = command.is_some_and(|c| SMALL_COMMANDS.contains(&c));
+    #[cfg(feature = "mimalloc")]
+    if command.is_some_and(|c| STREAMING_COMMANDS.contains(&c)) {
+        heap::use_system();
+    }
     // SAFETY: prctl with integer arguments only.
     unsafe {
         let off = libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0);

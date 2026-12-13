@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use flate2::{Decompress, FlushDecompress, Status};
 use rgit_hash::{Hasher, ObjectId, object_hasher};
 
+use super::stream::Stream;
 use super::{BadEntry, Base, Checker, Entry, Error, Options, Phase, Progress, Slots};
 use crate::ObjectKind;
 
@@ -34,6 +35,10 @@ pub(crate) struct Pass1 {
     /// Large blobs that were not kept: id, size and zlib stream offset
     /// (their collision check needs the written pack file).
     pub large: Vec<(ObjectId, u64, u64)>,
+    /// With `Options::stream_resolve`: deltas seen, and deltas whose base
+    /// never came.
+    pub stream_deltas: u64,
+    pub stream_unresolved: u64,
 }
 
 /// Buffered input that hashes, counts and copies what is consumed.
@@ -69,6 +74,15 @@ impl<'a> Input<'a> {
                 Err(e) => return Err(Error::Read(e)),
             }
         }
+    }
+
+    /// Hand what was copied so far to the file (it is read back by
+    /// offset).
+    fn flush_copy(&mut self) -> Result<(), Error> {
+        if let Some(w) = &mut self.copy {
+            w.flush().map_err(Error::Write)?;
+        }
+        Ok(())
     }
 
     fn available(&mut self) -> Result<&[u8], Error> {
@@ -259,8 +273,14 @@ pub(crate) fn read_pack(
     }
     // Do not trust the count for the allocation.
     let mut large_seen: Vec<(ObjectId, u64, u64)> = Vec::new();
-    let mut entries: Vec<Entry> = Vec::with_capacity((count as usize).min(1 << 16));
-    let mut slots: Slots = Vec::with_capacity((count as usize).min(1 << 16));
+    let table = if opts.stream_resolve {
+        0
+    } else {
+        (count as usize).min(1 << 16)
+    };
+    let mut entries: Vec<Entry> = Vec::with_capacity(table);
+    let mut slots: Slots = Vec::with_capacity(table);
+    let mut stream = Stream::new(opts.hash, if opts.stream_resolve { count } else { 0 });
     let hlen = opts.hash.byte_len();
     for i in 0..count {
         let offset = input.offset;
@@ -308,8 +328,16 @@ pub(crate) fn read_pack(
                     return Err(out_of_bound);
                 }
                 let base_offset = offset - rel;
-                match entries.binary_search_by_key(&base_offset, |e| e.offset) {
-                    Ok(idx) => Base::Ofs(idx as u32),
+                let found = if opts.stream_resolve {
+                    stream.find(base_offset).ok_or(())
+                } else {
+                    entries
+                        .binary_search_by_key(&base_offset, |e| e.offset)
+                        .map(|i| i as u32)
+                        .map_err(|_| ())
+                };
+                match found {
+                    Ok(idx) => Base::Ofs(idx),
                     // No entry starts there: a delta waiting for a base
                     // that never comes.
                     Err(_) if opts.checksum_last => Base::Ref(opts.hash.null()),
@@ -353,11 +381,37 @@ pub(crate) fn read_pack(
             }
             _ => None,
         };
-        let keep = matches!(base, Base::None(_)) && large.is_none();
+        let keep = (matches!(base, Base::None(_)) || opts.stream_resolve) && large.is_none();
         if keep {
             rgit_object::alloc::check_object(size).map_err(Error::AllocLimit)?;
         }
         let inflated = input.inflate(size, keep, offset, opts.recover, large.as_mut());
+        if opts.stream_resolve {
+            let data = inflated?;
+            match base {
+                Base::None(kind) if large.is_some() => {
+                    input.flush_copy()?;
+                    let h = large.take().expect("large");
+                    let id = h.finalize().map_err(|_| Error::CollisionAttack(offset))?;
+                    checker.check_large(&id, kind, size, data_offset)?;
+                    large_seen.push((id, size, data_offset));
+                    stream.object(checker, offset, id, kind, None)?;
+                }
+                Base::None(kind) => {
+                    let mut h = object_hasher(opts.hash, kind.as_str(), size);
+                    h.update(&data);
+                    let id = h.finalize().map_err(|_| Error::CollisionAttack(offset))?;
+                    checker.check(&id, kind, &data)?;
+                    stream.object(checker, offset, id, kind, Some(data))?;
+                }
+                Base::Ofs(b) => stream.delta(checker, offset, data, Some(b), None)?,
+                Base::Ref(id) => stream.delta(checker, offset, data, None, Some(id))?,
+            }
+            if let Some(p) = progress.as_deref_mut() {
+                p.update(i as u64 + 1, input.offset);
+            }
+            continue;
+        }
         let broken = match inflated {
             // Recovery goes on after the end of the broken zlib stream.
             Err(
@@ -442,5 +496,7 @@ pub(crate) fn read_pack(
         trailing,
         checksum_ok,
         large: large_seen,
+        stream_deltas: stream.deltas,
+        stream_unresolved: stream.unresolved(),
     })
 }

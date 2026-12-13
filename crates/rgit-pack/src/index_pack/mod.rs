@@ -37,6 +37,7 @@ pub mod meter;
 mod output;
 mod parse;
 mod resolve;
+mod stream;
 mod thin;
 
 use std::fs::File;
@@ -190,6 +191,13 @@ pub struct Options {
     /// that only wants them passed to the hook (`unpack-objects`) leaves
     /// it empty and saves its memory.
     pub keep_objects: bool,
+    /// Resolve deltas as the pack is read, like `git unpack-objects`:
+    /// every object reaches the hook as soon as it is known and is read
+    /// back from `odb` where a delta needs it as a base, so only a small
+    /// record per object is kept (offset, id, type) and deltas whose base
+    /// has not come yet. Needs an `odb` that has the objects the hook
+    /// stored; [`IndexedPack::objects`] stays empty.
+    pub stream_resolve: bool,
 }
 
 impl Options {
@@ -209,6 +217,7 @@ impl Options {
             checksum_last: false,
             big_file_threshold: u64::MAX,
             keep_objects: true,
+            stream_resolve: false,
         }
     }
 }
@@ -390,6 +399,8 @@ pub fn index_pack(
         trailing,
         checksum_ok,
         large,
+        stream_deltas,
+        stream_unresolved,
     } = pass1;
     // Large blobs that exist already must have the same content.
     if let Some(db) = odb {
@@ -398,6 +409,25 @@ pub fn index_pack(
                 checker.compare_large(db, id, *size, &data_path, *data_offset)?;
             }
         }
+    }
+    if opts.stream_resolve {
+        if stream_unresolved > 0 {
+            return Err(Error::Unresolved(stream_unresolved));
+        }
+        if !checksum_ok {
+            return Err(Error::ChecksumMismatch);
+        }
+        let pack_len = entries_end + opts.hash.byte_len() as u64;
+        return Ok(IndexedPack {
+            hash: opts.hash,
+            objects: Vec::new(),
+            checksum,
+            local_objects: 0,
+            deltas: stream_deltas,
+            pack_len,
+            trailing,
+            order: std::sync::OnceLock::new(),
+        });
     }
     let deltas = entries.iter().filter(|e| e.is_delta() && !e.broken).count() as u64;
 

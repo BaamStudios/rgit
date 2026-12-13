@@ -266,7 +266,7 @@ struct Frame {
 /// The `error:` line git prints before "failed to apply delta": none for
 /// deltas shorter than four bytes or with the wrong base size, the opcode
 /// message for opcode 0, otherwise "delta replay has gone wild".
-fn delta_note(delta: &[u8], reason: crate::DeltaError) -> Option<&'static str> {
+pub(super) fn delta_note(delta: &[u8], reason: crate::DeltaError) -> Option<&'static str> {
     use super::messages as m;
     if delta.len() < 4 || reason == "base size mismatch" || reason == "truncated delta header" {
         None

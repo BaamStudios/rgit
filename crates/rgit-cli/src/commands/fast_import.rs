@@ -1915,8 +1915,11 @@ impl<'c> Importer<'c> {
     // Checkpoints, end and crash
 
     fn checkpoint(&mut self) -> Result<(), Die> {
+        crate::memstat::mark("finish: start");
         self.close_pack()?;
+        crate::memstat::mark("finish: pack closed");
         self.update_refs()?;
+        crate::memstat::mark("finish: refs updated");
         self.export_marks()?;
         Ok(())
     }

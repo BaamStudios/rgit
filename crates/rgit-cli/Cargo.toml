@@ -25,6 +25,8 @@ default = ["mimalloc"]
 # allocation-heavy commands (rev-list --objects, cat-file, log -p). Build with
 # `--no-default-features` to fall back to the system allocator.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
+# A counting allocator and `memstat::mark` output, for measuring only.
+alloc-stats = []
 
 [dependencies]
 mimalloc = { version = "0.1.52", optional = true, default-features = false }

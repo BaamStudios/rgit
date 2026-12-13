@@ -151,8 +151,13 @@ impl ObjectDb for Lookup<'_> {
         false
     }
 
+    /// An object written a moment ago is read from its file directly
+    /// (the database would first list the directory of the object).
     fn read(&self, id: &ObjectId) -> Result<Option<rgit_pack::Object>, String> {
-        ObjectDb::read(self.0, id)
+        match self.0.loose().read(id) {
+            Ok(Some(o)) => Ok(Some(o)),
+            _ => ObjectDb::read(self.0, id),
+        }
     }
 
     fn stream(&self, id: &ObjectId) -> Result<Option<Box<dyn io::Read + '_>>, String> {
@@ -178,6 +183,10 @@ struct Sink<'a> {
     /// Large blobs to copy from the pack: id, type, size, zlib stream
     /// offset.
     large: Mutex<Vec<(ObjectId, ObjectKind, u64, u64)>>,
+    /// Large blobs are written as soon as they are known (the pack is read
+    /// as a stream and deltas may need them as bases), from this temporary
+    /// pack file.
+    pack_path: Option<std::path::PathBuf>,
     /// Objects handed to the hook, to give memory back now and then.
     seen: std::sync::atomic::AtomicU64,
 }
@@ -204,6 +213,9 @@ impl ObjectHook for Sink<'_> {
         // free pages and the code pages read once go back.
         if self.seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % RELEASE_EVERY == RELEASE_EVERY - 1 {
             super::pack_objects::release_memory();
+        }
+        if cfg!(feature = "alloc-stats") && self.seen.load(std::sync::atomic::Ordering::Relaxed) % 2048 == 0 {
+            crate::memstat::mark(&format!("object {}", self.seen.load(std::sync::atomic::Ordering::Relaxed)));
         }
         if self.args.strict {
             if self.args.settings.skip.contains(id) {
@@ -260,6 +272,18 @@ impl ObjectHook for Sink<'_> {
         size: u64,
         data_offset: u64,
     ) -> Result<(), String> {
+        if let Some(path) = &self.pack_path {
+            let kind = ObjectKind::from_pack_type(kind.pack_type()).expect("object kind");
+            if !self.repo.odb.contains(id) {
+                let mut pieces = rgit_pack::EntryPieces::open(path, data_offset, size).map_err(|e| e.to_string())?;
+                self.repo
+                    .odb
+                    .loose()
+                    .write_pieces(kind, size, &mut |piece| pieces.next_piece(piece))
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
         if !self.args.dry_run && !self.repo.odb.contains(id) {
             let kind = ObjectKind::from_pack_type(kind.pack_type()).expect("object kind");
             self.large
@@ -398,20 +422,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         repo.odb.big_file_threshold()
     };
+    let stream = !args.strict && !args.dry_run && !args.recover;
+    opts.stream_resolve = stream;
+    let pack_dir = crate::repo_objects::objects_dir(&repo.setup).join("pack");
+    let _ = std::fs::create_dir_all(&pack_dir);
+    let mut tmp = rgit_fs::TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444)
+        .map_err(|e| Die::Fatal(e.to_string()))?;
+    let tmp_path = tmp.path().to_path_buf();
     let sink = Sink {
         repo: &repo,
         args: &args,
+        pack_path: stream.then(|| tmp_path.clone()),
         held: Mutex::new(Vec::new()),
         write_error: Mutex::new(None),
         large: Mutex::new(Vec::new()),
         seen: std::sync::atomic::AtomicU64::new(0),
     };
 
-    let pack_dir = crate::repo_objects::objects_dir(&repo.setup).join("pack");
-    let _ = std::fs::create_dir_all(&pack_dir);
-    let mut tmp = rgit_fs::TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    let tmp_path = tmp.path().to_path_buf();
     let mut file = tmp.file_mut().try_clone().map_err(|e| Die::Fatal(e.to_string()))?;
     let indexed = {
         let stdin = io::stdin();

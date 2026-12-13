@@ -97,10 +97,13 @@ pub struct Store {
     last_blob: Option<(ObjectId, Vec<u8>)>,
     /// Calls of `store`, to give memory back now and then.
     stored_calls: u64,
+    /// The object written loose last while the pack is exploded: the base
+    /// of the next, usually.
+    last_read: std::cell::RefCell<Option<(ObjectId, Vec<u8>)>>,
 }
 
 /// Objects between two gives-back of memory.
-const RELEASE_EVERY: u64 = 2048;
+const RELEASE_EVERY: u64 = 128;
 
 /// Takes the pieces of a streamed blob.
 pub type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), Die>;
@@ -168,6 +171,7 @@ impl Store {
             open: None,
             known: HashMap::new(),
             stored_calls: 0,
+            last_read: std::cell::RefCell::new(None),
             level: level.map_or(Compression::default(), |l| Compression::new(l.min(9))),
             unpack_limit: 100,
             max_pack_size: 0,
@@ -207,33 +211,62 @@ impl Store {
         Ok(repo.odb.read(oid).ok().flatten().map(|o| (o.kind, o.data)))
     }
 
-    /// Read `oid` from the open pack, resolving deltas.
+    /// Read `oid` from the open pack, resolving deltas. The chain of
+    /// deltas is walked down to its base (or to the object `cache` holds)
+    /// and applied one step at a time, so no more than two versions of
+    /// the object are in memory at once.
     fn read_open(&self, oid: &ObjectId) -> Result<Option<(ObjectKind, Vec<u8>)>, Die> {
-        let Some(Known::Open {
-            offset,
-            len,
-            kind,
-            data_at,
-            base,
-            ..
-        }) = self.known.get(oid).copied()
-        else {
+        let Some(Known::Open { kind, .. }) = self.known.get(oid).copied() else {
             return Ok(None);
         };
         let open = self.open.as_ref().expect("open pack");
-        let mut entry = vec![0u8; len as usize];
-        open.file
-            .read_exact_at(&mut entry, offset)
-            .map_err(|e| io_fatal(&open.path, &e))?;
-        let mut data = Vec::new();
-        flate2::read::ZlibDecoder::new(&entry[usize::from(data_at)..])
-            .read_to_end(&mut data)
-            .map_err(|e| io_fatal(&open.path, &e))?;
-        if let Some(base) = base {
-            let Some((_, base_data)) = self.read_open(&base)? else {
-                return Err(Die::Fatal(msg::object_not_found(&base.to_hex())));
+        let inflate = |offset: u64, len: u64, data_at: u8| -> Result<Vec<u8>, Die> {
+            let mut entry = vec![0u8; len as usize];
+            open.file
+                .read_exact_at(&mut entry, offset)
+                .map_err(|e| io_fatal(&open.path, &e))?;
+            let mut data = Vec::new();
+            flate2::read::ZlibDecoder::new(&entry[usize::from(data_at)..])
+                .read_to_end(&mut data)
+                .map_err(|e| io_fatal(&open.path, &e))?;
+            Ok(data)
+        };
+        // The deltas from the top down, until a base is reached.
+        let mut chain: Vec<(u64, u64, u8)> = Vec::new();
+        let mut cur = *oid;
+        let mut data = loop {
+            let hit = {
+                let mut last = self.last_read.borrow_mut();
+                if last.as_ref().is_some_and(|(id, _)| *id == cur) {
+                    last.take().map(|(_, d)| d)
+                } else {
+                    None
+                }
             };
-            data = rgit_pack::apply_delta(&base_data, &data)
+            if let Some(d) = hit {
+                break d;
+            }
+            let Some(Known::Open {
+                offset,
+                len,
+                data_at,
+                base,
+                ..
+            }) = self.known.get(&cur).copied()
+            else {
+                return Err(Die::Fatal(msg::object_not_found(&cur.to_hex())));
+            };
+            match base {
+                Some(b) => {
+                    chain.push((offset, len, data_at));
+                    cur = b;
+                }
+                None => break inflate(offset, len, data_at)?,
+            }
+        };
+        for &(offset, len, data_at) in chain.iter().rev() {
+            let delta = inflate(offset, len, data_at)?;
+            data = rgit_pack::apply_delta(&data, &delta)
                 .map_err(|e| Die::Fatal(format!("{}: {e}", open.path.display())))?;
         }
         Ok(Some((kind, data)))
@@ -252,6 +285,7 @@ impl Store {
         else {
             let (kind, data) = self.read_open(oid)?.expect("own object");
             repo.odb.loose().write(kind, &data).map_err(fatal)?;
+            *self.last_read.borrow_mut() = Some((*oid, data));
             return Ok(());
         };
         let open = self.open.as_ref().expect("open pack");
@@ -276,6 +310,7 @@ impl Store {
         } else {
             let (kind, data) = self.read_open(oid)?.expect("own object");
             repo.odb.loose().write(kind, &data).map_err(fatal)?;
+            *self.last_read.borrow_mut() = Some((*oid, data));
         }
         Ok(())
     }
@@ -312,6 +347,9 @@ impl Store {
         // Like git, a long import stays small: the allocator's free pages
         // and the code pages read once go back now and then.
         self.stored_calls += 1;
+        if cfg!(feature = "alloc-stats") && self.stored_calls % 100 == 0 {
+            crate::memstat::mark(&format!("store {} (kind {ki}, {} bytes)", self.stored_calls, data.len()));
+        }
         if self.stored_calls % RELEASE_EVERY == 0 {
             crate::commands::pack_objects::release_memory();
         }
@@ -555,9 +593,17 @@ impl Store {
             // entries are inflated while being written.
             let entries = std::mem::take(&mut open.entries);
             self.open = Some(open);
-            for e in &entries {
+            crate::memstat::mark("explode: start");
+            for (n, e) in entries.iter().enumerate() {
                 self.write_loose(repo, &e.id)?;
+                if n % 512 == 511 {
+                    crate::commands::pack_objects::release_memory();
+                }
+                if cfg!(feature = "alloc-stats") && n % 500 == 0 {
+                    crate::memstat::mark(&format!("explode {n}"));
+                }
             }
+            *self.last_read.borrow_mut() = None;
             for e in &entries {
                 self.known.insert(e.id, Known::Closed(e.kind));
             }
