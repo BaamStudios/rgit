@@ -82,7 +82,8 @@ Every crate in `crates/`, with what it owns and its tier.
 | `rgit-fetch` | plumbing | fetching objects and references from another repository |
 | `rgit-bundle` | plumbing | bundle files and bundle lists |
 | `rgit-archive` | plumbing | tar and zip archives, `upload-archive` |
-| `rgit-server` | plumbing | the server side: `upload-pack`, `receive-pack`, `http-backend`, daemon rules |
+| `rgit-server` | plumbing | the server side: `upload-pack`, `receive-pack` (with an in-process backend), `http-backend`, daemon rules |
+| `rgit-ingest` | plumbing | receiving a pack: `index-pack --stdin` and `unpack-objects` as library calls, fsck and connectivity checks, the quarantine directory of a push |
 | `rgit-mail` | plumbing | e-mail helpers: encoded words, quoting, header folding |
 | `rgit-mailinfo` | plumbing | `mailsplit` and `mailinfo` |
 | `rgit-mailnet` | plumbing | minimal SMTP and IMAP clients |

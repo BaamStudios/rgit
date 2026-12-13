@@ -720,6 +720,7 @@ dependencies = [
  "rgit-http",
  "rgit-ident",
  "rgit-index",
+ "rgit-ingest",
  "rgit-lib",
  "rgit-mail",
  "rgit-mailinfo",
@@ -941,6 +942,23 @@ dependencies = [
  "rgit-fs",
  "rgit-hash",
  "rgit-trace",
+ "thiserror",
+]
+
+[[package]]
+name = "rgit-ingest"
+version = "0.1.0"
+dependencies = [
+ "rgit-config",
+ "rgit-fs",
+ "rgit-hash",
+ "rgit-object",
+ "rgit-odb",
+ "rgit-pack",
+ "rgit-progress",
+ "rgit-revwalk",
+ "rgit-submodule",
+ "tempfile",
  "thiserror",
 ]
 
@@ -1261,6 +1279,7 @@ dependencies = [
  "rgit-difftest",
  "rgit-fs",
  "rgit-hash",
+ "rgit-ingest",
  "rgit-messages",
  "rgit-object",
  "rgit-odb",
