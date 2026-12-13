@@ -254,12 +254,14 @@ impl Engine<'_> {
         // The collection is redone once, with the renames found so far
         // known, when walking the directories only one side changed
         // brought many more paths (git then does not walk them again).
+        // What the walk finds does not depend on the pairs found, so the
+        // second round uses the same paths.
         let mut again = false;
+        let mut changes = [Changes::default(), Changes::default()];
+        let known = self.remembered.clone();
+        let (before, after) =
+            collect_changes(self, *base, [*ours, *theirs], known.as_ref(), &mut changes)?;
         let (changes, mut pass, added_dirs, mut renames) = loop {
-            let mut changes = [Changes::default(), Changes::default()];
-            let known = self.remembered.clone();
-            let (before, after) =
-                collect_changes(self, *base, [*ours, *theirs], known.as_ref(), &mut changes)?;
             for (side, c) in changes.iter().enumerate() {
                 for (p, _) in c.added.iter().chain(&c.deleted) {
                     let mut up = p.as_slice();
