@@ -34,7 +34,7 @@ use crate::{DeltaBaseCache, ObjectKind, Pack};
 /// Delta base cache of each search thread: its share of this much, and
 /// between the two limits.
 const CACHE_TOTAL: usize = 32 << 20;
-const THREAD_CACHE_MAX: usize = 8 << 20;
+const THREAD_CACHE_MAX: usize = 4 << 20;
 const THREAD_CACHE_MIN: usize = 1 << 20;
 
 /// Reads objects for one search thread: from the packs with a cache of
@@ -338,7 +338,7 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
 }
 
 /// What the windows of the running search pieces may hold, about.
-const WINDOW_BUDGET: u64 = 48 << 20;
+const WINDOW_BUDGET: u64 = 24 << 20;
 
 /// The most a piece's window holds: the content of its objects and the
 /// table of each (about the size of its object).

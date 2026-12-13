@@ -98,7 +98,9 @@ impl DeltaIndex {
         } else {
             base.len().saturating_sub(1) / BLOCK
         };
-        let bits = (usize::BITS - blocks.max(1).leading_zeros()).clamp(1, 28);
+        // About two blocks to a bucket: which bucket a block is in does not
+        // change what is found.
+        let bits = (usize::BITS - (blocks / 2).max(1).leading_zeros()).clamp(1, 28);
         let buckets = 1usize << bits;
         // Of a run of equal blocks (a repeated byte, say) only the first
         // is kept: a match found there runs on through the others.
@@ -177,7 +179,7 @@ impl DeltaIndex {
         }
         starts[buckets] = kept as u32;
         entries.truncate(kept);
-        let filter_bits = (bits + 3).min(26);
+        let filter_bits = (bits + 4).min(26);
         let mut filter = vec![0u64; ((1usize << filter_bits) / 64).max(1)];
         for e in &entries {
             let slot = slot(e.0, filter_bits);
@@ -509,7 +511,7 @@ mod tests {
     /// The table as it was built by sorting all the blocks.
     fn sorted_table(base: &[u8]) -> (Vec<u32>, Vec<(u32, u32)>) {
         let blocks = base.len().saturating_sub(1) / BLOCK;
-        let bits = (usize::BITS - blocks.max(1).leading_zeros()).clamp(1, 28);
+        let bits = (usize::BITS - (blocks / 2).max(1).leading_zeros()).clamp(1, 28);
         let buckets = 1usize << bits;
         let mut hashes: Vec<(u32, u32)> = Vec::new();
         let mut prev: Option<&[u8]> = None;
