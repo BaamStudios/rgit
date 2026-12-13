@@ -214,6 +214,12 @@ pub mod branch {
     pub fn copied_reflog(old: &str, new: &str) -> String {
         format!("Branch: copied {old} to {new}")
     }
+    pub fn unable_to_delete_old(refname: &str) -> String {
+        format!("unable to delete old {refname}")
+    }
+    pub fn unable_to_lock_for_rollback(refname: &str, reason: &str) -> String {
+        format!("unable to lock {refname} for rollback: {reason}")
+    }
     pub fn being_rebased(refname: &str, path: &str) -> String {
         format!("branch {refname} is being rebased at {path}")
     }
@@ -1096,6 +1102,7 @@ pub mod signing {
         Diagnostic {
             level: Level::Fatal,
             text: format!("cannot exec '{program}': {reason}"),
+            permission_path: None,
         }
     }
 

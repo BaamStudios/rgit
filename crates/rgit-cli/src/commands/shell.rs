@@ -193,7 +193,7 @@ mod imp {
             let Some(arg) = arg.and_then(sq_dequote).filter(|a| !a.starts_with('-')) else {
                 return Err(Die::Fatal(msg::BAD_ARGUMENT.to_owned()));
             };
-            let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+            let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
             let mut command = Command::new(exe);
             command.raw_arg(&service["git-".len()..]).raw_arg(arg);
             return exec(command, service);
@@ -268,7 +268,7 @@ mod imp {
             let read = (&mut stdin)
                 .take(MAX_LINE as u64)
                 .read_until(b'\n', &mut raw)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if read == 0 {
                 let _ = stderr.write_all(b"\n");
                 return Ok(0);

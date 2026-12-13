@@ -552,15 +552,17 @@ impl Repository {
 
     /// Take `index.lock`.
     pub(crate) fn lock_index(&self) -> Result<LockFile> {
-        LockFile::acquire(self.index_file(), &LockOptions::default()).map_err(|e| match e {
-            rgit_fs::LockError::Exists { ref lock_path, .. } => Error::Locked {
-                path: BString::from(lock_path.as_os_str().as_encoded_bytes()),
-                message: e.to_string(),
-            },
-            e => Error::Io {
-                path: e.lock_path().to_path_buf(),
-                source: std::io::Error::other(e.to_string()),
-            },
+        LockFile::acquire(self.index_file(), &LockOptions::new(self.repo.shared())).map_err(|e| {
+            match e {
+                rgit_fs::LockError::Exists { ref lock_path, .. } => Error::Locked {
+                    path: BString::from(lock_path.as_os_str().as_encoded_bytes()),
+                    message: e.to_string(),
+                },
+                e => Error::Io {
+                    path: e.lock_path().to_path_buf(),
+                    source: std::io::Error::other(e.to_string()),
+                },
+            }
         })
     }
 

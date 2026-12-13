@@ -862,7 +862,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         paths
     };
-    let pathspec = Pathspec::parse(&spec_args, &popts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&spec_args, &popts).map_err(|e| Die::from_error(&e))?;
 
     let target = if !revs.is_empty() {
         Target::Revs(revs)
@@ -1524,7 +1524,7 @@ fn run_no_index(
         }
         specs.push(arg.clone());
     }
-    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
+    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::from_error(&e))?;
     let popts = ParseOptions {
         prefix: Vec::new(),
         root: Some(cwd.as_os_str().as_encoded_bytes().to_vec()),
@@ -1534,7 +1534,7 @@ fn run_no_index(
     if specs.is_empty() {
         specs.push(".".into());
     }
-    let pathspec = Pathspec::parse(&specs, &popts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&specs, &popts).map_err(|e| Die::from_error(&e))?;
     if !opts.quiet && open_pager.is_none() {
         crate::pager::setup_for(ctx, config, "grep", true)?;
     }

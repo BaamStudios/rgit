@@ -103,7 +103,7 @@ fn apply(store: &FilesStore, update: RefUpdate) -> CmdResult {
     tx.push(update)
         .and_then(|()| tx.commit(&mut NoHooks))
         .map(|()| 0)
-        .map_err(|e| Die::Error(e.to_string(), 1))
+        .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e))
 }
 
 /// `symbolic-ref <name> <target>`.
@@ -142,7 +142,7 @@ fn create_symref(
         .push(update)
         .and_then(|()| tx.commit(&mut hooks))
         .map(|()| 0)
-        .map_err(|e| Die::Error(e.to_string(), 1))?;
+        .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e))?;
     if symlinks {
         super::update_ref::symrefs_as_symlinks(&store, vec![(name.to_owned(), target.to_owned())]);
     }
@@ -231,5 +231,5 @@ fn shorten(ctx: &Context, setup: &rgit_repo::Setup, name: &str) -> Result<String
     );
     resolver
         .shorten_ref(name, false)
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }

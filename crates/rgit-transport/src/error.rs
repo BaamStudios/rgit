@@ -11,7 +11,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// I/O on the connection failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Io(#[from] io::Error),
     /// The service program or `ssh` could not be started.
     #[error("{message}")]
@@ -31,7 +31,7 @@ pub enum Error {
     #[error("{0}")]
     Refused(String),
     /// Protocol-level error from `rgit-protocol`.
-    #[error(transparent)]
+    #[error("{0}")]
     Protocol(#[from] rgit_protocol::Error),
     /// Any other transport-specific failure (e.g. an HTTP status); the
     /// string is the complete message.

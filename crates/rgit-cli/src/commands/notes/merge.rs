@@ -155,7 +155,7 @@ impl Merge<'_> {
         let mut tx = Transaction::new(&store);
         tx.push(update)
             .and_then(|()| tx.commit(&mut hooks))
-            .map_err(|e| fatal(format!("update_ref failed for ref '{name}': {e}")))
+            .map_err(|e| fatal(format!("update_ref failed for ref '{name}': {e}")).noted_by(&e))
     }
 
     /// Removes the files of the notes merge work tree (the directory
@@ -217,7 +217,7 @@ impl Merge<'_> {
         say(self.verbosity, 3, &msg::committing_worktree(&shown));
         let odb = self.repo.odb();
         let tree = c.tree().ok();
-        let mut notes = Notes::load(odb, tree.as_ref()).map_err(|e| fatal(e.to_string()))?;
+        let mut notes = Notes::load(odb, tree.as_ref()).map_err(|e| Die::from_error(&e))?;
         let hex_len = self.repo.hash.hex_len();
         if let Ok(entries) = std::fs::read_dir(&real) {
             let mut files: Vec<_> = entries.flatten().collect();
@@ -230,10 +230,10 @@ impl Merge<'_> {
                 let Ok(key) = ObjectId::from_hex(self.repo.hash, name.as_bytes()) else {
                     continue;
                 };
-                let data = std::fs::read(e.path()).map_err(|e| fatal(e.to_string()))?;
+                let data = std::fs::read(e.path()).map_err(|e| Die::from_error(&e))?;
                 let blob = odb
                     .write(ObjectKind::Blob, &data)
-                    .map_err(|e| fatal(e.to_string()))?;
+                    .map_err(|e| Die::from_error(&e))?;
                 notes.set(key, blob);
             }
         }
@@ -356,7 +356,7 @@ impl Merge<'_> {
         let odb = self.repo.odb();
         let load = |id: Option<ObjectId>| -> Result<Notes, Die> {
             let tree = id.and_then(|id| support::notes_tree(odb, &id));
-            Notes::load(odb, tree.as_ref()).map_err(|e| fatal(e.to_string()))
+            Notes::load(odb, tree.as_ref()).map_err(|e| Die::from_error(&e))
         };
         let base_notes = load(base)?;
         let mut result = load(Some(local_oid))?;
@@ -487,7 +487,7 @@ impl Merge<'_> {
                     if let Some(r) = r {
                         result
                             .add(odb, obj, r, combine)
-                            .map_err(|e| fatal(e.to_string()))?;
+                            .map_err(|e| Die::from_error(&e))?;
                         changed = true;
                     }
                 }
@@ -546,8 +546,8 @@ impl Merge<'_> {
 
     fn write_conflict(&self, obj: &ObjectId, text: &[u8]) -> Result<(), Die> {
         let (_, real) = self.worktree();
-        std::fs::create_dir_all(&real).map_err(|e| fatal(e.to_string()))?;
+        std::fs::create_dir_all(&real).map_err(|e| Die::from_error(&e))?;
         let path: &Path = &real.join(obj.to_hex());
-        std::fs::write(path, text).map_err(|e| fatal(e.to_string()))
+        std::fs::write(path, text).map_err(|e| Die::from_error(&e))
     }
 }

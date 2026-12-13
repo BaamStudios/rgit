@@ -431,14 +431,16 @@ impl Stack {
     /// stack's [`options`](Stack::options).
     pub fn lock(self: &Arc<Self>, shared: SharedRepository) -> Result<LockedStack, StackError> {
         let opts = self.options();
-        if let Err(e) = std::fs::create_dir_all(&self.dir) {
+        if let Err(e) = rgit_fs::create_dir_all_shared(&self.dir, shared) {
             return Err(self.io(&self.dir, e));
         }
-        let lock_opts = LockOptions::new().timeout(opts.lock_timeout).shared(shared);
+        let lock_opts = LockOptions::new(shared).timeout(opts.lock_timeout);
         let lock = match LockFile::acquire(self.list_path(), &lock_opts) {
             Ok(l) => l,
             Err(LockError::Exists { .. }) => return Err(StackError::Locked),
-            Err(LockError::Io { lock_path, source }) => {
+            Err(LockError::Io {
+                lock_path, source, ..
+            }) => {
                 return Err(StackError::Io {
                     path: lock_path,
                     source,
@@ -571,7 +573,8 @@ impl LockedStack {
     /// Writes `data` as a new table file and returns its name.
     fn write_table(&self, data: &[u8], min: u64, max: u64) -> Result<String, StackError> {
         let dir = &self.stack.dir;
-        let mut tmp = TempFile::with_mode(dir, "tmp_", 0o666).map_err(|e| self.stack.io(dir, e))?;
+        let mut tmp = TempFile::with_mode(dir, "tmp_", 0o666, self.shared)
+            .map_err(|e| self.stack.io(dir, e))?;
         let path = tmp.path().to_owned();
         tmp.write_all(data).map_err(|e| self.stack.io(&path, e))?;
         if let Some(method) = self.fsync {
@@ -660,7 +663,7 @@ impl LockedStack {
         let mut locks = Vec::new();
         for i in (start..end).rev() {
             let path = self.stack.dir.join(self.tables[i].name());
-            match LockFile::acquire(&path, &LockOptions::new()) {
+            match LockFile::acquire(&path, &LockOptions::new(self.shared)) {
                 Ok(l) => locks.push(l),
                 Err(_) if lenient => {
                     start = i + 1;

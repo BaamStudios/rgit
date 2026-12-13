@@ -100,6 +100,8 @@ pub struct Store {
     /// The object written loose last while the pack is exploded: the base
     /// of the next, usually.
     last_read: std::cell::RefCell<Option<(ObjectId, Vec<u8>)>>,
+    /// `core.sharedRepository`.
+    pub shared: rgit_fs::SharedRepository,
 }
 
 /// Objects between two gives-back of memory.
@@ -182,6 +184,7 @@ impl Store {
             big_file_threshold,
             config_threshold: Some(big_file_threshold),
             last_blob: None,
+            shared: rgit_fs::SharedRepository::Umask,
         }
     }
 
@@ -274,7 +277,7 @@ impl Store {
 
     /// Write `oid` of the open pack as a loose object.
     fn write_loose(&self, repo: &Repo, oid: &ObjectId) -> Result<(), Die> {
-        let fatal = |e: rgit_odb::Error| Die::Fatal(e.to_string());
+        let fatal = |e: rgit_odb::Error| Die::from_error(&e);
         let Some(Known::Open {
             offset,
             kind,
@@ -644,18 +647,18 @@ impl Store {
         let indexed = IndexedPack::from_parts(self.hash, open.entries, checksum, pack_len);
         let idx = indexed
             .index_bytes(IndexVersion::default())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let hex = checksum.to_hex();
         let pack_path = self.pack_dir.join(format!("pack-{hex}.pack"));
         let idx_path = self.pack_dir.join(format!("pack-{hex}.idx"));
         drop(open.file);
-        set_read_only(&open.path);
+        let _ = rgit_fs::make_read_only(&open.path, self.shared);
         rgit_fs::rename(&open.path, &pack_path).map_err(|e| io_fatal(&pack_path, &e))?;
         let tmp_idx = self
             .pack_dir
             .join(format!("tmp_idx_{}_{id}", std::process::id()));
         std::fs::write(&tmp_idx, idx).map_err(|e| io_fatal(&tmp_idx, &e))?;
-        set_read_only(&tmp_idx);
+        let _ = rgit_fs::make_read_only(&tmp_idx, self.shared);
         rgit_fs::rename(&tmp_idx, &idx_path).map_err(|e| io_fatal(&idx_path, &e))?;
         self.packs_written += 1;
         Ok(Some(ClosedPack {
@@ -690,21 +693,6 @@ impl Write for PackWriter<'_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-#[cfg(unix)]
-fn set_read_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444));
-}
-
-#[cfg(not(unix))]
-fn set_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perms = meta.permissions();
-        perms.set_readonly(true);
-        let _ = std::fs::set_permissions(path, perms);
     }
 }
 

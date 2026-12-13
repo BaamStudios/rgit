@@ -33,7 +33,7 @@ use std::path::PathBuf;
 
 use rgit_commit::message as cmsg;
 use rgit_config::SystemEnv;
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
@@ -44,7 +44,7 @@ use rgit_refs::{RefUpdate, Transaction};
 use rgit_unpack::{Merge, Porcelain, Worktree};
 use rgit_worktree::stat::smudge_racy_entries;
 
-use crate::commands::read_tree::{lock_failed, path_options, unpack_failed};
+use crate::commands::read_tree::{path_options, unpack_failed};
 use crate::messages::sequencer as msg;
 use crate::prelude::*;
 use crate::refs_support::{self, Objects, UpdateHooks};
@@ -242,6 +242,8 @@ pub struct Sequencer<'c> {
     /// read from: the next step takes it over while that is unchanged
     /// (see [`ConfigStamp`]).
     held: Option<(Repo, ConfigStamp)>,
+    /// `core.sharedRepository` of the repository.
+    pub shared: rgit_fs::SharedRepository,
 }
 
 /// The identity of the configuration files a repository was opened with
@@ -323,6 +325,7 @@ impl<'c> Sequencer<'c> {
             git_dir,
             reflog_action,
             picked: 0,
+            shared: repo.shared(),
             held: Some((repo, stamp)),
         })
     }
@@ -422,16 +425,19 @@ impl<'c> Sequencer<'c> {
             })
             .collect();
         let head = head_commit(&mut repo);
-        std::fs::create_dir_all(self.dir()).map_err(|e| Die::Fatal(e.to_string()))?;
+        // The directory keeps what the umask gives; `head` and `todo` in it
+        // get the shared permissions (as in git).
+        std::fs::create_dir_all(self.dir()).map_err(|e| Die::from_error(&e))?;
         if let Some(h) = head {
             let hex = format!("{}\n", h.to_hex());
-            std::fs::write(self.dir().join("head"), &hex).map_err(|e| Die::Fatal(e.to_string()))?;
+            let path = self.dir().join("head");
+            std::fs::write(&path, &hex).map_err(|e| Die::from_error(&e))?;
+            self.shared.apply(&path).map_err(|e| Die::from_error(&e))?;
         }
         self.write_todo(&items)?;
         let opts_file = self.opts.to_file();
         if opts_file.lines().count() > 1 {
-            std::fs::write(self.dir().join("opts"), opts_file)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+            std::fs::write(self.dir().join("opts"), opts_file).map_err(|e| Die::from_error(&e))?;
         }
         self.write_abort_safety(head)?;
         self.run_todo(items)
@@ -458,11 +464,11 @@ impl<'c> Sequencer<'c> {
     }
 
     fn write_todo(&self, items: &[Item]) -> Result<(), Die> {
-        engine::write_pick_todo(&self.dir(), items).map_err(|e| Die::Fatal(e.to_string()))
+        engine::write_pick_todo(&self.dir(), items, self.shared).map_err(|e| Die::from_error(&e))
     }
 
     fn write_abort_safety(&self, head: Option<ObjectId>) -> Result<(), Die> {
-        engine::write_abort_safety(&self.dir(), head).map_err(|e| Die::Fatal(e.to_string()))
+        engine::write_abort_safety(&self.dir(), head).map_err(|e| Die::from_error(&e))
     }
 
     /// Applies the items one after the other through the shared loop
@@ -524,14 +530,14 @@ impl<'c> Sequencer<'c> {
     /// Runs `git commit` with `args`.
     fn run_commit(&self, args: &[String], env: &[(String, String)]) -> Result<i32, Fail> {
         let _ = rgit_fs::stdio::stdout().flush();
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Fail::Die(Die::from_error(&e)))?;
         let status = std::process::Command::new(exe)
             .raw_arg("commit")
             .raw_args(args)
             .envs(self.ctx.child_env())
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .status()
-            .map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
+            .map_err(|e| Fail::Die(Die::from_error(&e)))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -794,6 +800,10 @@ impl engine::PickSteps for Steps<'_, '_> {
     type Stop = i32;
     type Error = Die;
 
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.seq.shared
+    }
+
     fn dir(&self) -> &std::path::Path {
         &self.dir
     }
@@ -837,6 +847,10 @@ struct PickCli<'s, 'c> {
 
 impl pick::PickHost for PickCli<'_, '_> {
     type Error = Fail;
+
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.repo.shared()
+    }
 
     fn git_dir(&self) -> &std::path::Path {
         &self.seq.git_dir
@@ -1096,7 +1110,7 @@ impl pick::PickHost for PickCli<'_, '_> {
             return Ok(Some(message));
         }
         let editmsg = self.seq.path("COMMIT_EDITMSG");
-        std::fs::write(&editmsg, &message).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
+        std::fs::write(&editmsg, &message).map_err(|e| Fail::Die(Die::from_error(&e)))?;
         let shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
         let shown = shown.to_string_lossy().into_owned();
         let mut o = RunOptions::with_args([shown.as_str(), "message"]);
@@ -1107,7 +1121,7 @@ impl pick::PickHost for PickCli<'_, '_> {
             return Ok(None);
         }
         Ok(Some(
-            std::fs::read(&editmsg).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?,
+            std::fs::read(&editmsg).map_err(|e| Fail::Die(Die::from_error(&e)))?,
         ))
     }
 
@@ -1301,7 +1315,7 @@ pub(crate) fn merge_with(
         for line in e.collect_errors().into_iter().flatten() {
             eprintln!("error: {line}");
         }
-        Fail::Die(Die::Fatal(e.to_string()))
+        Fail::Die(Die::from_error(&e))
     })
 }
 
@@ -1338,6 +1352,14 @@ pub(crate) fn print_die(e: Die) {
             o.emit();
         }
         Die::Exit(_) => {}
+        Die::Noted { notes, inner } => match *inner {
+            Die::Fatal(m) => print_die(Die::Fatal(crate::argv::permission_notes(&notes, m))),
+            Die::Error(m, c) => print_die(Die::Error(crate::argv::permission_notes(&notes, m), c)),
+            other => {
+                crate::argv::permission_notes(&notes, String::new());
+                print_die(other);
+            }
+        },
     }
 }
 
@@ -1472,7 +1494,7 @@ pub(crate) fn update_head(
     let mut tx = Transaction::new(&store);
     tx.push(update.message(message.to_owned()))
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// Moves the index and work tree from the tree `old` to `new` (a two-way
@@ -1487,7 +1509,15 @@ pub(crate) fn two_way(
 ) -> Result<(), Fail> {
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(|e| {
+        // git first looks at the index without reporting a failure (its
+        // note comes out), then takes the lock and reports the failure.
+        crate::argv::noted(&e, String::new());
+        if let Some(w) = e.warning() {
+            eprintln!("warning: {w}");
+        }
+        Fail::Error(crate::argv::noted(&e, e.to_string()))
+    })?;
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;

@@ -209,7 +209,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         shallow,
     };
 
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut opts = service::Options::new(vec![exe.into_os_string()]);
     opts.protocol = protocol;
     opts.stateless_rpc = stateless_rpc.get();
@@ -246,10 +246,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let flushed = stdout.flush();
     match served {
         Ok(()) => {
-            flushed.map_err(|e| Die::Fatal(e.to_string()))?;
+            flushed.map_err(|e| Die::from_error(&e))?;
             Ok(0)
         }
         Err(service::Error::Refused(m)) => Err(Die::Error(m, 128)),
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }

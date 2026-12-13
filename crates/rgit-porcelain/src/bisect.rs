@@ -287,12 +287,13 @@ impl<'a> State<'a> {
     /// # Errors
     /// git's message when it cannot be written.
     pub fn write(&self, name: &str, text: &str) -> Result<(), Error> {
-        rgit_refs::write_root_ref_file(&self.git_dir, name, text.as_bytes()).map_err(|e| {
-            Error::Write(msg::could_not_write(
-                &self.path(name).display().to_string(),
-                &e.to_string(),
-            ))
-        })
+        rgit_refs::write_root_ref_file(&self.git_dir, name, text.as_bytes(), self.store.shared())
+            .map_err(|e| {
+                Error::Write(msg::could_not_write(
+                    &self.path(name).display().to_string(),
+                    &e.to_string(),
+                ))
+            })
     }
 
     /// Removes the state file `name`.
@@ -727,6 +728,15 @@ impl<'a> State<'a> {
             return Ok(Some(Step::MergeBase(mb)));
         }
         self.write("BISECT_ANCESTORS_OK", "")?;
+        // git leaves this marker private to the user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                self.path("BISECT_ANCESTORS_OK"),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
         Ok(None)
     }
 

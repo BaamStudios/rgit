@@ -362,7 +362,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let specs = filters.borrow();
         let mut parsed = Vec::new();
         for spec in specs.iter() {
-            parsed.push(pw::ObjectFilter::parse(spec).map_err(|e| Die::Fatal(e.to_string()))?);
+            parsed.push(pw::ObjectFilter::parse(spec).map_err(|e| Die::from_error(&e))?);
         }
         match parsed.len() {
             0 => None,
@@ -600,7 +600,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         odb.set_delta_base_cache_limit(cache_limit.min(WALK_CACHE));
         wants = tips.iter().filter(|t| !t.exclude).map(|t| t.id).collect();
         let (mut listed, bases) = pw::enumerate_with(&source, hash, &tips, &walk)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         // `--missing=allow-*`: the missing objects allowed are left out.
         if missing_action != Missing::Error {
             listed.retain(|o| odb.contains(&o.id) || !allow_missing(&o.id));
@@ -619,7 +619,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             inner: repo.source,
         };
         let mut listed =
-            pw::describe(&source, hash, &ids).map_err(|e| Die::Fatal(e.to_string()))?;
+            pw::describe(&source, hash, &ids).map_err(|e| Die::from_error(&e))?;
         for (o, (_, name_hash, _)) in listed.iter_mut().zip(&list) {
             o.name_hash = *name_hash;
         }
@@ -645,7 +645,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 .collect();
         extra.sort();
         listed.extend(
-            pw::describe(&repo.source, hash, &extra).map_err(|e| Die::Fatal(e.to_string()))?,
+            pw::describe(&repo.source, hash, &extra).map_err(|e| Die::from_error(&e))?,
         );
     }
     let skip = Skip {
@@ -835,19 +835,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let summaries = if stdout.get() {
         let mut out = BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
         for line in &uri_lines {
-            writeln!(out, "{line}").map_err(|e| Die::Fatal(e.to_string()))?;
+            writeln!(out, "{line}").map_err(|e| Die::from_error(&e))?;
         }
         let (summary, mut out) =
             pw::write_thin_pack(out, hash, &ordered, &bases, &repo.source, &packs, &opts)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-        out.flush().map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
+        out.flush().map_err(|e| Die::from_error(&e))?;
         vec![summary]
     } else {
         // At least 1 MiB, as git-pack-objects(1) says.
         let limit = match max_pack_size.get() {
             u64::MAX => config
                 .int64("pack.packsizelimit")
-                .map_err(|e| Die::Fatal(e.to_string()))?
+                .map_err(|e| Die::from_error(&e))?
                 .filter(|&v| v > 0)
                 .map(|v| v as u64),
             0 => None,
@@ -855,6 +855,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         .map(|v| v.max(1 << 20));
         let files = PackFiles {
+            shared: config.shared_repository(),
             base: crate::argv::path(&args[0]).into_owned(),
             hash,
             index_version: match idx_version {
@@ -1034,7 +1035,7 @@ pub(crate) fn path_groups<S: pw::ObjectSource + ?Sized>(
     }
     let _walk = trace2::region("path-walk", "path-walk", true);
     let groups =
-        pw::path_groups(source, hash, listed, bases).map_err(|e| Die::Fatal(e.to_string()))?;
+        pw::path_groups(source, hash, listed, bases).map_err(|e| Die::from_error(&e))?;
     trace2::data_int("path-walk", "paths", groups.paths as i64, true);
     Ok(std::sync::Arc::new(groups))
 }
@@ -1249,6 +1250,8 @@ struct PackFiles<'a> {
     max_pack_size: Option<u64>,
     /// For a cruft pack: the time of each object, written as `.mtimes`.
     mtimes: Option<&'a std::collections::HashMap<ObjectId, u32>>,
+    /// `core.sharedRepository`.
+    shared: rgit_fs::SharedRepository,
 }
 
 impl PackFiles<'_> {
@@ -1277,7 +1280,7 @@ impl PackFiles<'_> {
     ) -> Result<Vec<pw::PackSummary>, Die> {
         let dir = self.dir();
         let mut temps = TempFiles(Vec::new());
-        let fatal = |e: pw::WriteError| Die::Fatal(e.to_string());
+        let fatal = |e: pw::WriteError| Die::from_error(&e);
         let mut written: Vec<(pw::PackSummary, PathBuf)> = Vec::new();
         match self.max_pack_size {
             None => {
@@ -1324,7 +1327,7 @@ impl PackFiles<'_> {
             let indexed = summary.indexed(self.hash);
             let mut files = vec![(tmp_pack, "pack")];
             if self.rev {
-                let bytes = indexed.rev_bytes().map_err(|e| Die::Fatal(e.to_string()))?;
+                let bytes = indexed.rev_bytes().map_err(|e| Die::from_error(&e))?;
                 let tmp = dir.join(format!("tmp_rev_{}_{n}", std::process::id()));
                 temps.0.push((tmp.clone(), "rev"));
                 std::fs::write(&tmp, bytes).map_err(|e| write_error(&tmp, &e))?;
@@ -1345,13 +1348,13 @@ impl PackFiles<'_> {
             }
             let bytes = indexed
                 .index_bytes(self.index_version)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             let tmp = dir.join(format!("tmp_idx_{}_{n}", std::process::id()));
             temps.0.push((tmp.clone(), "idx"));
             std::fs::write(&tmp, bytes).map_err(|e| write_error(&tmp, &e))?;
             files.push((tmp, "idx"));
             for (tmp, ext) in &files {
-                set_read_only(tmp);
+                let _ = rgit_fs::make_read_only(tmp, self.shared);
                 let dest = self.final_name(&summary.checksum, ext);
                 rgit_fs::rename(tmp, &dest).map_err(|e| write_error(&dest, &e))?;
                 temps.0.retain(|(p, _)| p != tmp);
@@ -1377,21 +1380,6 @@ impl Drop for TempFiles {
     }
 }
 
-#[cfg(unix)]
-fn set_read_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444));
-}
-
-#[cfg(not(unix))]
-fn set_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut p = meta.permissions();
-        p.set_readonly(true);
-        let _ = std::fs::set_permissions(path, p);
-    }
-}
-
 /// `pack.compression`, else `core.compression`; `-1` is zlib's default.
 fn check_level(level: i64) -> Result<Option<u32>, Die> {
     rgit_porcelain::push::compression_level(level).map_err(Die::Fatal)
@@ -1402,7 +1390,7 @@ fn read_line(input: &mut dyn BufRead) -> Result<Option<String>, Die> {
     match input.read_until(b'\n', &mut buf) {
         Ok(0) => Ok(None),
         Ok(_) => Ok(Some(String::from_utf8_lossy(&buf).into_owned())),
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }
 

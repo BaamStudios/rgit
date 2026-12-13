@@ -37,6 +37,8 @@ pub(crate) struct BulkOptions {
     pub compression: u32,
     /// `pack.packSizeLimit` (0: none).
     pub size_limit: u64,
+    /// `core.sharedRepository`: the packs get these permissions.
+    pub shared: rgit_fs::SharedRepository,
 }
 
 /// The pack being written.
@@ -104,11 +106,16 @@ impl Bulk {
     fn open_pack(&mut self) -> Result<&mut OpenPack, Error> {
         if self.current.is_none() {
             match std::fs::create_dir(&self.pack_dir) {
-                Ok(()) => {}
+                Ok(()) => {
+                    self.opts
+                        .shared
+                        .apply(&self.pack_dir)
+                        .map_err(|e| self.io_err(e))?;
+                }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(self.io_err(e)),
             }
-            let mut tmp = TempFile::with_mode(&self.pack_dir, PACK_PREFIX, 0o444)
+            let mut tmp = TempFile::with_mode(&self.pack_dir, PACK_PREFIX, 0o444, self.opts.shared)
                 .map_err(|e| self.io_err(e))?;
             let file = tmp.file_mut().try_clone().map_err(|e| self.io_err(e))?;
             let mut out = BufWriter::with_capacity(64 * 1024, file);
@@ -241,7 +248,8 @@ impl Bulk {
         let idx = indexed
             .index_bytes(IndexVersion::default())
             .map_err(|e| io_err(io::Error::other(e.to_string())))?;
-        let mut idx_tmp = TempFile::with_mode(&self.pack_dir, "tmp_idx_", 0o444).map_err(io_err)?;
+        let mut idx_tmp = TempFile::with_mode(&self.pack_dir, "tmp_idx_", 0o444, self.opts.shared)
+            .map_err(io_err)?;
         idx_tmp.file_mut().write_all(&idx).map_err(io_err)?;
         idx_tmp.file_mut().sync_all().map_err(io_err)?;
         let base = self.pack_dir.join(format!("pack-{checksum}"));

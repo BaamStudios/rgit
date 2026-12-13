@@ -300,7 +300,7 @@ impl<'c> Bisect<'c> {
         let status = self
             .child(&args)
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -383,7 +383,7 @@ impl<'c> Bisect<'c> {
         let status = self
             .child(&refs)
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 

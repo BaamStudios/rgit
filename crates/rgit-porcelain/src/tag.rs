@@ -190,7 +190,7 @@ pub fn write_object<E>(
     check_object(repo.hash, &data).map_err(ObjectError::Fatal)?;
     repo.odb()
         .write(ObjectKind::Tag, &data)
-        .map_err(|e| ObjectError::Fatal(Error::fatal(e.to_string())))
+        .map_err(|e| ObjectError::Fatal(Error::from_source(&e)))
 }
 
 /// The checks of `git mktag` on a tag object.

@@ -582,11 +582,11 @@ pub fn stage_gitmodules(repo: &Repo, index: &mut Index) -> Result<(), Die> {
         return Ok(());
     };
     let e = rgit_porcelain::submodule_dirs::gitmodules_entry(repo.odb(), root)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     index.remove_path(b".gitmodules");
     index
         .add(e, crate::index_config::add_options())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     index.invalidate_path(b".gitmodules");
     Ok(())
 }

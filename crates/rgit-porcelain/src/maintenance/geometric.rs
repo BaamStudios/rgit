@@ -187,8 +187,8 @@ impl Geometric {
                     }
                 }
             }
-            let described = rgit_pack::write::describe(odb, kind, &ids)
-                .map_err(|e| Error::fatal(e.to_string()))?;
+            let described =
+                rgit_pack::write::describe(odb, kind, &ids).map_err(|e| Error::from_source(&e))?;
             let mut described = described;
             super::reach::name_by_walk(odb, &mut described);
             let ordered = super::reach::git_pack_order(odb, &described);

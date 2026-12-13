@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_index::Stage;
 use rgit_object::ObjectKind;
@@ -83,7 +83,7 @@ pub(crate) fn read_pathspec_file(repo: &Repo, name: &str, nul: bool) -> Result<V
         std::fs::File::open(full).and_then(|mut f| f.read_to_end(&mut data).map(|_| ()))
     };
     read.map_err(|e| Die::Fatal(rmsg::could_not_open(name, &crate::global::strerror(&e))))?;
-    rgit_pathspec::parse_pathspec_file(&data, nul).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_pathspec::parse_pathspec_file(&data, nul).map_err(|e| Die::from_error(&e))
 }
 
 /// The tree of the tree-ish `id`.
@@ -114,9 +114,9 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
         globals,
         ..Default::default()
     };
-    let ps = Pathspec::parse(specs, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let ps = Pathspec::parse(specs, &opts).map_err(|e| Die::from_error(&e))?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Sparse directory entries stay: they are outside the checkout, and
     // what a pathspec names inside them is not found (as in git).
     let (mut index, mtime) = repo.read_index_sparse()?;

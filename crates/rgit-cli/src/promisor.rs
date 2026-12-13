@@ -311,7 +311,7 @@ pub fn parse_filters(
     specs: &[String],
 ) -> Result<Option<(rgit_pack::write::ObjectFilter, String)>, crate::Die> {
     use rgit_pack::write::ObjectFilter;
-    let parse = |s: &str| ObjectFilter::parse(s).map_err(|e| crate::Die::Fatal(e.to_string()));
+    let parse = |s: &str| ObjectFilter::parse(s).map_err(|e| crate::Die::from_error(&e));
     match specs {
         [] => Ok(None),
         [one] => {
@@ -338,7 +338,10 @@ pub fn parse_filters(
 
 /// Make the repository able to hold a partial clone: version 1 of the
 /// repository format. Fails when an unknown extension stands in the way.
-pub fn upgrade_format(setup: &rgit_repo::Setup) -> Result<(), crate::Die> {
+pub fn upgrade_format(
+    setup: &rgit_repo::Setup,
+    shared: rgit_fs::SharedRepository,
+) -> Result<(), crate::Die> {
     use crate::messages::promisor as msg;
     if setup.format.version >= 1 {
         return Ok(());
@@ -347,10 +350,15 @@ pub fn upgrade_format(setup: &rgit_repo::Setup) -> Result<(), crate::Die> {
         eprintln!("error: {}", msg::cannot_upgrade_unknown_extension(ext));
         return Err(crate::Die::Fatal(msg::UNABLE_TO_UPGRADE.into()));
     }
-    set_config(setup, "core.repositoryformatversion", "1")
+    set_config(setup, shared, "core.repositoryformatversion", "1")
 }
 
-fn set_config(setup: &rgit_repo::Setup, key: &str, value: &str) -> Result<(), crate::Die> {
+fn set_config(
+    setup: &rgit_repo::Setup,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: &str,
+) -> Result<(), crate::Die> {
     use rgit_config::edit::{SetRequest, ValuePattern};
     let req = SetRequest {
         key: key.as_bytes(),
@@ -361,11 +369,11 @@ fn set_config(setup: &rgit_repo::Setup, key: &str, value: &str) -> Result<(), cr
     };
     rgit_config::write::set_in_file(
         &rgit_fs::path::join(&setup.common_dir, "config"),
-        &rgit_fs::LockOptions::default(),
+        &rgit_fs::LockOptions::new(shared),
         &req,
     )
     .map(|_| ())
-    .map_err(|e| crate::Die::Fatal(e.to_string()))
+    .map_err(|e| crate::Die::from_error(&e))
 }
 
 /// Register `remote` as a promisor remote using `filter` (the spec as
@@ -378,12 +386,14 @@ pub fn register(
     filter: &str,
 ) -> Result<(), crate::Die> {
     if !remotes(config).iter().any(|r| r == remote) {
-        upgrade_format(setup)?;
-        set_config(setup, &format!("remote.{remote}.promisor"), "true")?;
+        let shared = config.shared_repository();
+        upgrade_format(setup, shared)?;
+        set_config(setup, shared, &format!("remote.{remote}.promisor"), "true")?;
     }
     if filter_of(config, remote).is_none() {
         set_config(
             setup,
+            config.shared_repository(),
             &format!("remote.{remote}.partialclonefilter"),
             filter,
         )?;
@@ -425,7 +435,7 @@ pub fn fetch_filter(
         Some(s) if s == AUTO => Some(s),
         Some(s) => Some(
             rgit_pack::write::ObjectFilter::parse(&s)
-                .map_err(|e| crate::Die::Fatal(e.to_string()))?
+                .map_err(|e| crate::Die::from_error(&e))?
                 .to_spec(),
         ),
         None => None,

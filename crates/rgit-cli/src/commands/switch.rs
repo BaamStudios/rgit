@@ -53,7 +53,7 @@ pub fn tracking_ref(revs: &Revs, arg: &str) -> Result<Option<String>, Die> {
     }
     let d = revs
         .with_resolver(|r| r.dwim_ref(arg))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok((d.count == 1).then_some(d.full_name))
 }
 
@@ -150,6 +150,7 @@ pub fn lookup(
         let trepo = tracking::Repo {
             setup: &repo.setup,
             config: &repo.config,
+            shared: repo.shared(),
             store: &store,
             revs,
         };
@@ -247,6 +248,7 @@ pub fn create_and_switch(
     let trepo = tracking::Repo {
         setup: &repo.setup,
         config: &repo.config,
+        shared: repo.shared(),
         store: &store,
         revs,
     };
@@ -436,7 +438,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             // full name, anything else as a commit.
             let dwim = revs
                 .with_resolver(|r| r.dwim_ref(&name))
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             let full = (dwim.count >= 1 && !dwim.full_name.is_empty()).then_some(dwim.full_name);
             let text = match full.as_deref() {
                 Some(f) if f.starts_with("refs/remotes/") => {

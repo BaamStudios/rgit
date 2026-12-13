@@ -186,7 +186,11 @@ fn diagnostic(n: Notice) -> Diagnostic {
         Notice::Error(m) => (Level::Error, m),
         Notice::Fatal(m) => (Level::Fatal, m),
     };
-    Diagnostic { level, text }
+    Diagnostic {
+        level,
+        text,
+        permission_path: None,
+    }
 }
 
 /// A warning of the attribute code (whole lines, some with `warning: `).
@@ -391,7 +395,7 @@ where
         index: Option<I>,
         order: Order,
     ) -> Result<Self> {
-        let cfg = conversion_config(config).map_err(|e| Error::fatal(e.to_string()))?;
+        let cfg = conversion_config(config).map_err(|e| Error::from_source(&e))?;
         let mut drivers = HashMap::new();
         for name in config.subsections("filter") {
             if let Some(d) = filter_driver(config, &name) {
@@ -853,6 +857,7 @@ where
             let hint = f.hint.map(|h| Diagnostic {
                 level: Level::Hint,
                 text: h,
+                permission_path: None,
             });
             Error::fatal(f.message).with_diagnostics(hint.into_iter().collect())
         })

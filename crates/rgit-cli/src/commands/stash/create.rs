@@ -173,7 +173,7 @@ pub(crate) fn push(ctx: &mut Context, args: &[String], kind: PushKind) -> CmdRes
             })?
         };
         let items = rgit_pathspec::parse_pathspec_file(&data, file_nul.get())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         rest = items
             .into_iter()
             .map(|p| String::from_utf8_lossy(&p).into_owned())

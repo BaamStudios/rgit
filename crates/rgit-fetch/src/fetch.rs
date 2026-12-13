@@ -188,12 +188,17 @@ pub struct FetchResult {
     pub head_warning: Option<HeadWarning>,
     /// Something asked for could not be fetched (exit code 1).
     pub failed: bool,
+    /// Errors to print with `error: ` after the table of updated refs;
+    /// the fetch then ends with exit code 255.
+    pub late_errors: Vec<String>,
 }
 
 impl FetchResult {
     /// Exit code of `git fetch`: 1 if any ref was rejected or failed.
     pub fn exit_code(&self) -> i32 {
-        if self.failed || self.lines.iter().any(|l| l.status.is_error()) {
+        if !self.late_errors.is_empty() {
+            255
+        } else if self.failed || self.lines.iter().any(|l| l.status.is_error()) {
             1
         } else {
             0
@@ -388,7 +393,7 @@ pub fn fetch(
     // filters.
     let accepted = session.accept_promisor_remotes(&repo.config);
     if let Some(a) = &accepted {
-        a.write(&repo.common_dir.join("config"));
+        a.write(&repo.common_dir.join("config"), repo.shared());
     }
     let filter = match opts.filter.as_deref() {
         Some("auto") => accepted.as_ref().and_then(|a| a.auto_filter()),
@@ -805,7 +810,7 @@ pub fn fetch(
         return Ok(result);
     }
     if let (Some(set), false) = (&new_shallow, opts.dry_run) {
-        shallow::write(&repo.shallow_file(), set)?;
+        shallow::write(&repo.shallow_file(), set, repo.shared())?;
     }
 
     // `--atomic`: every ref update (prunes included) in one transaction,
@@ -985,6 +990,9 @@ pub fn fetch(
         p.release();
     }
     result.entries = entries;
+    if let Ok(mut late) = repo.late_errors.lock() {
+        result.late_errors.append(&mut late);
+    }
     Ok(result)
 }
 

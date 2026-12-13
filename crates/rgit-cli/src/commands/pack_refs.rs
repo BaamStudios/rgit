@@ -56,6 +56,9 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
             eprintln!("error: {}", msg::unable_to_compact(&e));
             Err(Die::Exit(255))
         }
-        Err(PackRefsError::Pack(e)) => Err(Die::Fatal(e)),
+        Err(PackRefsError::Pack { message, notes }) => Err(Die::Noted {
+            notes,
+            inner: Box::new(Die::Fatal(message)),
+        }),
     }
 }

@@ -808,7 +808,7 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
             let dir_s = dir.to_string_lossy().into_owned();
             return Err(Die::Fatal(crate::messages::clone::destination_exists(&dir_s)));
         }
-        std::fs::create_dir_all(&dir).map_err(|e| Die::Fatal(e.to_string()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| Die::from_error(&e))?;
         return common::connect(&dir, &git_dir);
     }
     check_not_nested(sup, &git_dir)?;
@@ -857,7 +857,10 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
     // Like git: the repository goes to its place below `modules/` at
     // once, so the source is resolved with that directory in place (t5619).
     if let Some(parent) = git_dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Die::Fatal(e.to_string()))?;
+        // `modules/` gets the `core.sharedRepository` permissions, the
+        // repository cloned into it does not.
+        rgit_fs::create_dir_all_shared(parent, sup.repo.shared())
+            .map_err(|e| Die::from_error(&e))?;
     }
     let git_dir_abs = std::path::absolute(&git_dir).unwrap_or_else(|_| git_dir.clone());
     args.push("--separate-git-dir".into());

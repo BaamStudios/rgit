@@ -1070,7 +1070,7 @@ impl Repository {
         let editor = self.config_mut(ConfigScope::Local)?;
         rgit_config::write::rename_section_in_file(
             editor.file(),
-            &rgit_fs::LockOptions::default(),
+            &rgit_fs::LockOptions::new(self.repo.shared()),
             format!("remote.{old}").as_bytes(),
             Some(format!("remote.{new}").as_bytes()),
         )

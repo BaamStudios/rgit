@@ -207,7 +207,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let items = store
         .iter(&IterOptions::default())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let null = ObjectId::null(setup.format.object_format);
     for item in items {
         let name = item.name().to_owned();

@@ -73,10 +73,10 @@ pub fn absorb_git_dir(
     let target = module_dir(repo, name);
     // A relative `dir` counts from where the command runs.
     let dir = &repo.setup.cwd.join_git(dir);
-    move_dot_git(dir, &target, shown, report)?;
+    move_dot_git(dir, &target, shown, repo.shared(), report)?;
     if let Some(p) = shown {
         if let Some(git_dir) = rgit_submodule::gitdir::git_dir_of(dir) {
-            absorb_nested(dir, &git_dir, p, report)?;
+            absorb_nested(dir, &git_dir, p, repo.shared(), report)?;
         }
     }
     Ok(())
@@ -89,6 +89,7 @@ fn absorb_nested(
     dir: &Path,
     git_dir: &Path,
     shown: &[u8],
+    shared: rgit_fs::SharedRepository,
     report: &mut dyn FnMut(String),
 ) -> Result<()> {
     let file = dir.join_git(rgit_submodule::GITMODULES);
@@ -108,9 +109,9 @@ fn absorb_nested(
         sub_shown.push(b'/');
         sub_shown.extend_from_slice(path);
         let target = rgit_submodule::gitdir::modules_dir(git_dir, &sub.name);
-        move_dot_git(&sub_dir, &target, Some(&sub_shown), report)?;
+        move_dot_git(&sub_dir, &target, Some(&sub_shown), shared, report)?;
         if let Some(g) = rgit_submodule::gitdir::git_dir_of(&sub_dir) {
-            absorb_nested(&sub_dir, &g, &sub_shown, report)?;
+            absorb_nested(&sub_dir, &g, &sub_shown, shared, report)?;
         }
     }
     Ok(())
@@ -122,6 +123,7 @@ fn move_dot_git(
     dir: &Path,
     target: &Path,
     shown: Option<&[u8]>,
+    shared: rgit_fs::SharedRepository,
     report: &mut dyn FnMut(String),
 ) -> Result<()> {
     let dot_git = dir.join_git(".git");
@@ -138,7 +140,9 @@ fn move_dot_git(
         ));
     }
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Error::fatal(e.to_string()))?;
+        // `modules/` itself gets the `core.sharedRepository` permissions;
+        // the git directory moved there keeps its own.
+        rgit_fs::create_dir_all_shared(parent, shared).map_err(|e| Error::from_source(&e))?;
     }
     std::fs::rename(&dot_git, target).map_err(|e| {
         Error::fatal(crate::messages::submodule::could_not_migrate(
@@ -151,7 +155,7 @@ fn move_dot_git(
     let target = rgit_repo::path::normalize(target);
     let rel = rgit_fs::path::relative(&target, &dir);
     std::fs::write(&dot_git, format!("gitdir: {}\n", rel.display()))
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     let wt = rgit_fs::path::relative(&dir, &target)
         .to_string_lossy()
         .into_owned();
@@ -162,8 +166,12 @@ fn move_dot_git(
         all: false,
         comment: None,
     };
-    set_in_file(&target.join_git("config"), &Default::default(), &req)
-        .map_err(|e| Error::fatal(e.to_string()))
+    set_in_file(
+        &target.join_git("config"),
+        &rgit_fs::LockOptions::outside_repository(),
+        &req,
+    )
+    .map_err(|e| Error::from_source(&e))
 }
 
 /// Remove `[submodule "<name>"]` from the `.gitmodules` of the work tree
@@ -176,7 +184,13 @@ pub fn remove_section(root: &Path, name: &[u8]) -> bool {
     }
     let mut section = b"submodule.".to_vec();
     section.extend_from_slice(name);
-    rgit_config::write::rename_section_in_file(&file, &Default::default(), &section, None).is_ok()
+    rgit_config::write::rename_section_in_file(
+        &file,
+        &rgit_fs::LockOptions::outside_repository(),
+        &section,
+        None,
+    )
+    .is_ok()
 }
 
 /// The index entry of the `.gitmodules` of the work tree `root` as it is
@@ -186,10 +200,10 @@ pub fn remove_section(root: &Path, name: &[u8]) -> bool {
 /// The file cannot be read or the blob cannot be written.
 pub fn gitmodules_entry(odb: &rgit_odb::ObjectDatabase, root: &Path) -> Result<Entry> {
     let file = root.join_git(rgit_submodule::GITMODULES);
-    let data = std::fs::read(&file).map_err(|e| Error::fatal(e.to_string()))?;
+    let data = std::fs::read(&file).map_err(|e| Error::from_source(&e))?;
     let id = odb
         .write(rgit_object::ObjectKind::Blob, &data)
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     let mut e = Entry::new(b".gitmodules".to_vec(), Stage::MERGED, EntryMode::FILE, id);
     if let Ok(m) = std::fs::symlink_metadata(&file) {
         e.stat = rgit_worktree::stat::stat_from_metadata(&m);
@@ -234,7 +248,7 @@ pub fn moved(root: &Path, src: &[u8], dst: &[u8], warn: &mut dyn FnMut(String)) 
                         all: false,
                         comment: None,
                     };
-                    let _ = set_in_file(&config, &Default::default(), &req);
+                    let _ = set_in_file(&config, &rgit_fs::LockOptions::outside_repository(), &req);
                 }
             }
         }
@@ -261,6 +275,7 @@ pub fn moved(root: &Path, src: &[u8], dst: &[u8], warn: &mut dyn FnMut(String)) 
         all: false,
         comment: None,
     };
-    set_in_file(&file, &Default::default(), &req).map_err(|e| Error::fatal(e.to_string()))?;
+    set_in_file(&file, &rgit_fs::LockOptions::outside_repository(), &req)
+        .map_err(|e| Error::from_source(&e))?;
     Ok(true)
 }

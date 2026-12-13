@@ -154,7 +154,8 @@ pub(crate) fn io_error_text(err: &std::io::Error) -> String {
     use std::io::ErrorKind::*;
     match err.kind() {
         NotFound => "No such file or directory".into(),
-        PermissionDenied => "Permission denied".into(),
+        // EPERM has the kind too, with its own text.
+        PermissionDenied if err.raw_os_error().is_none_or(|c| c != 1) => "Permission denied".into(),
         NotADirectory => "Not a directory".into(),
         IsADirectory => "Is a directory".into(),
         _ => rgit_fs::messages::strerror(err),

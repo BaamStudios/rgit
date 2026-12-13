@@ -8,6 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::perm::SharedRepository;
 use crate::registry::{self, Registration};
 
 /// Prefix of temporary loose objects in `objects/` (`tmp_obj_XXXXXX`).
@@ -55,14 +56,34 @@ pub struct TempFile {
 
 impl TempFile {
     /// Creates `dir/<prefix>XXXXXX` with mode 0600 (like mkstemp(3)).
-    pub fn new_in(dir: impl AsRef<Path>, prefix: &str) -> io::Result<Self> {
-        Self::with_mode(dir, prefix, 0o600)
+    /// `shared` is the `core.sharedRepository` setting of the repository the
+    /// file belongs to; the file gets those permissions right away. Outside
+    /// a repository pass [`SharedRepository::Umask`].
+    pub fn new_in(
+        dir: impl AsRef<Path>,
+        prefix: &str,
+        shared: SharedRepository,
+    ) -> io::Result<Self> {
+        Self::with_mode(dir, prefix, 0o600, shared)
+    }
+
+    /// A temporary file that does not belong to a repository (the system's
+    /// temporary directory, a work tree): [`new_in`](Self::new_in) with the
+    /// permissions the umask gives.
+    pub fn new_outside_repository(dir: impl AsRef<Path>, prefix: &str) -> io::Result<Self> {
+        Self::new_in(dir, prefix, SharedRepository::Umask)
     }
 
     /// Like [`new_in`](Self::new_in) with an explicit creation mode (reduced
     /// by the umask). Without write bits the file is read-only once persisted
-    /// (on Windows the read-only attribute).
-    pub fn with_mode(dir: impl AsRef<Path>, prefix: &str, mode: u32) -> io::Result<Self> {
+    /// (on Windows the read-only attribute); `shared` never adds write bits
+    /// to such a file.
+    pub fn with_mode(
+        dir: impl AsRef<Path>,
+        prefix: &str,
+        mode: u32,
+        shared: SharedRepository,
+    ) -> io::Result<Self> {
         let dir = dir.as_ref();
         let mut seed = seed();
         let mut last_err = None;
@@ -86,18 +107,46 @@ impl TempFile {
             match opts.open(&path) {
                 Ok(file) => {
                     let reg = registry::register(&path);
-                    return Ok(Self {
+                    let tmp = Self {
                         path,
                         file: Some(file),
                         reg: Some(reg),
                         read_only: mode & 0o222 == 0,
-                    });
+                    };
+                    // On error `tmp` is dropped: the file is removed again.
+                    tmp.adjust(shared)?;
+                    return Ok(tmp);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last_err = Some(e),
                 Err(e) => return Err(e),
             }
         }
         Err(last_err.unwrap_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists)))
+    }
+
+    /// Gives the file the permissions of `shared` (never write bits to a
+    /// read-only file).
+    #[cfg(unix)]
+    fn adjust(&self, shared: SharedRepository) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        if shared == SharedRepository::Umask {
+            return Ok(());
+        }
+        let file = self.file.as_ref().expect("temp file is open");
+        let current = file.metadata()?.permissions().mode() & 0o7777;
+        let mut wanted = shared.adjust_file_mode(current);
+        if self.read_only {
+            wanted &= !0o222;
+        }
+        if wanted != current {
+            file.set_permissions(std::fs::Permissions::from_mode(wanted))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn adjust(&self, _shared: SharedRepository) -> io::Result<()> {
+        Ok(())
     }
 
     /// Current location of the temp file.

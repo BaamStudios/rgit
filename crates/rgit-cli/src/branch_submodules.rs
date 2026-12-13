@@ -91,7 +91,7 @@ pub struct Create<'a> {
 /// The first submodule that refuses.
 pub fn run(subs: &[Sub], c: &Create<'_>, dry_run: bool) -> Result<(), Die> {
     for s in subs {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut cmd = Command::new(exe);
         crate::submodules::prepare_env(&mut cmd);
         cmd.env_remove("GIT_PREFIX");
@@ -123,7 +123,7 @@ pub fn run(subs: &[Sub], c: &Create<'_>, dry_run: bool) -> Result<(), Die> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let _ = rgit_fs::stdio::stdout().flush();
-        let mut child = cmd.spawn().map_err(|e| Die::Fatal(e.to_string()))?;
+        let mut child = cmd.spawn().map_err(|e| Die::from_error(&e))?;
         let prefix = msg::submodule_prefix(&s.path);
         let out = child.stdout.take().map(|o| {
             let prefix = prefix.clone();

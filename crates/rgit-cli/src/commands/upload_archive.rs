@@ -37,7 +37,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let stderr = child.stderr.take().expect("piped stderr");
 
     let mut w = Writer::new(rgit_fs::stdio::stdout(), "upload-archive");
-    let fail = |e: rgit_protocol::Error| Die::Fatal(e.to_string());
+    let fail = |e: rgit_protocol::Error| Die::from_error(&e);
     remote::write_ack(&mut w).map_err(fail)?;
     remote::multiplex(&mut w, stdout, stderr).map_err(fail)?;
     let ok = child.wait().map(|s| s.success()).unwrap_or(false);

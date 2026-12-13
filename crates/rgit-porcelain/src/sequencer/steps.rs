@@ -426,6 +426,8 @@ pub trait StepHost {
     fn dir(&self) -> &Path;
     /// The git directory.
     fn git_dir(&self) -> &Path;
+    /// `core.sharedRepository` of the repository.
+    fn shared(&self) -> rgit_fs::SharedRepository;
     /// The hash of the repository.
     fn hash(&self) -> HashKind;
     /// The settings of the rebase.
@@ -708,11 +710,29 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn write<H: StepHost>(host: &H, path: &Path, data: impl AsRef<[u8]>) -> Result<(), H::Error> {
-    write_state(path, data).map_err(|e| host.io_error(path, e))
+    write_state(path, data).map_err(|e| host.io_error(path, e))?;
+    // git gives these state files (and only these) the shared permissions.
+    let adjusted = matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some(
+            "MERGE_MSG"
+                | "message"
+                | "author-script"
+                | "stopped-sha"
+                | "git-rebase-todo"
+                | "git-rebase-todo.backup"
+        )
+    );
+    if adjusted {
+        host.shared()
+            .apply(path)
+            .map_err(|e| host.io_error(path, e))?;
+    }
+    Ok(())
 }
 
 fn write_root_ref<H: StepHost>(host: &H, name: &str, data: &[u8]) -> Result<(), H::Error> {
-    rgit_refs::write_root_ref_file(host.git_dir(), name, data)
+    rgit_refs::write_root_ref_file(host.git_dir(), name, data, host.shared())
         .map_err(|e| host.io_error(&host.git_dir().join(name), e))
 }
 

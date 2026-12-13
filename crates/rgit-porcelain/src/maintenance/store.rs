@@ -293,7 +293,7 @@ impl PackOptions {
         }
         if let Some(v) = config
             .ulong("core.bigfilethreshold")
-            .map_err(|e| Error::fatal(e.to_string()))?
+            .map_err(|e| Error::from_source(&e))?
         {
             write.big_file_threshold = v;
         }
@@ -388,7 +388,7 @@ pub fn write_cruft_packs(
     for checksum in &names {
         let base = pack_dir.join(format!("pack-{}", checksum.to_hex()));
         let index = rgit_pack::PackIndex::open(base.with_extension("idx"), hash)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::from_source(&e))?;
         // The index lists the objects sorted, as `.mtimes` wants them.
         let times: Vec<u32> = (0..index.len())
             .map(|pos| {
@@ -495,21 +495,21 @@ fn write_packs_any(
     max_size: Option<u64>,
 ) -> Result<Vec<ObjectId>, Error> {
     let hash = odb.hash_kind();
-    std::fs::create_dir_all(pack_dir).map_err(|e| io_fatal(pack_dir, e))?;
+    rgit_fs::create_dir_all_shared(pack_dir, opts.shared).map_err(|e| io_fatal(pack_dir, e))?;
     let prefix = format!(".tmp-{}-pack-", std::process::id());
     let packs: Vec<Arc<Pack>> = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
     let mut temps: Vec<rgit_fs::TempFile> = Vec::new();
     let mut summaries: Vec<pw::PackSummary> = Vec::new();
     match max_size {
         None => {
-            let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444)
+            let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444, opts.shared)
                 .map_err(|e| io_fatal(pack_dir, e))?;
             let tmp_path = tmp.path().to_path_buf();
             {
                 let out = std::io::BufWriter::with_capacity(1 << 16, tmp.file_mut());
                 let (summary, mut out) =
                     pw::write_pack(out, hash, objects, odb, &packs, &opts.write)
-                        .map_err(|e| Error::fatal(e.to_string()))?;
+                        .map_err(|e| Error::from_source(&e))?;
                 out.flush().map_err(|e| io_fatal(&tmp_path, e))?;
                 summaries.push(summary);
             }
@@ -517,14 +517,14 @@ fn write_packs_any(
         }
         Some(limit) => {
             let mut open = || -> std::io::Result<std::fs::File> {
-                let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444)?;
+                let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444, opts.shared)?;
                 let file = tmp.file_mut().try_clone()?;
                 temps.push(tmp);
                 Ok(file)
             };
             let written =
                 pw::write_pack_files(&mut open, hash, objects, odb, &packs, &opts.write, limit)
-                    .map_err(|e| Error::fatal(e.to_string()))?;
+                    .map_err(|e| Error::from_source(&e))?;
             for (summary, file) in written {
                 file.sync_all().map_err(|e| io_fatal(pack_dir, e))?;
                 summaries.push(summary);
@@ -550,7 +550,6 @@ fn install_pack(
     indexed: &ip::IndexedPack,
     opts: &PackOptions,
 ) -> Result<ObjectId, Error> {
-    let tmp_path = tmp.path().to_path_buf();
     let checksum = indexed.checksum();
     let base = pack_dir.join(format!("{prefix_name}-{}", checksum.to_hex()));
     let with = |ext: &str| base.with_extension(ext);
@@ -559,25 +558,20 @@ fn install_pack(
         // missing `.rev` is added (`pack.writeReverseIndex`).
         drop(tmp);
         if opts.rev && !with("rev").exists() {
-            let bytes = indexed
-                .rev_bytes()
-                .map_err(|e| Error::fatal(e.to_string()))?;
+            let bytes = indexed.rev_bytes().map_err(|e| Error::from_source(&e))?;
             write_file(&with("rev"), "tmp_rev_", &bytes, opts.shared)?;
         }
         return Ok(checksum);
     }
-    share(&tmp_path, opts.shared);
     tmp.persist(with("pack"))
         .map_err(|e| io_fatal(&with("pack"), e))?;
     if opts.rev {
-        let bytes = indexed
-            .rev_bytes()
-            .map_err(|e| Error::fatal(e.to_string()))?;
+        let bytes = indexed.rev_bytes().map_err(|e| Error::from_source(&e))?;
         write_file(&with("rev"), "tmp_rev_", &bytes, opts.shared)?;
     }
     let bytes = indexed
         .index_bytes(opts.idx_version)
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     write_file(&with("idx"), "tmp_idx_", &bytes, opts.shared)?;
     Ok(checksum)
 }
@@ -589,31 +583,12 @@ fn write_file(
     shared: rgit_fs::SharedRepository,
 ) -> Result<(), Error> {
     let dir = dest.parent().unwrap_or(Path::new("."));
-    let mut tmp = rgit_fs::TempFile::with_mode(dir, prefix, 0o444).map_err(|e| io_fatal(dir, e))?;
+    let mut tmp =
+        rgit_fs::TempFile::with_mode(dir, prefix, 0o444, shared).map_err(|e| io_fatal(dir, e))?;
     tmp.file_mut()
         .write_all(data)
         .map_err(|e| io_fatal(dest, e))?;
-    share(tmp.path(), shared);
     tmp.persist(dest).map_err(|e| io_fatal(dest, e))
-}
-
-/// Apply `core.sharedRepository` to a new file; a read-only file stays
-/// read-only.
-pub fn share(path: &Path, shared: rgit_fs::SharedRepository) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let before = std::fs::metadata(path).map_or(0o644, |m| m.permissions().mode());
-        let _ = shared.apply(path);
-        if before & 0o200 == 0 {
-            if let Ok(m) = std::fs::metadata(path) {
-                let mode = m.permissions().mode() & !0o222;
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (path, shared);
 }
 
 /// Write `id` as a loose object with modification time `mtime` (seconds),
@@ -632,20 +607,20 @@ pub fn loosen(odb: &ObjectDatabase, id: &ObjectId, mtime: u64) -> Result<(), Err
         // Large objects are copied as a stream.
         let mut r = odb
             .stream(id)
-            .map_err(|e| Error::fatal(e.to_string()))?
+            .map_err(|e| Error::from_source(&e))?
             .ok_or_else(|| Error::fatal(msg::unable_to_read(&id.to_hex())))?;
         let (kind, size) = (r.kind(), r.size());
         loose
             .write_stream(kind, size, &mut r)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::from_source(&e))?;
     } else {
         let o = odb
             .read(id)
-            .map_err(|e| Error::fatal(e.to_string()))?
+            .map_err(|e| Error::from_source(&e))?
             .ok_or_else(|| Error::fatal(msg::unable_to_read(&id.to_hex())))?;
         loose
             .write(o.kind, &o.data)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::from_source(&e))?;
     }
     let path = loose.path_of(id);
     let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime);

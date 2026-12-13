@@ -110,7 +110,7 @@ fn print_refs(header: &Header, names: &[String]) {
 
 fn open_repo(ctx: &Context, setup: &rgit_repo::Setup) -> Result<LocalRepo, Die> {
     let config = crate::repo::load_config(ctx, setup)?;
-    crate::odb_env::local_repo(setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))
+    crate::odb_env::local_repo(setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))
 }
 
 fn list_heads(argv: &[String]) -> CmdResult {
@@ -413,7 +413,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
     );
     let sparse = config.bool("pack.usesparse").ok().flatten().unwrap_or(true);
     let object_filter = match &header.filter {
-        Some(f) => Some(pw::ObjectFilter::parse(f.as_str()).map_err(|e| Die::Fatal(e.to_string()))?),
+        Some(f) => Some(pw::ObjectFilter::parse(f.as_str()).map_err(|e| Die::from_error(&e))?),
         None => None,
     };
     let patterns = match &object_filter {
@@ -429,7 +429,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
         ..Default::default()
     };
     let (listed, bases) =
-        pw::enumerate_with(&odb, hash, &tips, &walk).map_err(|e| Die::Fatal(e.to_string()))?;
+        pw::enumerate_with(&odb, hash, &tips, &walk).map_err(|e| Die::from_error(&e))?;
     let mut opts = super::pack_objects::config_options(&config)?;
     opts.ofs_delta = true;
     opts.progress = pw::WriteProgress {
@@ -447,29 +447,29 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
     let write = |out: &mut dyn Write| -> Result<pw::PackSummary, Die> {
         header
             .write(out)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let (summary, _) =
             pw::write_thin_pack(&mut *out, hash, &ordered, &bases, &odb, &packs, &opts)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         Ok(summary)
     };
     let summary = if file == "-" {
         let mut out = std::io::BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
         let s = write(&mut out)?;
-        out.flush().map_err(|e| Die::Fatal(e.to_string()))?;
+        out.flush().map_err(|e| Die::from_error(&e))?;
         s
     } else {
         let own = crate::argv::path(&file).into_owned();
         let target = std::path::absolute(&own).unwrap_or(own);
-        let mut lock = rgit_fs::LockFile::acquire(&target, &rgit_fs::LockOptions::default())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+        let mut lock = rgit_fs::LockFile::acquire(&target, &rgit_fs::LockOptions::new(config.shared_repository()))
+            .map_err(|e| Die::from_error(&e))?;
         let s = {
             let mut out = std::io::BufWriter::with_capacity(1 << 16, &mut lock);
             let s = write(&mut out)?;
-            out.flush().map_err(|e| Die::Fatal(e.to_string()))?;
+            out.flush().map_err(|e| Die::from_error(&e))?;
             s
         };
-        lock.commit().map_err(|e| Die::Fatal(e.to_string()))?;
+        lock.commit().map_err(|e| Die::from_error(&e))?;
         s
     };
     if show_progress {

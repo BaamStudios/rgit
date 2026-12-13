@@ -69,7 +69,7 @@ pub fn check_command_line_with(ctx: &Context, report: bool) -> Result<(), Die> {
             for e in set.entries() {
                 if e.name.eq_ignore_ascii_case(b"core.bare") {
                     if let Err(e) = e.bool() {
-                        return Err(Die::Fatal(e.to_string()));
+                        return Err(Die::from_error(&e));
                     }
                 }
             }
@@ -279,7 +279,7 @@ fn setup_inner(
 /// The configuration of the repository set up by [`setup`] (system,
 /// global, local, worktree and command line). Errors are fatal like in git.
 pub fn load_config(ctx: &Context, setup: &Setup) -> Result<rgit_config::ConfigSet, Die> {
-    load_config_with_facts(ctx, setup, true).map_err(|e| Die::Fatal(e.to_string()))
+    load_config_with_facts(ctx, setup, true).map_err(|e| Die::from_error(&e))
 }
 
 /// [`load_config`] with the error of the configuration reader: the
@@ -426,7 +426,7 @@ pub fn odb_with_config(
 ) -> Result<rgit_odb::ObjectDatabase, Die> {
     let mut warnings = Vec::new();
     let odb = crate::odb_env::open_for_repo(setup, config, &mut warnings)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let mut err = crate::argv::stderr();
     for w in warnings {
         let _ = writeln!(err, "warning: {w}");

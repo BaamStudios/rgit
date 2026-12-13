@@ -152,6 +152,19 @@ impl ConfigSet {
         self.get(name).map(Entry::string).transpose()
     }
 
+    /// `core.sharedRepository`: the permissions new files and directories
+    /// in the git directory get (`umask` when unset; a bad value counts as
+    /// unset here, the commands that must reject it do so when they read
+    /// the value themselves). A repository handle reads it once and hands
+    /// it to what creates files.
+    pub fn shared_repository(&self) -> rgit_fs::SharedRepository {
+        self.string("core.sharedrepository")
+            .ok()
+            .flatten()
+            .and_then(|v| rgit_fs::SharedRepository::parse(&v.to_string()).ok())
+            .unwrap_or_default()
+    }
+
     /// The effective value as a boolean.
     pub fn bool(&self, name: impl AsRef<[u8]>) -> Result<Option<bool>, ValueError> {
         self.get(name).map(Entry::bool).transpose()

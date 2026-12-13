@@ -128,6 +128,7 @@ impl<'a> Recurse<'a> {
                         let _ = std::fs::remove_file(dir.join(".git"));
                         let _ = rgit_porcelain::submodule::set_in_file(
                             &git_dir.join("config"),
+                            self.repo.repo.shared(),
                             "core.worktree",
                             None,
                         );

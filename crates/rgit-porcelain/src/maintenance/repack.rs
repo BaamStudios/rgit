@@ -188,8 +188,8 @@ pub fn select<'a>(
         extra.extend(loose_ids.iter().filter(|id| !walk.seen.contains(id)));
         extra.sort();
         extra.dedup();
-        let described = rgit_pack::write::describe(odb, kind, &extra)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+        let described =
+            rgit_pack::write::describe(odb, kind, &extra).map_err(|e| Error::from_source(&e))?;
         if !described.is_empty() {
             chosen.get_or_insert_with(|| walk.listed.clone()).extend(
                 described
@@ -210,8 +210,8 @@ pub fn select<'a>(
         ids.sort();
         ids.dedup();
         if !ids.is_empty() {
-            let described = rgit_pack::write::describe(odb, kind, &ids)
-                .map_err(|e| Error::fatal(e.to_string()))?;
+            let described =
+                rgit_pack::write::describe(odb, kind, &ids).map_err(|e| Error::from_source(&e))?;
             let ordered = super::reach::git_pack_order(odb, &described);
             if let Some(c) = store::write_pack(odb, &pack_dir, &ordered, pack_options)? {
                 let name = format!("pack-{}", c.to_hex());

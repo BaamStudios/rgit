@@ -155,6 +155,11 @@ impl LooseStore {
         self.listed(oid) != Listed::No
     }
 
+    /// `core.sharedRepository` this store was opened with.
+    pub fn shared(&self) -> SharedRepository {
+        self.options.shared
+    }
+
     /// The `objects` directory.
     pub fn objects_dir(&self) -> &Path {
         &self.dir
@@ -519,7 +524,8 @@ impl LooseStore {
                 Error::io(self.dir.display().to_string(), e)
             }
         };
-        let mut tmp = TempFile::with_mode(&self.dir, OBJECT_PREFIX, 0o444).map_err(dir_err)?;
+        let mut tmp = TempFile::with_mode(&self.dir, OBJECT_PREFIX, 0o444, self.options.shared)
+            .map_err(dir_err)?;
         let tmp_err = |e: io::Error| Error::io(tmp_display(&self.dir), e);
         {
             // Fed to zlib as git does, so that the file has git's bytes: the
@@ -607,9 +613,6 @@ impl LooseStore {
                 harden(tmp.file_mut(), method).map_err(tmp_err)?;
             }
         }
-        if self.options.shared != SharedRepository::Umask {
-            set_shared_file_mode(tmp.path(), self.options.shared).map_err(tmp_err)?;
-        }
         let dest = self.path_of(&oid);
         let fan_made = &self.fan_made[usize::from(oid.as_bytes()[0])];
         // Into a fan-out directory this store wrote to before, without
@@ -648,21 +651,6 @@ impl LooseStore {
 
 fn tmp_display(dir: &Path) -> String {
     format!("{}/{OBJECT_PREFIX}XXXXXX", dir.display())
-}
-
-/// Loose object files are read-only: `core.sharedRepository` widens read
-/// access but never adds write bits.
-fn set_shared_file_mode(path: &Path, shared: SharedRepository) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let current = fs::metadata(path)?.permissions().mode() & 0o777;
-        let mode = shared.adjust_file_mode(current) & !0o222;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = (path, shared);
-    Ok(())
 }
 
 /// Create `objects/xx`. In a shared repository it gets the group (and other)

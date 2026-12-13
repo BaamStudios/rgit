@@ -1071,6 +1071,7 @@ impl ObjectDatabase {
                 BulkOptions {
                     compression: self.large.pack_compression,
                     size_limit: self.large.pack_size_limit,
+                    shared: self.loose.shared(),
                 },
             )
         });
@@ -1134,10 +1135,10 @@ impl Drop for ObjectDatabase {
 #[derive(Debug, thiserror::Error)]
 pub enum ReadObjectError {
     /// Reading failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Odb(#[from] Error),
     /// The object does not parse.
-    #[error(transparent)]
+    #[error("{0}")]
     Parse(#[from] rgit_object::Error),
 }
 

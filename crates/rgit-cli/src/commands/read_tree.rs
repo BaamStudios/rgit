@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockError, LockFile, LockOptions};
+use rgit_fs::{LockError, LockFile};
 use rgit_hash::ObjectId;
 use rgit_index::{AddOptions, CacheTree, Entry, Index, TreeNode};
 use rgit_object::ObjectKind;
@@ -53,7 +53,7 @@ pub fn lock_failed(e: LockError) -> Die {
     if let Some(w) = e.warning() {
         eprintln!("warning: {w}");
     }
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// Maps an engine error to git's output: `error:` lines exit with 128.
@@ -66,9 +66,9 @@ pub fn unpack_failed(e: rgit_unpack::Error) -> Die {
             Die::Exit(128)
         }
         e @ (rgit_unpack::Error::InvalidPath(_) | rgit_unpack::Error::MissingBlob(_)) => {
-            Die::Error(e.to_string(), 128)
+            Die::Error(e.to_string(), 128).noted_by(&e)
         }
-        e => Die::Fatal(e.to_string()),
+        e => Die::from_error(&e),
     }
 }
 
@@ -192,7 +192,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let mut lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let mut lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Without -m the old index does not matter (an empty file is fine).
     let (old, old_mtime) = if mode == MODE_NONE {
         let path = repo.setup.cwd.join(repo.index_path());
@@ -382,7 +382,7 @@ fn write_index(
     match output {
         Some(path) => {
             let path: PathBuf = repo.setup.cwd.join(Path::new(path));
-            crate::sparse_index::write_file(index, &path, &LockOptions::default(), &opts)
+            crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
                 .map_err(|_| fail())
         }
         None => crate::sparse_index::write_locked(index, lock, &opts).map_err(|_| fail()),
@@ -433,7 +433,7 @@ fn bind(index: &mut Index, e: Entry) -> Result<(), Die> {
         skip_path_check: true,
         ..AddOptions::default()
     };
-    index.add(e, opts).map_err(|err| Die::Fatal(err.to_string()))
+    index.add(e, opts).map_err(|err| Die::from_error(&err))
 }
 
 /// `read-tree <tree> <tree>...` without `-m`: the trees one over the other
@@ -533,7 +533,7 @@ fn check_out_new(
             Vec::new()
         } else {
             let blob = rgit_unpack::read_blob(repo.odb(), &entry.id)
-                .map_err(|e| Die::Error(e.to_string(), 128))?;
+                .map_err(|e| Die::Error(e.to_string(), 128).noted_by(&e))?;
             if entry.mode.is_file() {
                 conv.to_worktree(entry.path(), &entry.id, blob)
             } else {
@@ -593,7 +593,7 @@ fn read_plain(
     let listed = entries.len();
     let untracked = index.take_untracked_cache();
     for e in entries {
-        index.add(e, add).map_err(|err| Die::Fatal(err.to_string()))?;
+        index.add(e, add).map_err(|err| Die::from_error(&err))?;
     }
     index.set_untracked_cache(untracked);
     // git primes the cache tree from the tree object; a tree with duplicate

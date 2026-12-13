@@ -185,7 +185,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .open(&path)
         .map_err(|e| Die::Fatal(msg::unable_to_create(&shown, &crate::global::strerror(&e))))?;
     file.write_all(report.as_bytes())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     eprintln!("{}", msg::created_report(&shown));
     Ok(0)
 }

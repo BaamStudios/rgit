@@ -270,6 +270,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         level,
         repo.odb.big_file_threshold(),
     );
+    store.shared = config.shared_repository();
     store.unpack_limit = int("fastimport.unpacklimit")
         .or_else(|| int("transfer.unpacklimit"))
         .map_or(100, |v| v.max(0) as u64);
@@ -1994,7 +1995,7 @@ impl<'c> Importer<'c> {
                 .push(update.message("fast-import"))
                 .and_then(|()| tx.commit(&mut hooks))
             {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                 self.failed = true;
             }
         }
@@ -2005,7 +2006,7 @@ impl<'c> Importer<'c> {
                 .push(RefUpdate::update(full.as_str(), oid, None).message("fast-import"))
                 .and_then(|()| tx.commit(&mut hooks))
             {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                 self.failed = true;
             }
         }

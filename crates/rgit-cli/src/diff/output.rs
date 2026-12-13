@@ -911,8 +911,7 @@ impl<'a> Output<'a> {
             let oid = if stream {
                 ObjectId::null(self.hash)
             } else {
-                rgit_hash::hash_object(self.hash, "blob", &data)
-                    .map_err(|e| Die::Fatal(e.to_string()))?
+                rgit_hash::hash_object(self.hash, "blob", &data).map_err(|e| Die::from_error(&e))?
             };
             return Ok(Loaded {
                 mode: side.mode,

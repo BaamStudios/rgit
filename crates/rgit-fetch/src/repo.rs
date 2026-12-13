@@ -48,6 +48,12 @@ pub struct LocalRepo {
     shallow_file: PathBuf,
     /// [`LocalRepo::set_child_env`].
     child_env: Option<rgit_fs::spawn::ChildEnv>,
+    /// `core.sharedRepository`, read from [`LocalRepo::config`] on first use.
+    shared: std::sync::OnceLock<rgit_fs::SharedRepository>,
+    /// Errors of the ref update that git reports after the table of
+    /// updated refs and ends the fetch with exit code 255 for (a lock
+    /// whose permission bits could not be fixed).
+    pub(crate) late_errors: std::sync::Mutex<Vec<String>>,
 }
 
 /// The `reference-transaction` hook: called with the state and the
@@ -58,6 +64,13 @@ pub type TransactionHook =
     dyn Fn(rgit_refs::HookState, &[(String, String, String)]) -> std::result::Result<(), String>;
 
 impl LocalRepo {
+    /// `core.sharedRepository` of the repository, read once on first use;
+    /// what the fetch creates inside the git directory (packs, shallow file,
+    /// bundle lists) gets these permissions.
+    pub fn shared(&self) -> rgit_fs::SharedRepository {
+        *self.shared.get_or_init(|| self.config.shared_repository())
+    }
+
     /// Open the repository described by `setup` with its configuration,
     /// its objects in the directories `dirs` (`GIT_OBJECT_DIRECTORY` and
     /// `GIT_ALTERNATE_OBJECT_DIRECTORIES` on the command line;
@@ -110,6 +123,8 @@ impl LocalRepo {
             sink,
             shallow_file: abs(&setup.common_dir).join("shallow"),
             child_env: None,
+            shared: std::sync::OnceLock::new(),
+            late_errors: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -235,7 +250,8 @@ impl LocalRepo {
 
     /// Hooks writing reflog entries for reference updates.
     pub(crate) fn reflog_hooks(&self) -> Option<ReflogWriter> {
-        let logs = FilesReflog::new(self.git_dir.clone(), self.common_dir.clone(), self.hash);
+        let logs = FilesReflog::new(self.git_dir.clone(), self.common_dir.clone(), self.hash)
+            .with_shared(self.shared());
         self.committer.clone().map(|c| ReflogWriter::new(logs, c))
     }
 }
@@ -243,7 +259,10 @@ impl LocalRepo {
 /// The files reference store with `core.logAllRefUpdates` and lock
 /// timeouts from the configuration.
 fn ref_store(setup: &rgit_repo::Setup, config: &ConfigSet) -> FilesStore {
-    let mut options = FilesOptions::default();
+    let mut options = FilesOptions {
+        shared: config.shared_repository(),
+        ..FilesOptions::default()
+    };
     let log_all = config
         .string("core.logallrefupdates")
         .ok()
@@ -264,12 +283,10 @@ fn ref_store(setup: &rgit_repo::Setup, config: &ConfigSet) -> FilesStore {
     if let Ok(Some(ms)) = config.int("core.filesreflocktimeout") {
         options.ref_lock_timeout = rgit_fs::Timeout::from_millis(ms);
     }
-    FilesStore::with_options(
-        setup.common_dir.clone(),
-        setup.format.object_format,
-        options,
-    )
-    .with_worktree(setup.git_dir.clone())
+    // Absolute, as git names the lock files in its messages.
+    let abs = |p: &Path| std::path::absolute(setup.cwd.join(p)).unwrap_or(p.to_path_buf());
+    FilesStore::with_options(abs(&setup.common_dir), setup.format.object_format, options)
+        .with_worktree(abs(&setup.git_dir))
 }
 
 fn committer(config: &ConfigSet) -> Option<Committer> {

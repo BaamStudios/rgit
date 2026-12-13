@@ -331,7 +331,7 @@ pub fn options(ctx: &Context, config: &ConfigSet, kind: HashKind) -> Result<Opti
         ..Options::default()
     };
     let bool_of = |key: &str| -> Result<Option<bool>, Die> {
-        config.bool(key).map_err(|e| Die::Fatal(e.to_string()))
+        config.bool(key).map_err(|e| Die::from_error(&e))
     };
     if let Some(b) = bool_of("core.warnAmbiguousRefs")? {
         o.warn_ambiguous_refs = b;
@@ -362,7 +362,7 @@ pub fn options(ctx: &Context, config: &ConfigSet, kind: HashKind) -> Result<Opti
         } else {
             let n = e
                 .int(rgit_config::IntWidth::I32)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if n < 4 {
                 crate::messages::print_error(&crate::messages::abbrev_out_of_range(n));
                 return Err(Die::Fatal(unable_to_parse("core.abbrev", e)));

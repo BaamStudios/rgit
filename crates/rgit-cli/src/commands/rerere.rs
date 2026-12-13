@@ -88,7 +88,7 @@ fn forget(ctx: &Context, rr: &Rerere, args: &[String]) -> Result<(), Die> {
         globals: repository::pathspec_globals(ctx),
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))?;
     let lock = rr.lock()?;
     let mut entries = rr.read_merge_rr()?;
     let mut host = rr.host(ctx)?;

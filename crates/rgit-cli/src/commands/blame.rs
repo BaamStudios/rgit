@@ -558,7 +558,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
         .or_else(|| config.string("blame.date").ok().flatten().map(|v| v.to_string()))
     {
         Some(d) => rgit_date::parse_date_mode(&d, rgit_fs::stdio::is_terminal())
-            .map_err(|e| Die::Fatal(e.to_string()))?,
+            .map_err(|e| Die::from_error(&e))?,
         None => DateMode::new(DateStyle::Iso8601),
     };
     let hex_len = repo.hash.hex_len();

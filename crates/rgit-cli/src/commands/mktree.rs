@@ -63,7 +63,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let oid = repo
             .odb
             .write(ObjectKind::Tree, &tree.serialize())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let _ = writeln!(out, "{oid}");
         let _ = out.flush();
         if eof {

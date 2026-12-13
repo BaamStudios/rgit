@@ -20,7 +20,7 @@
 //! The behaviour was checked against the `git` binary with the
 //! differential tests of the `merge` command.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -213,6 +213,13 @@ pub trait Host {
     fn git_dir(&self) -> &Path;
     /// An error with `message`.
     fn fatal(&mut self, message: String) -> Self::Error;
+    /// An error with `message`, preceded by git's `error: cannot fix
+    /// permission bits on <path>` line for each of `notes` (lock files
+    /// whose `core.sharedRepository` bits could not be fixed).
+    fn fatal_noted(&mut self, message: String, notes: Vec<PathBuf>) -> Self::Error {
+        let _ = notes;
+        self.fatal(message)
+    }
     /// An error of the index or tree machinery.
     fn unpack_error(&mut self, error: rgit_unpack::Error) -> Self::Error;
     /// One line for standard output (without its line feed).
@@ -582,6 +589,12 @@ impl<H: Host> Session<'_, H> {
         self.host.fatal(m.into())
     }
 
+    /// `fatal: <err>`, with the notes of the locks in its chain.
+    fn fatal_err(&mut self, err: &(dyn std::error::Error + 'static)) -> H::Error {
+        self.host
+            .fatal_noted(err.to_string(), rgit_fs::permission_failures(err))
+    }
+
     fn failed(&mut self, message: String) -> Outcome {
         Outcome::Failed {
             message,
@@ -627,12 +640,12 @@ impl<H: Host> Session<'_, H> {
     /// their order.
     fn independent(&mut self, tips: &[ObjectId]) -> Result<Vec<ObjectId>, H::Error> {
         let r = strategy::independent(&self.commits(), tips);
-        r.map_err(|e| self.fatal(e.to_string()))
+        r.map_err(|e| self.fatal_err(&e))
     }
 
     fn merge_bases(&mut self, a: &ObjectId, b: &ObjectId) -> Result<Vec<ObjectId>, H::Error> {
         let r = rgit_merge::merge_bases(&self.commits(), a, b);
-        r.map_err(|e| self.fatal(e.to_string()))
+        r.map_err(|e| self.fatal_err(&e))
     }
 
     fn not_possible_ff(&mut self) -> H::Error {
@@ -812,11 +825,26 @@ impl<H: Host> Session<'_, H> {
     }
 
     fn transaction(&mut self, update: RefUpdate) -> Result<(), H::Error> {
+        self.transaction_as(update, false)
+    }
+
+    /// Like [`Self::transaction`]; `wrapped` words a failure as git's
+    /// `update_ref failed for ref '<name>': ...`.
+    fn transaction_as(&mut self, update: RefUpdate, wrapped: bool) -> Result<(), H::Error> {
+        let name = update.name.clone();
         let r = self.host.with_refs(|store, hooks| {
             let mut tx = Transaction::new(store);
             tx.push(update).and_then(|()| tx.commit(hooks))
         })?;
-        r.map_err(|e| self.fatal(e.to_string()))
+        r.map_err(|e| {
+            let notes = rgit_fs::permission_failures(&e);
+            if wrapped && e.to_string().starts_with("cannot lock ref") {
+                self.host
+                    .fatal_noted(format!("update_ref failed for ref '{name}': {e}"), notes)
+            } else {
+                self.host.fatal_noted(e.to_string(), notes)
+            }
+        })
     }
 
     /// Moves `HEAD` (its branch) to `new` with the reflog message `what`.
@@ -840,10 +868,11 @@ impl<H: Host> Session<'_, H> {
 
     /// Records `ORIG_HEAD`.
     fn write_orig_head(&mut self, head: ObjectId) -> Result<(), H::Error> {
-        self.transaction(
+        self.transaction_as(
             RefUpdate::update("ORIG_HEAD", head, None)
                 .no_deref(true)
                 .message(msg::UPDATING_ORIG_HEAD),
+            true,
         )
     }
 
@@ -1169,7 +1198,7 @@ impl<H: Host> Session<'_, H> {
                         }
                         return Ok(Attempt::Failed);
                     }
-                    Err(e) => return Err(self.fatal(e.to_string())),
+                    Err(e) => return Err(self.fatal_err(&e)),
                 };
                 let lines = engine_lines(&r);
                 Ok(Attempt::Memory(r, lines))
@@ -1312,7 +1341,7 @@ impl<H: Host> Session<'_, H> {
                 &index,
                 &rgit_commit::WriteTreeOptions::default(),
             );
-            r.map_err(|e| self.fatal(e.to_string()))?
+            r.map_err(|e| self.fatal_err(&e))?
         } else {
             self.tree_of(&head)?
         };
@@ -1588,8 +1617,13 @@ impl<H: Host> Session<'_, H> {
     /// Writes the state file `name`; a root reference (`AUTO_MERGE`,
     /// `MERGE_AUTOSTASH`) goes into the stack of a reftable repository.
     fn write_file(&mut self, name: &str, data: &[u8]) -> Result<(), H::Error> {
-        let r = rgit_refs::write_root_ref_file(self.host.git_dir(), name, data);
-        r.map_err(|e| self.fatal(e.to_string()))
+        let r = rgit_refs::write_root_ref_file(
+            self.host.git_dir(),
+            name,
+            data,
+            self.host.repo().shared(),
+        );
+        r.map_err(|e| self.fatal_err(&e))
     }
 
     /// `MERGE_HEAD`, `MERGE_MSG` and `MERGE_MODE`.
@@ -1729,7 +1763,7 @@ impl<H: Host> Session<'_, H> {
         }
         let edited = match std::fs::read(&path) {
             Ok(m) => m,
-            Err(e) => return Err(self.fatal(e.to_string())),
+            Err(e) => return Err(self.fatal_err(&e)),
         };
         let cleanup = self.opts.cleanup;
         let mode = cleanup.resolve(use_editor);
@@ -1787,8 +1821,8 @@ impl<H: Host> Session<'_, H> {
         })?;
         let oid = match recorded {
             Ok(oid) => oid,
-            Err(crate::commit::RecordError::Write(e)) => return Err(self.fatal(e.to_string())),
-            Err(crate::commit::RecordError::Ref(e)) => return Err(self.fatal(e.to_string())),
+            Err(crate::commit::RecordError::Write(e)) => return Err(self.fatal_err(&e)),
+            Err(crate::commit::RecordError::Ref(e)) => return Err(self.fatal_err(&e)),
             Err(crate::commit::RecordError::Sign(never)) => match never {},
         };
         for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {

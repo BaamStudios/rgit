@@ -579,7 +579,7 @@ impl State<'_> {
             globals: repository::pathspec_globals(ctx),
             ..Default::default()
         };
-        let ps = Pathspec::parse(args, &opts).map_err(|e| fatal(e.to_string()))?;
+        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))?;
         let prefix = self.repo.prefix();
         let paths: Vec<Vec<u8>> = self
             .index
@@ -711,9 +711,9 @@ impl State<'_> {
                 if let Some(w) = e.warning() {
                     eprintln!("warning: {w}");
                 }
-                Err(fatal(e.to_string()))
+                Err(Stop::Die(Die::from_error(&e)))
             }
-            Err(e) => Err(fatal(e.to_string())),
+            Err(e) => Err(Stop::Die(Die::from_error(&e))),
         }
     }
 }
@@ -1243,6 +1243,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if let Err(Stop::Die(d)) = st.write() {
             st.flush();
             return Err(d);
+        }
+    } else {
+        // git holds the index lock all along without needing it; a lock it
+        // cannot take is not an error, but a permission fix that failed
+        // says so.
+        let path = st.repo.setup.cwd.join(st.repo.index_path());
+        match rgit_fs::LockFile::acquire(&path, &st.repo.index_lock_options()) {
+            Ok(lock) => lock.rollback(),
+            Err(e) => {
+                crate::argv::noted(&e, String::new());
+            }
         }
     }
     st.flush();

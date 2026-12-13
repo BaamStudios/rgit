@@ -52,7 +52,7 @@ pub fn index_path(git_dir: &Path, index_file: Option<&Path>) -> PathBuf {
 /// let hooks = IndexHooks { write_observer: Some(&observer), ..IndexHooks::NONE };
 /// let index = Index::read_file_with(".git/index", kind, &ReadOptions::default(), None, &hooks).unwrap();
 /// index
-///     .write_file_with(".git/index", &Default::default(), &WriteOptions::default(), &hooks)
+///     .write_file_with(".git/index", &rgit_fs::LockOptions::outside_repository(), &WriteOptions::default(), &hooks)
 ///     .unwrap();
 /// ```
 #[derive(Clone, Copy, Default)]
@@ -106,7 +106,7 @@ impl std::fmt::Debug for IndexHooks<'_> {
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
     /// `index.lock` could not be taken.
-    #[error(transparent)]
+    #[error("{0}")]
     Lock(#[from] LockError),
     /// Writing or renaming the lock file failed.
     #[error("unable to write new index file")]
@@ -246,7 +246,7 @@ impl Index {
         let target = file.target().to_path_buf();
         let transformed = hooks.transform(&target, self);
         let index = transformed.as_ref().unwrap_or(self);
-        index.stream_file(&target, &LockOptions::default(), opts, &mut |b| {
+        index.stream_file(&target, &LockOptions::new(file.shared()), opts, &mut |b| {
             file.write_all(b)
         })?;
         Ok(transformed)

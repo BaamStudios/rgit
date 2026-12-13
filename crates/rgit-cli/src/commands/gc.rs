@@ -200,13 +200,17 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let children = Children::new(ctx, &setup)?;
-    let _pid_lock = match gc::PidLock::take(&common, force.get()) {
+    let _pid_lock = match gc::PidLock::take(
+        &common,
+        force.get(),
+        config.shared_repository(),
+    ) {
         Ok(Ok(lock)) => lock,
         Ok(Err(_)) if auto.get() => return Ok(0),
         Ok(Err(running)) => {
             return Err(Die::Fatal(msg::gc_running(&running.host, running.pid)));
         }
-        Err(e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) => return Err(Die::from_error(&e)),
     };
 
     if !skip_foreground.get() {
@@ -304,7 +308,7 @@ struct Children {
 
 impl Children {
     fn new(ctx: &Context, setup: &Setup) -> Result<Children, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR");
         env.push(("GIT_DIR".into(), setup.absolute_git_dir().into_os_string()));
@@ -336,7 +340,7 @@ impl Children {
             Default::default(),
             &rgit_trace::trace2::git_argv(args),
         )
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
         if status.success() {
             Ok(())
         } else {
@@ -352,7 +356,7 @@ impl Children {
             Default::default(),
             &rgit_trace::trace2::git_argv(args),
         )
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
         let _ = rgit_fs::stdio::stdout().write_all(&out.stdout);
         if out.status.success() {
             let _ = std::io::stderr().write_all(&out.stderr);

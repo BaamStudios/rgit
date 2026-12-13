@@ -51,6 +51,60 @@ pub fn outln(line: &str) {
     let _ = out.write_all(b"\n");
 }
 
+/// Prints `error: cannot fix permission bits on <path>` for each lock whose
+/// permission bits could not be fixed (`rgit_fs::permission_failures`) and
+/// returns the message. Like git, the path is absolute, also in the message
+/// that follows.
+pub fn permission_notes(paths: &[std::path::PathBuf], message: String) -> String {
+    if paths.is_empty() {
+        return message;
+    }
+    let rest = absolute_lock_paths(paths, message);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for p in paths {
+        let abs = rgit_fs::messages::shown(&cwd.join(p));
+        use std::io::Write as _;
+        let line = format!("error: cannot fix permission bits on {abs}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+    rest
+}
+
+/// A line of the report of `e` with the lock file of a failed `chmod`
+/// (`chmod on <lock file> failed`) named by its absolute path, as in git.
+pub fn absolute_chmod_path(e: &rgit_config::WriteError, line: String) -> String {
+    match e {
+        rgit_config::WriteError::Chmod { lock_path, .. } => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            line.replace(
+                &rgit_fs::messages::shown(lock_path),
+                &rgit_fs::messages::shown(&cwd.join(lock_path)),
+            )
+        }
+        _ => line,
+    }
+}
+
+/// `message` with the lock paths `paths` made absolute where it quotes
+/// them.
+pub fn absolute_lock_paths(paths: &[std::path::PathBuf], message: String) -> String {
+    let mut rest = message;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for p in paths {
+        let abs = rgit_fs::messages::shown(&cwd.join(p));
+        let rel = rgit_fs::messages::shown(p);
+        rest = rest.replace(&format!("'{rel}'"), &format!("'{abs}'"));
+    }
+    rest
+}
+
+/// `message` for printing after the notes of the locks in the chain of
+/// `err` whose permission bits could not be fixed (printed now); the lock
+/// paths in it are absolute, as in git.
+pub fn noted(err: &(dyn std::error::Error + 'static), message: String) -> String {
+    permission_notes(&rgit_fs::permission_failures(err), message)
+}
+
 /// `eprintln!` for a message that may hold escaped names. Like the
 /// crate's `eprintln!`, the line goes out in a single write: a parent that
 /// relays our stderr packet by packet (`upload-archive`) must not see it

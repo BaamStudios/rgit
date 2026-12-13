@@ -60,7 +60,7 @@ pub struct Accepted {
 
 impl Accepted {
     /// Write [`Accepted::config`] to the configuration file `path`.
-    pub fn write(&self, path: &Path) {
+    pub fn write(&self, path: &Path, shared: rgit_fs::SharedRepository) {
         for (key, value) in &self.config {
             let req = rgit_config::edit::SetRequest {
                 key: key.as_bytes(),
@@ -69,7 +69,7 @@ impl Accepted {
                 all: false,
                 comment: None,
             };
-            let _ = rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::default(), &req);
+            let _ = rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared), &req);
         }
     }
 

@@ -109,10 +109,21 @@ pub fn write_root_ref_file(
     git_dir: &std::path::Path,
     name: &str,
     content: &[u8],
+    shared: rgit_fs::SharedRepository,
 ) -> std::io::Result<()> {
     let git_dir = &location::resolve(git_dir);
     if !is_stack_root_ref(name) || !reftable::backend::uses_reftable(git_dir) {
-        return std::fs::write(rgit_fs::path::join(git_dir, name), content);
+        let path = rgit_fs::path::join(git_dir, name);
+        std::fs::write(&path, content)?;
+        // The references (`ORIG_HEAD`, `AUTO_MERGE`, `CHERRY_PICK_HEAD`,
+        // `REVERT_HEAD`, `REBASE_HEAD`, `MERGE_AUTOSTASH`, `BISECT_HEAD`)
+        // get the `core.sharedRepository` permissions as any reference
+        // does; the plain state files (`MERGE_HEAD`, `BISECT_LOG`, ...) do
+        // not, as in git.
+        if is_stack_root_ref(name) {
+            shared.apply(&path)?;
+        }
+        return Ok(());
     }
     let text = rgit_bstr::from_bytes(content);
     let text = text.trim();

@@ -608,7 +608,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let specs = &argv[i + 1..];
     let setup = repo::setup(ctx, repo::Mode::Required)?;
     let config = repo::config(ctx, &setup);
-    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
     let env = SystemEnv::default();
     let settings = Settings {
         env: &env,
@@ -618,9 +618,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         sink: crate::callbacks::stderr_sink(),
         credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
-    let mut http = DumbHttp::connect(url, &settings).map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut http = DumbHttp::connect(url, &settings).map_err(|e| Die::from_error(&e))?;
     let remote = remote_refs(
-        http.info_refs().map_err(|e| Die::Fatal(e.to_string()))?,
+        http.info_refs().map_err(|e| Die::from_error(&e))?,
         repo.hash,
     );
     let mut updates = Vec::new();

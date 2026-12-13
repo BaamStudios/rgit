@@ -13,7 +13,7 @@
 use crate::argv::CommandArgs as _;
 use std::io::Write as _;
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_index::{Entry, Index, Stage};
 use rgit_object::ObjectKind;
@@ -122,7 +122,7 @@ fn merge_mode() -> Option<MergeMode> {
 /// error).
 fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>), Die> {
     let _ = rgit_fs::stdio::stdout().flush();
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut cmd = std::process::Command::new(exe);
     if let Some(style) = &mode.style {
         cmd.raw_arg("-c")
@@ -133,7 +133,7 @@ fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>),
         .envs(mode.env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok((out.status.code().unwrap_or(128), out.stdout, out.stderr))
 }
 
@@ -327,7 +327,7 @@ fn move_index_inner(
 ) -> Result<Option<Moved>, Die> {
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
@@ -528,9 +528,7 @@ fn local_changes(
                 let st = if e.flags.skip_worktree {
                     Status::Unchanged
                 } else {
-                    checker
-                        .check(e)
-                        .map_err(|err| Die::Fatal(err.to_string()))?
+                    checker.check(e).map_err(|err| Die::from_error(&err))?
                 };
                 match st {
                     Status::Deleted => line(b'D', e.path()),
@@ -627,7 +625,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
         let mut tx = Transaction::new(&store);
         tx.push(u)
             .and_then(|()| tx.commit(hooks))
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     };
 
     let mut existed = false;
@@ -652,6 +650,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
             let trepo = tracking::Repo {
                 setup: &repo.setup,
                 config: &repo.config,
+                shared: repo.shared(),
                 store: &store,
                 revs,
             };
@@ -1101,7 +1100,7 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
     let mut tx = Transaction::new(&store);
     tx.push(RefUpdate::symref_update("HEAD", full.as_str(), None).no_deref(true))
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     prefer_symlink_head(repo, &store, &full);
     let cancelled = crate::commands::reset::remove_branch_state(&repo.setup.git_dir, repo.hash);
     if reflog {
@@ -1109,8 +1108,9 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
             repo.setup.git_dir.clone(),
             repo.setup.common_dir.clone(),
             repo.hash,
-        );
-        logs.create(&full).map_err(|e| Die::Fatal(e.to_string()))?;
+        )
+        .with_shared(repo.shared());
+        logs.create(&full).map_err(|e| Die::from_error(&e))?;
     }
     if !quiet {
         // `checkout --orphan` keeps the index and work tree and says

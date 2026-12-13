@@ -200,8 +200,8 @@ impl Repository {
         force: bool,
     ) -> Result<()> {
         let index_path = self.repo.index_path();
-        let mut lock =
-            LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_error)?;
+        let mut lock = LockFile::acquire(&index_path, &LockOptions::new(self.repo.shared()))
+            .map_err(lock_error)?;
         let mut sparse = self.sparse_index();
         let mut index = self.read_index_with(&mut sparse)?;
         let patterns = self.sparse_patterns();

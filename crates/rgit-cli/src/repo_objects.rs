@@ -20,8 +20,14 @@ use crate::{Context, Die};
 
 /// Print diagnostics of the library the way git prints them.
 pub fn print_diagnostics(diagnostics: &[rgit_porcelain::Diagnostic]) {
+    let mut noted: Vec<std::path::PathBuf> = Vec::new();
     for d in diagnostics {
-        let text = d.to_string();
+        if let Some(p) = &d.permission_path {
+            crate::argv::permission_notes(std::slice::from_ref(p), String::new());
+            noted.push(p.clone());
+            continue;
+        }
+        let text = crate::argv::absolute_lock_paths(&noted, d.to_string());
         if crate::odb_env::already_told(&text) {
             continue;
         }
@@ -46,12 +52,23 @@ pub fn config_error(e: &rgit_config::Error) -> Die {
 /// The command line's error for an error of the library: its
 /// diagnostics printed, then the error as git reports it.
 pub fn die(e: rgit_porcelain::Error) -> Die {
+    let notes = e.permission_failures().to_vec();
     let (kind, diagnostics) = e.into_parts();
     print_diagnostics(&diagnostics);
+    let noted = |d: Die| {
+        if notes.is_empty() {
+            d
+        } else {
+            Die::Noted {
+                notes: notes.clone(),
+                inner: Box::new(d),
+            }
+        }
+    };
     match kind {
         rgit_porcelain::ErrorKind::Setup(e) => crate::repo::die(e),
         rgit_porcelain::ErrorKind::Config(e) => config_error(&e),
-        rgit_porcelain::ErrorKind::Fatal(m) => Die::Fatal(m),
+        rgit_porcelain::ErrorKind::Fatal(m) => noted(Die::Fatal(m)),
         other => Die::Fatal(rgit_porcelain::Error::new(other).to_string()),
     }
 }
@@ -185,7 +202,7 @@ pub fn env_bool(name: &str, default: bool) -> bool {
 pub fn max_tree_depth(config: &ConfigSet) -> Result<i64, Die> {
     Ok(config
         .int("core.maxtreedepth")
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .unwrap_or(2048))
 }
 

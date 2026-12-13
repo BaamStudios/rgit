@@ -150,7 +150,7 @@ pub fn lookup(config: &ConfigSet, cmd: &str) -> Result<Option<String>, Die> {
     match entry.string() {
         Ok(v) => Ok(Some(v.to_str_lossy().into_owned())),
         Err(err) => {
-            eprintln!("error: {err}");
+            eprintln!("error: {}", crate::argv::noted(&err, err.to_string()));
             Err(Die::Fatal(crate::messages::config::bad_config_line(
                 entry.line,
                 &entry.source.origin.describe(),

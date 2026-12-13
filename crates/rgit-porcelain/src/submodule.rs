@@ -321,7 +321,7 @@ pub fn resolve_relative_url(rel: &str, base: &str, up_path: Option<&str>) -> Res
         rel.as_bytes(),
     )
     .map(|u| u.to_str_lossy().into_owned())
-    .map_err(|e| Error::fatal(e.to_string()))
+    .map_err(|e| Error::from_source(&e))
 }
 
 /// What `git submodule init` writes for one submodule ([`init_plan`]).
@@ -373,7 +373,12 @@ use crate::messages::submodule as msg;
 /// # Errors
 ///
 /// The file cannot be written.
-pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<()> {
+pub fn set_in_file(
+    path: &Path,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: Option<&str>,
+) -> Result<()> {
     // Names that are not UTF-8 go into the file as their raw bytes.
     let key = rgit_bstr::to_bytes(key);
     let raw = value.map(rgit_bstr::to_bytes);
@@ -384,10 +389,10 @@ pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<()> {
         all: value.is_none(),
         comment: None,
     };
-    match rgit_config::write::set_in_file(path, &Default::default(), &req) {
+    match rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared), &req) {
         Ok(()) => Ok(()),
         Err(_) if value.is_none() => Ok(()),
-        Err(e) => Err(Error::fatal(e.to_string())),
+        Err(e) => Err(Error::from_source(&e)),
     }
 }
 
@@ -441,9 +446,12 @@ pub fn connect(work_tree: &Path, git_dir: &Path) -> Result<()> {
         work_tree.join_git(".git"),
         format!("gitdir: {}\n", to_git.to_string_lossy()),
     )
-    .map_err(|e| Error::fatal(e.to_string()))?;
+    .map_err(|e| Error::from_source(&e))?;
     set_in_file(
         &git_dir.join_git("config"),
+        // The configuration of the submodule's own repository, whose
+        // `core.sharedRepository` is not read here.
+        rgit_fs::SharedRepository::Umask,
         "core.worktree",
         Some(&to_wt.to_string_lossy()),
     )
@@ -480,9 +488,9 @@ pub fn move_git_dir(from: &Path, target: &Path) -> Result<()> {
         })
         .collect();
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Error::fatal(e.to_string()))?;
+        std::fs::create_dir_all(parent).map_err(|e| Error::from_source(&e))?;
     }
-    std::fs::rename(from, target).map_err(|e| Error::fatal(e.to_string()))?;
+    std::fs::rename(from, target).map_err(|e| Error::from_source(&e))?;
     for (rel, wt) in nested {
         if wt.join_git(".git").is_file() {
             connect(&wt, &target.join_git(rel))?;

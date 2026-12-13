@@ -72,8 +72,13 @@ pub fn real(p: &Path) -> PathBuf {
 
 /// Write `key` into the configuration file `path`
 /// ([`rgit_porcelain::submodule::set_in_file`]).
-pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<(), Die> {
-    Ok(rgit_porcelain::submodule::set_in_file(path, key, value)?)
+pub fn set_in_file(
+    path: &Path,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), Die> {
+    Ok(rgit_porcelain::submodule::set_in_file(path, shared, key, value)?)
 }
 
 /// Connect a work tree and a git directory
@@ -176,14 +181,14 @@ impl Super {
 
     /// `git config <key> <value>` (`None` unsets all values).
     pub fn set_config(&self, key: &str, value: Option<&str>) -> Result<(), Die> {
-        set_in_file(&self.config_path(), key, value)
+        set_in_file(&self.config_path(), self.repo.shared(), key, value)
     }
 
     /// Remove the section `submodule.<name>`.
     pub fn remove_section(&self, section: &str) -> Result<(), Die> {
         match rgit_config::write::rename_section_in_file(
             &self.config_path(),
-            &Default::default(),
+            &rgit_fs::LockOptions::new(self.repo.shared()),
             section.as_bytes(),
             None,
         ) {
@@ -196,7 +201,7 @@ impl Super {
             {
                 Ok(())
             }
-            Err(e) => Err(Die::Fatal(e.to_string())),
+            Err(e) => Err(Die::from_error(&e)),
         }
     }
 
@@ -250,7 +255,7 @@ impl Super {
             globals: repository::pathspec_globals(&self.ctx),
             ..Default::default()
         };
-        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))?;
         Ok(crate::diff::without_index_gitlink_slashes(&self.repo, ps))
     }
 
@@ -409,7 +414,7 @@ impl Super {
         let chosen = match chosen {
             Some(c) => c,
             None => rgit_hash::hash_object(self.hash(), "blob", name.as_bytes())
-                .map_err(|e| Die::Fatal(e.to_string()))?
+                .map_err(|e| Die::from_error(&e))?
                 .to_string(),
         };
         let value = self.relative_module_dir(&chosen);
@@ -443,12 +448,19 @@ impl Super {
 
     /// Set (or unset) a key in `.gitmodules` of the work tree.
     pub fn set_gitmodules(&self, key: &str, value: Option<&str>) -> Result<(), Die> {
-        set_in_file(&self.work_tree.join_git(".gitmodules"), key, value)
+        // Edited through the lock of a config file, `.gitmodules` gets the
+        // setting of the superproject like any config file.
+        set_in_file(
+            &self.work_tree.join_git(".gitmodules"),
+            self.repo.shared(),
+            key,
+            value,
+        )
     }
 
     /// A child process of this binary running in the superproject.
     pub fn git(&self, args: &[&str]) -> Result<Command, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut cmd = Command::new(exe);
         let mut env = self.ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
@@ -463,7 +475,7 @@ impl Super {
     /// A child process of this binary running in the submodule work tree
     /// `dir` (absolute, or relative to the top of the superproject).
     pub fn sub_git(&self, dir: &Path, args: &[&str]) -> Result<Command, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut cmd = Command::new(exe);
         self.sub_env(&mut cmd);
         cmd.raw_args(args).current_dir(self.work_tree.join_git(dir));
@@ -555,7 +567,7 @@ pub fn sub_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
 pub fn run_status(cmd: &mut Command) -> Result<i32, Die> {
     use std::io::Write as _;
     let _ = rgit_fs::stdio::stdout().flush();
-    let status = cmd.status().map_err(|e| Die::Fatal(e.to_string()))?;
+    let status = cmd.status().map_err(|e| Die::from_error(&e))?;
     // A child killed by SIGPIPE: our output goes to the same closed pipe;
     // end quietly with the same status.
     #[cfg(unix)]

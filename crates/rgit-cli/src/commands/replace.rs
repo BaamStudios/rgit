@@ -268,7 +268,7 @@ impl Replace<'_> {
             match done {
                 Ok(()) => deleted.push(msg::deleted(&hex)),
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                     code = 1;
                 }
             }
@@ -296,7 +296,7 @@ impl Replace<'_> {
         let mut hooks = UpdateHooks::new(&self.repo.setup, &self.repo.config, self.objects);
         let mut tx = Transaction::new(self.store);
         if let Err(e) = tx.push(update).and_then(|()| tx.commit(&mut hooks)) {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
             return Err(());
         }
         Ok(())
@@ -409,7 +409,7 @@ impl Replace<'_> {
             self.repo
                 .odb
                 .write(kind, &data)
-                .map_err(|e| Die::Fatal(e.to_string()))?
+                .map_err(|e| Die::from_error(&e))?
         };
         if new == oid {
             return Err(Die::Error(msg::same_object(&oid.to_hex()), FAILED));
@@ -422,7 +422,7 @@ impl Replace<'_> {
 
     /// Run `mktree` on the edited file (as git does); `None` if it failed.
     fn mktree(&self, path: &Path) -> Result<Option<ObjectId>, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let input = std::fs::File::open(path)
             .map_err(|e| Die::Fatal(format!("{}: {}", path.display(), crate::global::strerror(&e))))?;
         let out = std::process::Command::new(exe)
@@ -431,7 +431,7 @@ impl Replace<'_> {
             .stdin(input)
             .stderr(std::process::Stdio::inherit())
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if !out.status.success() {
             return Ok(None);
         }
@@ -534,7 +534,7 @@ impl Replace<'_> {
         let new = match self.repo.odb.write(ObjectKind::Commit, &data) {
             Ok(id) => id,
             Err(e) => {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                 return Err(());
             }
         };

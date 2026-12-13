@@ -165,8 +165,8 @@ impl<'a> Client<'a> {
     /// Parse `data` as a bundle list found at `uri`; errors go to the sink.
     fn parse_list(&self, uri: &str, data: &[u8]) -> Option<BundleList> {
         let dir = self.bundles_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let tmp = rgit_fs::TempFile::new_in(&dir, "tmp_uri_").ok();
+        let _ = rgit_fs::create_dir_all_shared(&dir, self.repo().shared());
+        let tmp = rgit_fs::TempFile::new_in(&dir, "tmp_uri_", self.repo().shared()).ok();
         let path = tmp
             .as_ref()
             .map_or_else(|| dir.join("tmp_uri"), |t| t.path().to_path_buf());

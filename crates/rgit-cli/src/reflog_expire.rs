@@ -37,7 +37,8 @@ impl Config {
 
 /// Prunes the entries of the reflog `log.name` (worktree `log.git_dir`)
 /// that `rule` selects, and with `stale` those that point to broken
-/// commits; `--verbose` lines go to standard output.
+/// commits; `--verbose` lines go to standard output. `false`: the lock of
+/// the reference could not be taken (reported, git then exits with 255).
 pub fn prune(
     repo: &Repo,
     common_dir: &Path,
@@ -45,17 +46,25 @@ pub fn prune(
     rule: Rule,
     o: Options,
     stale: Option<&mut StaleFix>,
-) -> Result<(), Die> {
+) -> Result<bool, Die> {
     let mut out = rgit_fs::stdio::stdout().lock();
     let pruned = rgit_porcelain::reflog::prune(repo, common_dir, log, rule, o, stale, &mut |l| {
         let _ = out.write_all(l);
     });
     let _ = out.flush();
     drop(out);
+    if let Some(e) = &pruned.lock_error {
+        let line = format!("error: cannot lock ref '{}': {e}", log.name);
+        eprintln!(
+            "{}",
+            crate::argv::permission_notes(&pruned.lock_notes, line)
+        );
+        return Ok(false);
+    }
     if let Some(new) = pruned.update_ref {
         update_ref(repo, log, new);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// `--updateref`: points the reference of `log` at `new` without a reflog

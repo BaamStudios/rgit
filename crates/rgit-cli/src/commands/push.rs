@@ -825,7 +825,7 @@ impl Push<'_> {
             for update in updates {
                 let mut tx = rgit_refs::Transaction::new(&store);
                 if let Err(e) = tx.push(update).and_then(|()| tx.commit(&mut hooks)) {
-                    eprintln!("error: {e}");
+                    eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                 }
             }
         }
@@ -1381,7 +1381,7 @@ impl Push<'_> {
             }
             let mut tx = rgit_refs::Transaction::new(&store);
             if let Err(e) = tx.push(update).and_then(|()| tx.commit(&mut hooks)) {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
             }
         }
         Ok(())
@@ -1421,7 +1421,7 @@ impl Push<'_> {
                     all: false,
                     comment: None,
                 };
-                rgit_config::write::set_in_file(&path, &rgit_fs::LockOptions::default(), &req)
+                rgit_config::write::set_in_file(&path, &rgit_fs::LockOptions::new(self.config.shared_repository()), &req)
                     .map_err(fatal)?;
             }
             if !self.flags.quiet {

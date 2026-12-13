@@ -478,7 +478,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     let cl = command_line(ctx);
     let cwd = rgit_fs::path::current_dir()
         .map_err(|e| Die::Fatal(crate::messages::cannot_get_cwd(&crate::global::strerror(&e))))?;
-    let early = repo_init::load_config(&env, &cl, None).map_err(|e| Die::Fatal(e.to_string()))?;
+    let early = repo_init::load_config(&env, &cl, None).map_err(|e| Die::from_error(&e))?;
 
     let origin = match &opts.origin {
         Some(o) => o.clone(),
@@ -506,7 +506,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     let dir = match dir_arg {
         Some(d) => d.to_owned(),
         None => rgit_remote::url::humanish_dir(repo.as_bytes(), opts.bare, source.bundle)
-            .map_err(|e| Die::Fatal(e.to_string()))?
+            .map_err(|e| Die::from_error(&e))?
             .to_string(),
     };
     if let Some(d) = &opts.depth {
@@ -686,7 +686,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         let url = source.connect_url.as_bytes();
         if url.find(b"://").is_some() && !rgit_remote::url::is_url(url) {
             if let Err(e) = rgit_remote::url::parse_connect_url(url) {
-                return Err(Die::Fatal(e.to_string()));
+                return Err(Die::from_error(&e));
             }
         }
     }
@@ -740,7 +740,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     if let Some(uri) = &opts.bundle_uri {
         let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
         let config = refs_support::load_config(ctx, &setup)?;
-        let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+        let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
         let bundle_settings = ConnectSettings {
             env: &env,
             config: &repo.config,
@@ -1062,7 +1062,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         }
     }
     if let Some(a) = &accepted {
-        a.write(&config_path);
+        a.write(&config_path, repo.shared());
     }
     // Take over the remote's object format: record it, and open the
     // repository again so that objects and references use it.
@@ -1289,7 +1289,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         }
         if !shallow.is_empty() {
             let set: std::collections::BTreeSet<ObjectId> = shallow.iter().copied().collect();
-            rgit_fetch::shallow::write(&repo.shallow_file(), &set).map_err(|e| fatal(&e))?;
+            rgit_fetch::shallow::write(&repo.shallow_file(), &set, repo.shared()).map_err(|e| fatal(&e))?;
         }
 
         // The initial reference transaction: one new `packed-refs` file,
@@ -1336,7 +1336,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         let mut tx = Transaction::new(&store);
         tx.push(u)
             .and_then(|()| tx.commit(hooks))
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     };
     // HEAD as a symbolic reference: a file, or in a reftable repository an
     // update of the stack (seen by the reference-transaction hook).
@@ -1530,7 +1530,7 @@ fn update_submodules(
     root: &Path,
     filter_submodules: bool,
 ) -> CmdResult {
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut args: Vec<String> = ["submodule", "update", "--require-init", "--recursive"]
         .map(String::from)
         .to_vec();
@@ -1576,7 +1576,7 @@ fn update_submodules(
         .raw_args(&args)
         .current_dir(root)
         .status()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(status.code().unwrap_or(128))
 }
 
@@ -1597,8 +1597,8 @@ fn initial_checkout(
         .peel_to(commit, ObjectKind::Tree)
         .ok_or_else(|| Die::Fatal(msg::unable_to_read_tree(&commit.to_hex())))?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let mut lock = rgit_fs::LockFile::acquire(&index_path, &rgit_fs::LockOptions::default())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut lock = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options())
+        .map_err(|e| Die::from_error(&e))?;
     let (old, old_mtime) = repo.read_index()?;
     let root = repo.setup.cwd.join(repo.work_tree()?);
     let checker = repo.checker(old_mtime)?;
@@ -1694,7 +1694,7 @@ fn switch_object_format(
             refs_support::shared_repository(config),
             head.as_deref(),
         )
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     }
     Ok(())
 }
@@ -1718,6 +1718,23 @@ fn open_new_repository(
 /// A boolean setting, `false` when unset or not a boolean.
 fn config_bool(config: &rgit_config::ConfigSet, key: &str) -> bool {
     config.bool(key).ok().flatten().unwrap_or(false)
+}
+
+/// `core.sharedRepository` as the configuration file `path` of a new
+/// repository has it (the file the clone writes its settings into): what
+/// the clone writes there from then on takes it.
+fn shared_in_file(path: &Path) -> rgit_fs::SharedRepository {
+    std::fs::read(path)
+        .ok()
+        .and_then(|data| {
+            rgit_config::parse_bytes(
+                &data,
+                rgit_config::Origin::File(path.to_path_buf()),
+                rgit_config::Scope::Local,
+            )
+            .ok()
+        })
+        .map_or_else(Default::default, |c| c.shared_repository())
 }
 
 fn config_write(path: &Path, key: &str, value: &str, add: bool) -> Result<(), Die> {
@@ -1746,9 +1763,9 @@ fn config_write(path: &Path, key: &str, value: &str, add: bool) -> Result<(), Di
         all: false,
         comment: None,
     };
-    rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::default(), &req)
+    rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared_in_file(path)), &req)
         .map(|_| ())
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// `key` with its section and variable name in lower case (the
@@ -1839,16 +1856,19 @@ fn defer_reftable_head(
         refs_support::shared_repository(&config),
         None,
     )
-    .map_err(|e| Die::Fatal(e.to_string()))?;
+    .map_err(|e| Die::from_error(&e))?;
     Ok(Some(head))
 }
 
 fn set_head_symref(git_dir: &Path, target: &str) -> Result<(), Die> {
-    let mut lock = rgit_fs::LockFile::acquire(git_dir.join("HEAD"), &rgit_fs::LockOptions::default())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut lock = rgit_fs::LockFile::acquire(
+        git_dir.join("HEAD"),
+        &rgit_fs::LockOptions::new(shared_in_file(&git_dir.join("config"))),
+    )
+        .map_err(|e| Die::from_error(&e))?;
     lock.write_all(&rgit_bstr::to_bytes(&format!("ref: {target}\n")))
         .and_then(|()| lock.commit())
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// The initial reference transaction: every fetched reference goes into a
@@ -1866,13 +1886,17 @@ fn write_packed_refs(setup: &Setup, config: &ConfigSet, refs: &[PackedRef]) -> R
         let mut tx = rgit_refs::Transaction::new(&store);
         for r in refs {
             tx.push(rgit_refs::RefUpdate::create(r.name.clone(), r.oid))
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         return tx
             .commit(&mut hooks)
-            .map_err(|e| Die::Fatal(e.to_string()));
+            .map_err(|e| Die::from_error(&e));
     }
-    Ok(steps::write_packed_refs(&store.packed_refs_path(), refs)?)
+    Ok(steps::write_packed_refs(
+        &store.packed_refs_path(),
+        refs,
+        config.shared_repository(),
+    )?)
 }
 
 

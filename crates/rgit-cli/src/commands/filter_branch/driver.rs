@@ -249,9 +249,9 @@ impl Shell {
         );
         let script = tempdir.join("driver.sh");
         std::fs::write(&script, driver(filters, tempdir, workdir, empty_tree, &token))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-        let (req_r, req_w) = std::io::pipe().map_err(|e| Die::Fatal(e.to_string()))?;
-        let (rep_r, rep_w) = std::io::pipe().map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
+        let (req_r, req_w) = std::io::pipe().map_err(|e| Die::from_error(&e))?;
+        let (rep_r, rep_w) = std::io::pipe().map_err(|e| Die::from_error(&e))?;
         let _ = rgit_fs::stdio::stdout().flush();
         let mut cmd = Command::new(rgit_fs::spawn::shell_path());
         cmd.arg(&script)
@@ -259,7 +259,7 @@ impl Shell {
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::from(req_r))
             .stdout(Stdio::from(rep_w));
-        let child = cmd.spawn().map_err(|e| Die::Fatal(e.to_string()))?;
+        let child = cmd.spawn().map_err(|e| Die::from_error(&e))?;
         // `cmd` owned the child's ends of the pipes; drop it so that only
         // the child holds them and an exited shell shows as end of file.
         drop(cmd);
@@ -317,12 +317,12 @@ impl Shell {
             let n = self
                 .replies
                 .read(&mut chunk)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if n == 0 {
                 Self::forward(&self.pending);
                 self.pending.clear();
                 drop(self.requests.take());
-                let status = self.child.wait().map_err(|e| Die::Fatal(e.to_string()))?;
+                let status = self.child.wait().map_err(|e| Die::from_error(&e))?;
                 return Ok(Reply::Exited(status.code().unwrap_or(128)));
             }
             self.pending.extend_from_slice(&chunk[..n]);

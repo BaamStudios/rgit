@@ -96,7 +96,7 @@ fn list(ctx: &Context, verbose: bool) -> CmdResult {
         }
         let remote = remotes
             .get(&name, None)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         // Without any URL configured, nothing is shown (the remote's name
         // is not used as its URL here).
         let has_url = has_configured_url(&repo.config, &name, "url");

@@ -152,7 +152,7 @@ fn patch_index(
     let _cleanup = Remove(&tmp);
     let real = repo.setup.cwd.join(repo.index_path());
     if real.exists() {
-        std::fs::copy(&real, &tmp).map_err(|e| fatal(e.to_string()))?;
+        std::fs::copy(&real, &tmp).map_err(|e| Die::from_error(&e))?;
         // The copy keeps the index's time: racily clean entries are
         // judged against it.
         if let Ok(modified) = std::fs::metadata(&real).and_then(|m| m.modified()) {
@@ -174,7 +174,7 @@ fn patch_index(
         return Ok(Index::new(repo.hash));
     }
     crate::sparse_index::read_file(&tmp, repo.hash, &rgit_index::ReadOptions::default())
-        .map_err(|e| fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// Split `--fixup=<value>` into its kind and commit; an unknown
@@ -687,7 +687,7 @@ fn index_from_flat(hash: rgit_hash::HashKind, flat: &Flat) -> Result<Index, Die>
                 Entry::new(path.clone(), Stage::MERGED, IndexMode(side.mode), side.oid),
                 crate::index_config::add_options(),
             )
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     }
     Ok(index)
 }
@@ -701,7 +701,7 @@ fn write_index(repo: &Repo, index: &mut Index, mtime: Option<rgit_index::Time>) 
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, index)?;
     crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
-        .map_err(|e| fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// Take the work tree state of `path` into `index`: re-hash it, or drop
@@ -734,7 +734,7 @@ fn update_path(
                                 ..Default::default()
                             },
                         )
-                        .map_err(|err| fatal(err.to_string()))?;
+                        .map_err(|err| Die::from_error(&err))?;
                     index.invalidate_path(path);
                 }
             } else if repository::submodule_of_other_hash(&full, repo.hash) {
@@ -763,7 +763,7 @@ fn update_path(
                             ..Default::default()
                         },
                     )
-                    .map_err(|err| fatal(err.to_string()))?;
+                    .map_err(|err| Die::from_error(&err))?;
                 index.invalidate_path(path);
                 return Ok(());
             }
@@ -797,7 +797,7 @@ fn update_path(
                         ..Default::default()
                     },
                 )
-                .map_err(|err| fatal(err.to_string()))?;
+                .map_err(|err| Die::from_error(&err))?;
             index.invalidate_path(path);
         }
         None => {
@@ -871,7 +871,7 @@ fn update_all(
                     ..Default::default()
                 },
             )
-            .map_err(|err| fatal(err.to_string()))?;
+            .map_err(|err| Die::from_error(&err))?;
         index.invalidate_path(&path);
     }
     Ok(changed)
@@ -894,10 +894,10 @@ impl HookIndex {
         let opts = crate::index_config::write_options(&repo.config, index)?;
         let path = rgit_fs::path::join(&repo.setup.cwd, repo.index_path());
         let mut lock = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         lock.file_mut()
             .write_all(&index.to_bytes(&opts))
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let lock_path = lock.lock_path().to_path_buf();
         self.lock = Some(lock);
         let Some(commit) = commit else {
@@ -907,7 +907,7 @@ impl HookIndex {
             rgit_fs::path::join(&repo.setup.cwd, &repo.setup.git_dir),
             format!("next-index-{}.lock", std::process::id()),
         );
-        std::fs::write(&temp, commit.to_bytes(&opts)).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&temp, commit.to_bytes(&opts)).map_err(|e| Die::from_error(&e))?;
         self.temp = Some(temp.clone());
         Ok(temp)
     }
@@ -1472,7 +1472,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             implicit_base: rgit_pathspec::ImplicitBase::Top,
             ..Default::default()
         };
-        let pathspec = Pathspec::parse(&args.paths, &opts).map_err(|e| fatal(e.to_string()))?;
+        let pathspec = Pathspec::parse(&args.paths, &opts).map_err(|e| Die::from_error(&e))?;
         let pathspec = pathspec.strip_gitlink_slashes(|p| {
             index
                 .entries()
@@ -1524,7 +1524,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                         };
                     }
                     temp.add(e, crate::index_config::add_options())
-                        .map_err(|err| fatal(err.to_string()))?;
+                        .map_err(|err| Die::from_error(&err))?;
                 }
             }
             commit_index = Some(temp);
@@ -1582,6 +1582,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // target that does not exist fails only after that.
     if !deferred && !args.all && !args.only {
         write_index(&repo, &mut index, index_mtime)?;
+    } else if deferred || args.all {
+        // git locks the index before it does anything else with the
+        // result (the lock is taken again when the index is written), so
+        // a lock that cannot be taken fails first.
+        let path = rgit_fs::path::join(&repo.setup.cwd, repo.index_path());
+        let probe = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
+            .map_err(|e| Die::from_error(&e))?;
+        probe.rollback();
     }
     // An amend! message comes from the target commit (checked once the
     // index is prepared, as in git).
@@ -1697,7 +1705,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             // Take over what the hook changed.
             let reread = |p: &Path| {
                 crate::sparse_index::read_file(p, repo.hash, &Default::default())
-                    .map_err(|e| fatal(e.to_string()))
+                    .map_err(|e| Die::from_error(&e))
             };
             if let Some(temp) = &hook_index.temp {
                 commit_index = Some(reread(temp)?);
@@ -1982,7 +1990,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 )?);
             }
         }
-        std::fs::write(&editmsg, &file).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&editmsg, &file).map_err(|e| Die::from_error(&e))?;
     } else {
         // Comment lines go only once the message is read back (git
         // writes them, e.g. the "Conflicts:" block of a cherry-pick).
@@ -1990,10 +1998,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Cleanup::Strip | Cleanup::Scissors => cmsg::stripspace(&message, None),
             m => cmsg::cleanup(&message, m, &comment),
         };
-        std::fs::write(&editmsg, &written).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&editmsg, &written).map_err(|e| Die::from_error(&e))?;
     }
     if !args.trailers.is_empty() {
-        let data = std::fs::read(&editmsg).map_err(|e| fatal(e.to_string()))?;
+        let data = std::fs::read(&editmsg).map_err(|e| Die::from_error(&e))?;
         let new: Vec<rgit_trailer::NewTrailer> = args
             .trailers
             .iter()
@@ -2020,7 +2028,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 out.extend_from_slice(&rest);
             }
         }
-        std::fs::write(&editmsg, &out).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&editmsg, &out).map_err(|e| Die::from_error(&e))?;
     }
     // Nothing to commit: git has written COMMIT_EDITMSG by now.
     if !committable && !args.allow_empty {
@@ -2102,7 +2110,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Ok(1);
         }
     }
-    let message = std::fs::read(&editmsg).map_err(|e| fatal(e.to_string()))?;
+    let message = std::fs::read(&editmsg).map_err(|e| Die::from_error(&e))?;
     drop(hook_index);
 
     let mut cleaned = message.clone();
@@ -2208,8 +2216,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Err(fatal(crate::messages::signing::FAILED_TO_WRITE_COMMIT));
         }
         Err(RecordError::Sign(SignError::Die(d))) => return Err(d),
-        Err(RecordError::Write(e)) => return Err(fatal(e.to_string())),
-        Err(RecordError::Ref(e)) => return Err(fatal(e.to_string())),
+        Err(RecordError::Write(e)) => return Err(Die::from_error(&e)),
+        Err(RecordError::Ref(e)) => return Err(Die::from_error(&e)),
     };
     if deferred {
         write_index(&repo, &mut index.clone(), index_mtime)?;

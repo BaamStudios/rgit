@@ -137,7 +137,7 @@ impl Repository {
             .unwrap_or(false);
         let Ok(_lock) = rgit_fs::LockFile::acquire(
             objects.join("maintenance"),
-            &rgit_fs::LockOptions::new().pid_file(pid_file),
+            &rgit_fs::LockOptions::new(self.repo.shared()).pid_file(pid_file),
         ) else {
             return Ok(report);
         };

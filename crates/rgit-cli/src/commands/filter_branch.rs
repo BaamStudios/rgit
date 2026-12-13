@@ -187,7 +187,7 @@ impl Runner {
             .command(args)
             .stdin(Stdio::null())
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(s.code().unwrap_or(128))
     }
 
@@ -199,7 +199,7 @@ impl Runner {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(s.code().unwrap_or(128))
     }
 
@@ -211,13 +211,13 @@ impl Runner {
         if quiet_err {
             c.stderr(Stdio::null());
         }
-        let mut child = c.spawn().map_err(|e| Die::Fatal(e.to_string()))?;
+        let mut child = c.spawn().map_err(|e| Die::from_error(&e))?;
         if let Some(data) = input {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(data);
             }
         }
-        let out = child.wait_with_output().map_err(|e| Die::Fatal(e.to_string()))?;
+        let out = child.wait_with_output().map_err(|e| Die::from_error(&e))?;
         Ok((out.status.code().unwrap_or(128), out.stdout))
     }
 
@@ -239,7 +239,7 @@ impl Drop for TempDir {
 }
 
 fn io_die(e: std::io::Error) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// `msg` on standard error and exit status `code`.
@@ -414,7 +414,7 @@ impl Rewrite<'_> {
         let Some(Object::Commit(c)) = self.repo.read_object(&id) else {
             return Err(Die::Fatal(format!("could not read commit {}", id.to_hex())));
         };
-        let tree = c.tree().map_err(|e| Die::Fatal(e.to_string()))?;
+        let tree = c.tree().map_err(|e| Die::from_error(&e))?;
         let env = env_script(&id, c.author_raw(), c.committer_raw());
         let message = c.message().to_vec();
         std::fs::write(self.tempdir.join("env"), env).map_err(io_die)?;
@@ -882,7 +882,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let read_tree_git = Runner::new(&exe, read_tree_env, &workdir);
     let index_git = Runner::new(&exe, index_env, &workdir);
     let empty_tree = rgit_hash::hash_object(repo.hash, "tree", b"")
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .to_hex();
     let mut rw = Rewrite {
         opts: &opts,

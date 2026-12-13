@@ -423,7 +423,12 @@ impl Cli<'_> {
                 let code = seq::reset_merge(self.ctx, &h.to_hex());
                 match orig {
                     Some(o) => {
-                        let _ = rgit_refs::write_root_ref_file(&self.git_dir, "ORIG_HEAD", &o);
+                        let _ = rgit_refs::write_root_ref_file(
+                            &self.git_dir,
+                            "ORIG_HEAD",
+                            &o,
+                            self.config.shared_repository(),
+                        );
                     }
                     None => {
                         let _ = rgit_refs::remove_root_ref_file(&self.git_dir, "ORIG_HEAD");
@@ -473,7 +478,7 @@ impl Cli<'_> {
         }
         let empty = rgit_index::Index::new(repo.hash);
         let path = repo.setup.cwd.join(repo.index_path());
-        let lock = rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::default())
+        let lock = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
             .map_err(crate::commands::read_tree::lock_failed)?;
         crate::switch_branch::write_index(&repo, &empty, lock)?;
         Ok(())
@@ -512,6 +517,10 @@ impl Cli<'_> {
 
 impl Host for Cli<'_> {
     type Error = Die;
+
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.config.shared_repository()
+    }
 
     fn fatal(&mut self, message: String) -> Die {
         Die::Fatal(message)
@@ -668,11 +677,11 @@ impl Host for Cli<'_> {
             None,
         )?);
         let result = rgit_merge::merge_trees(repo.odb(), base, head_tree, theirs, &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if result.tree == ObjectId::empty_tree(repo.hash) {
             repo.odb()
                 .write(ObjectKind::Tree, b"")
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         if let Err(f) = seq::two_way(&repo, *head_tree, result.tree, Some(&result), true) {
             return failed(f);

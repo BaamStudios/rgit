@@ -329,7 +329,8 @@ impl Repository {
         match committer {
             Some(c) => {
                 let logs =
-                    FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format());
+                    FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format())
+                        .with_shared(self.shared());
                 tx.commit(&mut ReflogWriter::new(logs, c))
             }
             None => tx.commit(&mut rgit_refs::NoHooks),

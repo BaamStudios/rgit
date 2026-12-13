@@ -46,7 +46,7 @@ pub fn read_pack_list(input: &mut dyn BufRead, packs: &[LocalPack]) -> Result<Ve
         match input.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {}
-            Err(e) => return Err(Error::fatal(e.to_string())),
+            Err(e) => return Err(Error::from_source(&e)),
         }
         let name = line.trim_end_matches(['\n', '\r']);
         if name.is_empty() {
@@ -184,7 +184,7 @@ pub fn select(
         .into_iter()
         .filter(|id| chosen.contains_key(id))
         .collect();
-    let described = pw::describe(odb, kind, &ids).map_err(|e| Error::fatal(e.to_string()))?;
+    let described = pw::describe(odb, kind, &ids).map_err(|e| Error::from_source(&e))?;
     Ok(Selection {
         objects: super::reach::git_pack_order(odb, &described),
         mtimes: chosen,

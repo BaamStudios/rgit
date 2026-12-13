@@ -7,7 +7,7 @@ use rgit_hash::ObjectId;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The object database failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Odb(#[from] rgit_odb::Error),
     /// A tree of the notes tree is missing or not a tree.
     #[error("unable to read tree {}", .0.to_hex())]

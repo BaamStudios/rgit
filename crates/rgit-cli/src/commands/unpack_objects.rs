@@ -425,9 +425,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let stream = !args.strict && !args.dry_run && !args.recover;
     opts.stream_resolve = stream;
     let pack_dir = crate::repo_objects::objects_dir(&repo.setup).join("pack");
-    let _ = std::fs::create_dir_all(&pack_dir);
-    let mut tmp = rgit_fs::TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+    let _ = rgit_fs::create_dir_all_shared(&pack_dir, repo.shared());
+    let mut tmp = rgit_fs::TempFile::with_mode(&pack_dir, rgit_fs::PACK_PREFIX, 0o444, repo.shared())
+        .map_err(|e| Die::from_error(&e))?;
     let tmp_path = tmp.path().to_path_buf();
     let sink = Sink {
         repo: &repo,
@@ -439,7 +439,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         seen: std::sync::atomic::AtomicU64::new(0),
     };
 
-    let mut file = tmp.file_mut().try_clone().map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut file = tmp.file_mut().try_clone().map_err(|e| Die::from_error(&e))?;
     let indexed = {
         let stdin = io::stdin();
         let mut lock = stdin.lock();
@@ -465,11 +465,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             continue;
         }
         let mut pieces = rgit_pack::EntryPieces::open(&tmp_path, offset, size)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         repo.odb
             .loose()
             .write_pieces(kind, size, &mut |piece| pieces.next_piece(piece))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     }
     drop(tmp);
     if let Some(e) = sink.write_error.lock().unwrap_or_else(|p| p.into_inner()).take() {

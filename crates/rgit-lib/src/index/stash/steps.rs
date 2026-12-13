@@ -839,6 +839,7 @@ impl ps::ApplySteps for Apply<'_> {
             self.repo.git_dir(),
             "AUTO_MERGE",
             format!("{}\n", tree.to_hex()).as_bytes(),
+            self.repo.repo.shared(),
         );
     }
 

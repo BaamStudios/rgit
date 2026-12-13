@@ -20,7 +20,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::{LockFile, LockOptions, SharedRepository};
 use rgit_hash::{HashKind, ObjectId};
 
 use super::messages as m;
@@ -341,6 +341,7 @@ pub fn write(
     display_dir: &str,
     kind: HashKind,
     opts: &WriteOptions,
+    shared: SharedRepository,
     notice: NoticeSink<'_>,
 ) -> Result<WriteOutcome, WriteError> {
     let mut outcome = WriteOutcome::default();
@@ -579,7 +580,8 @@ pub fn write(
 
     if opts.incremental {
         let dir = pack_dir.join(CHAIN_DIR);
-        std::fs::create_dir_all(&dir).map_err(|e| WriteError::Fatal(e.to_string()))?;
+        rgit_fs::create_dir_all_shared(&dir, shared)
+            .map_err(|e| WriteError::Fatal(e.to_string()))?;
         if let Some(old) = convert_single {
             // The stand-alone MIDX becomes the base layer.
             let _ = std::fs::rename(pack_dir.join(FILE_NAME), layer_path(pack_dir, &old));
@@ -593,7 +595,7 @@ pub fn write(
                 }
             }
         }
-        write_file(&layer_path(pack_dir, &sum), &bytes)?;
+        write_file(&layer_path(pack_dir, &sum), &bytes, shared)?;
         if opts.write_rev
             && let Some((ridx, _)) = &pseudo
         {
@@ -601,6 +603,7 @@ pub fn write(
             write_file(
                 &dir.join(format!("multi-pack-index-{}.rev", sum.to_hex())),
                 &rev,
+                shared,
             )?;
         }
         if !opts.no_chain_file {
@@ -611,7 +614,7 @@ pub fn write(
             }
             text.push_str(&sum.to_hex());
             text.push('\n');
-            write_file(&dir.join(CHAIN_FILE), text.as_bytes())?;
+            write_file(&dir.join(CHAIN_FILE), text.as_bytes(), shared)?;
             let keep: HashSet<String> = base_layers
                 .iter()
                 .map(|l| l.checksum().to_hex())
@@ -620,7 +623,7 @@ pub fn write(
             clean_chain_dir(&dir, Some(&keep));
         }
     } else {
-        write_file(&pack_dir.join(FILE_NAME), &bytes)?;
+        write_file(&pack_dir.join(FILE_NAME), &bytes, shared)?;
         clean_chain_dir(&pack_dir.join(CHAIN_DIR), None);
         if opts.write_rev
             && let Some((ridx, _)) = &pseudo
@@ -629,6 +632,7 @@ pub fn write(
             write_file(
                 &pack_dir.join(format!("multi-pack-index-{}.rev", sum.to_hex())),
                 &rev,
+                shared,
             )?;
         }
     }
@@ -657,8 +661,8 @@ pub fn rev_file(kind: HashKind, order: &[u32], midx: &ObjectId) -> Vec<u8> {
 }
 
 /// Replace `path` with `bytes` through `path.lock`.
-pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), WriteError> {
-    let mut lock = LockFile::acquire(path, &LockOptions::new())
+pub fn write_file(path: &Path, bytes: &[u8], shared: SharedRepository) -> Result<(), WriteError> {
+    let mut lock = LockFile::acquire(path, &LockOptions::new(shared))
         .map_err(|e| WriteError::Fatal(e.to_string()))?;
     lock.file_mut()
         .write_all(bytes)
@@ -668,14 +672,18 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), WriteError> {
 
 /// Write the chain file of `pack_dir` listing `layers` (base first), and
 /// remove the layer files (and a stand-alone MIDX) it no longer names.
-pub fn write_chain(pack_dir: &Path, layers: &[ObjectId]) -> Result<(), WriteError> {
+pub fn write_chain(
+    pack_dir: &Path,
+    layers: &[ObjectId],
+    shared: SharedRepository,
+) -> Result<(), WriteError> {
     let dir = pack_dir.join(CHAIN_DIR);
     let mut text = String::new();
     for l in layers {
         text.push_str(&l.to_hex());
         text.push('\n');
     }
-    write_file(&dir.join(CHAIN_FILE), text.as_bytes())?;
+    write_file(&dir.join(CHAIN_FILE), text.as_bytes(), shared)?;
     let keep: HashSet<String> = layers.iter().map(ObjectId::to_hex).collect();
     clean_chain_dir(&dir, Some(&keep));
     let _ = std::fs::remove_file(pack_dir.join(FILE_NAME));

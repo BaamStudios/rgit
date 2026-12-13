@@ -52,7 +52,7 @@ pub(crate) fn read(repo: &Repo) -> BTreeMap<String, Record> {
 /// `todo`: removed refs are dropped, new ones recorded with their value.
 pub(crate) fn sync(repo: &Repo, todo: &todo::Todo) -> Result<(), Die> {
     state::sync(&state_dir(repo), repo.hash, todo, |n| repo.refs.resolve(n))
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// What [`apply`] did: the refs it moved, the ones it could not move, and

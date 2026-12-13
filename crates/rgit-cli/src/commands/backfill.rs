@@ -196,7 +196,7 @@ fn pathspec(ctx: &Context, repo: &Repo, args: &[String]) -> Result<Pathspec, Die
         globals: crate::repository::pathspec_globals(ctx),
         ..Default::default()
     };
-    Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))
+    Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))
 }
 
 /// Which paths are walked.

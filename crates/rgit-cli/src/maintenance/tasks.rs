@@ -44,11 +44,11 @@ pub use rgit_porcelain::maintenance::auto::{
 };
 
 fn config_bool(config: &ConfigSet, key: &str) -> Result<Option<bool>, Die> {
-    config.bool(key).map_err(|e| Die::Fatal(e.to_string()))
+    config.bool(key).map_err(|e| Die::from_error(&e))
 }
 
 fn config_int(config: &ConfigSet, key: &str) -> Result<Option<i64>, Die> {
-    config.int(key).map_err(|e| Die::Fatal(e.to_string()))
+    config.int(key).map_err(|e| Die::from_error(&e))
 }
 
 fn config_string(config: &ConfigSet, key: &str) -> Option<String> {
@@ -84,7 +84,7 @@ struct Children {
 
 impl Children {
     fn new(ctx: &Context, setup: &Setup) -> Result<Children, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
         env.push(("GIT_DIR".into(), setup.absolute_git_dir().into_os_string()));
@@ -170,10 +170,12 @@ pub fn run(
     let pid_file = config_bool(config, "core.lockfilepid")?.unwrap_or(false);
     let lock = match rgit_fs::LockFile::acquire(
         rgit_fs::path::join(&objects, "maintenance"),
-        &rgit_fs::LockOptions::new().pid_file(pid_file),
+        &repo.index_lock_options().pid_file(pid_file),
     ) {
         Ok(l) => l,
-        Err(_) => {
+        Err(e) => {
+            // A lock whose permission bits could not be fixed is said so.
+            crate::argv::noted(&e, String::new());
             if !opts.auto && !opts.quiet {
                 let shown = rgit_fs::path::join(&objects, "maintenance");
                 let shown = shown.strip_prefix(&repo.setup.cwd).unwrap_or(&shown);

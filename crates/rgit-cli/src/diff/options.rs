@@ -264,7 +264,7 @@ fn dirstat_check(value: &str) -> Result<(), Die> {
 
 /// A word regex (POSIX extended syntax); an invalid one is fatal.
 pub fn word_regex(pattern: &str) -> Result<rgit_diff::WordRegex, Die> {
-    rgit_porcelain::diff::driver::word_regex(pattern).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_porcelain::diff::driver::word_regex(pattern).map_err(|e| Die::from_error(&e))
 }
 
 /// An `-I` expression (POSIX extended syntax).

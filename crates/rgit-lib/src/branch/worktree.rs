@@ -177,6 +177,8 @@ impl WorktreeAddOptions {
     }
 }
 
+/// Writes a file of the administrative directory. As in git it is not
+/// adjusted to `core.sharedRepository` (only the directories are).
 fn write_file(path: &Path, data: &[u8]) -> Result<()> {
     std::fs::write(path, data).map_err(|e| Error::io(path, e))
 }
@@ -352,9 +354,19 @@ impl Repository {
         let common = self.setup.absolute_common_dir();
         let id = worktrees::new_id(&common, &path);
         let admin = common.join_git("worktrees").join_git(&id);
-        std::fs::create_dir_all(&path).map_err(|e| Error::io(&path, e))?;
+        let shared = self.repo.shared();
+        // As git does, the root of the new work tree gets the shared
+        // permissions (what is made below it does not).
+        rgit_fs::create_dir_all_shared(&path, shared).map_err(|e| Error::io(&path, e))?;
         let made = (|| -> Result<Worktree> {
-            std::fs::create_dir_all(admin.join_git("refs")).map_err(|e| Error::io(&admin, e))?;
+            // As in git, only `worktrees` and `refs` are adjusted; the
+            // directory in between keeps what the umask gives.
+            if let Some(parent) = admin.parent() {
+                rgit_fs::create_dir_all_shared(parent, shared).map_err(|e| Error::io(&admin, e))?;
+            }
+            std::fs::create_dir_all(&admin).map_err(|e| Error::io(&admin, e))?;
+            rgit_fs::create_dir_all_shared(&admin.join_git("refs"), shared)
+                .map_err(|e| Error::io(&admin, e))?;
             write_file(&admin.join_git("locked"), msg::INITIALIZING.as_bytes())?;
             let relative = worktrees::use_relative(&self.config, options.relative_paths);
             worktrees::write_links(&admin, &path, relative).map_err(|(p, e)| Error::io(p, e))?;
@@ -363,7 +375,6 @@ impl Repository {
             if self.setup.format.ref_storage == rgit_repo::RefStorage::Reftable {
                 // The worktree gets a stack of its own for its
                 // per-worktree references; `HEAD` lives there.
-                let shared = rgit_porcelain::ref_update::shared_repository(&self.config);
                 rgit_refs::reftable::backend::create(&admin, self.object_format(), shared)
                     .map_err(|e| Error::io(&admin, e))?;
             } else {
@@ -373,14 +384,19 @@ impl Repository {
                 )?;
             }
             if relative {
-                worktrees::enable_relative_extension(&common, &self.config).map_err(|e| {
-                    Error::Config {
+                worktrees::enable_relative_extension(&common, &self.config, shared).map_err(
+                    |e| Error::Config {
                         message: e.to_string(),
-                    }
-                })?;
+                    },
+                )?;
             }
-            worktrees::copy_worktree_config(self.setup.format.worktree_config, &common, &admin)
-                .map_err(|(p, e)| Error::io(p, e))?;
+            worktrees::copy_worktree_config(
+                self.setup.format.worktree_config,
+                &common,
+                &admin,
+                shared,
+            )
+            .map_err(|(p, e)| Error::io(p, e))?;
             let sparse = self.config.bool("core.sparsecheckout").ok().flatten() == Some(true);
             worktrees::copy_sparse_checkout(
                 sparse,

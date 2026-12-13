@@ -83,7 +83,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             if let Some(w) = e.warning() {
                 eprintln!("warning: {w}");
             }
-            Die::Fatal(e.to_string())
+            Die::from_error(&e)
         })?;
     let (mut index, index_mtime) = repo.read_index()?;
     let sparse_dirs = crate::sparse_index::sparse_dirs();
@@ -193,6 +193,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let opts = crate::index_config::write_options(&repo.config, &index)?;
     crate::sparse_index::write_locked(&index, &mut lock, &opts)
         .and_then(|()| lock.commit())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(0)
 }

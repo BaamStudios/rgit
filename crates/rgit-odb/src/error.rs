@@ -103,7 +103,7 @@ pub enum Error {
         path: PathBuf,
     },
     /// SHA-1 collision attack detected while hashing.
-    #[error(transparent)]
+    #[error("{0}")]
     Collision(#[from] CollisionError),
     /// A configuration value is invalid (fatal in git).
     #[error("{0}")]
@@ -131,7 +131,7 @@ pub enum Error {
     },
     /// Reading the object would need a buffer above `GIT_ALLOC_LIMIT`
     /// (fatal in git).
-    #[error(transparent)]
+    #[error("{0}")]
     AllocLimit(#[from] rgit_object::AllocLimitError),
     /// Replace refs chain more than [`crate::MAX_REPLACE_DEPTH`] times
     /// (or loop) from this object (fatal in git).

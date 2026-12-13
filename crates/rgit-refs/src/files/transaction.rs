@@ -113,6 +113,7 @@ impl PreparedTransaction for Prepared<'_> {
                     created = true;
                     f.write_all(&packed.serialize())
                 })
+                .and_then(|()| self.store.options.shared.apply(&path))
                 .and_then(|()| rgit_fs::rename(&path, self.store.packed_refs_path()));
             self.store.forget_packed();
             if let Err(source) = result {
@@ -317,10 +318,9 @@ struct State<'s, 'h> {
 impl State<'_, '_> {
     fn lock_options(&self) -> LockOptions {
         let o = &self.store.options;
-        LockOptions::new()
+        LockOptions::new(o.shared)
             .timeout(o.ref_lock_timeout)
             .follow_symlinks(false)
-            .shared(o.shared)
             .fsync(o.fsync)
     }
 
@@ -398,7 +398,8 @@ impl State<'_, '_> {
             });
         }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| LockReason::Io(e.to_string()))?;
+            rgit_fs::create_dir_all_shared(parent, self.store.options.shared)
+                .map_err(|e| LockReason::Io(e.to_string()))?;
         }
         let lock = LockFile::acquire(&path, &self.lock_options())?;
         Ok(Locked {
@@ -976,9 +977,8 @@ pub(super) fn prepare<'s>(
         .map(|i| i.name.clone())
         .collect();
     if !packed_deletes.is_empty() {
-        let opts = LockOptions::new()
+        let opts = LockOptions::new(store.options.shared)
             .timeout(store.options.packed_refs_timeout)
-            .shared(store.options.shared)
             .fsync(store.options.fsync);
         let lock = LockFile::acquire(store.packed_refs_path(), &opts)
             .map_err(TransactionError::PackedLock)?;

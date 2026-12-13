@@ -58,7 +58,7 @@ pub fn run(ctx: &mut Context, argv: &[String], verbose: bool) -> CmdResult {
         for name in super::remote_names(&repo.config) {
             let r = remotes
                 .get(&name, None)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if !r.skip_fetch_all {
                 out.push(name.to_string());
             }

@@ -117,7 +117,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         globals: repository::pathspec_globals(ctx),
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::from_error(&e))?;
     let (mut index, index_mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(index_mtime)?;
     // A sparse index: pathspecs reaching into sparse directories need
@@ -306,6 +306,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, &index)?;
     crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(code)
 }
