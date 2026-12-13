@@ -1423,7 +1423,7 @@ pub(crate) fn two_way(
         let _ = smudge_racy_entries(&mut index, reference, &checker);
     }
     // Without conflicts the index is what the next pick reads.
-    if result.is_none() && applied.errors.is_empty() {
+    if result.is_none_or(|r| r.conflicts.is_empty()) && applied.errors.is_empty() {
         crate::switch_branch::write_index_kept(repo, &index, lock)?;
     } else {
         crate::switch_branch::write_index(repo, &index, lock)?;
