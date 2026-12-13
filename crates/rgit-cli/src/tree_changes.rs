@@ -119,11 +119,13 @@ fn flatten_tree_with(
 /// two lists gives the same pairs as of the full lists, without reading
 /// the unchanged parts of the trees.
 pub fn changed_flats(repo: &Repo, old: &ObjectId, new: &ObjectId) -> Result<(Flat, Flat), Die> {
+    /// Two trees and what changed between them.
+    type Pair = (ObjectId, ObjectId, (Flat, Flat));
     thread_local! {
         /// The last pair of trees compared and what changed between them
         /// (a pick compares the same two trees to move the work tree and
         /// to print the summary).
-        static LAST: std::cell::RefCell<Option<(ObjectId, ObjectId, (Flat, Flat))>> =
+        static LAST: std::cell::RefCell<Option<Pair>> =
             const { std::cell::RefCell::new(None) };
     }
     let hit = LAST.with(|l| {
