@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: MIT
+//! A sequence of picks carries the index it wrote to the next pick instead
+//! of reading the file again. The carried index may be used only while the
+//! file is the one that was written: whatever else changes it between two
+//! picks (a hook, an `exec` line, an external write that keeps size and
+//! modification time, `--autostash`) must be seen by the next pick, as in
+//! git.
+
+use rgit_difftest::{Check, Fixture};
+
+fn lines(tag: &str) -> String {
+    (1..=8).map(|i| format!("{tag} {i}\n")).collect()
+}
+
+/// `main` with one file; `topic` adds three files one commit each.
+fn fixture() -> Fixture {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+        .write("base", lines("base"))
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .tick()
+        .git(["checkout", "-q", "-b", "topic"]);
+    for n in ["one", "two", "three"] {
+        fx = fx
+            .write(n, lines(n))
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", n])
+            .tick();
+    }
+    fx.git(["checkout", "-q", "main"])
+}
+
+fn all() -> [Check; 10] {
+    Check::ALL
+}
+
+/// A hook that rewrites the index after the first commit (another inode,
+/// other stat data): the next pick reads the new file.
+#[test]
+fn a_hook_rewriting_the_index_between_picks() {
+    let mut fx = fixture().write_executable(
+        ".git/hooks/post-commit",
+        "#!/bin/sh\n[ -e .git/hooked ] || { : >.git/hooked; touch base; git update-index --really-refresh; }\n",
+    );
+    fx.compare(["cherry-pick", "topic~3..topic"])
+        .checks(all())
+        .run();
+}
+
+/// An `exec` line that changes the index of the sequence.
+#[test]
+fn an_exec_line_changing_the_index() {
+    let mut fx = fixture();
+    for args in [[
+        "rebase",
+        "--exec",
+        "echo e >>exec-file; git add exec-file",
+        "main",
+        "topic",
+    ]] {
+        fx.compare(args).checks(all()).run();
+    }
+}
+
+/// The index is overwritten in place with the same size and the same
+/// modification time between two picks: the next pick must read it again
+/// (here the file no longer matches its checksum, and git says so).
+#[test]
+fn an_external_write_with_the_same_size_and_time() {
+    let mut fx = fixture().write_executable(
+        ".git/hooks/post-commit",
+        "#!/bin/sh\n[ -e .done ] && exit 0\n: >.done\n\
+         cp -p .git/index .git/index.ref\n\
+         printf 'X' | dd of=.git/index bs=1 seek=40 conv=notrunc 2>/dev/null\n\
+         touch -r .git/index.ref .git/index\n",
+    );
+    fx.compare(["cherry-pick", "topic~3..topic"])
+        .checks([Check::ExitCode, Check::Refs])
+        .run();
+}
+
+/// `--autostash` stashes and restores local changes around the picks.
+#[test]
+fn autostash_around_the_picks() {
+    let mut fx = fixture().write("base", lines("changed"));
+    fx.compare(["rebase", "--autostash", "main", "topic"])
+        .checks(all())
+        .run();
+}

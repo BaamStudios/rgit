@@ -238,6 +238,15 @@ pub fn write_index(repo: &Repo, index: &Index, lock: LockFile) -> Result<(), Die
     write_index_with(repo, index, lock, false)
 }
 
+/// Writes `index` through the transform of the configuration (sparse
+/// directories collapsed, split index, ...) and commits the lock.
+///
+/// Invariants: the index read before is never served after a write (the
+/// cached one is dropped first, also when the write fails); with `keep`
+/// the index the transform produced (what a read of the file returns) is
+/// remembered for the next read, after the commit and only when the write
+/// succeeded; a write that left errors, stopped at conflicts or ran hooks
+/// that may change the file is not kept by its caller.
 fn write_index_with(repo: &Repo, index: &Index, mut lock: LockFile, keep: bool) -> Result<(), Die> {
     let opts = crate::index_config::write_options(&repo.config, index)?;
     let fail = || Die::Fatal(crate::messages::read_tree::UNABLE_TO_WRITE_INDEX.into());

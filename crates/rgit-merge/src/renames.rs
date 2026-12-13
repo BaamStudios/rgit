@@ -121,8 +121,6 @@ struct Changes {
     /// The directories holding a file this side added, deleted or
     /// changed ("" for the top directory).
     changed_dirs: HashSet<Vec<u8>>,
-    /// The directories that hold a file whose content changed.
-    modified_dirs: HashSet<Vec<u8>>,
 }
 
 /// The parent directory of a path ("" at the top).
@@ -289,42 +287,12 @@ impl Engine<'_> {
                 }
             }
         }
-        // The directories each side deleted files from.
-        let mut deleted_dirs: [HashSet<Vec<u8>>; 2] = Default::default();
-        for (side, c) in changes.iter().enumerate() {
-            // Files deleted here and added again under another name, or
-            // deleted by both sides, are moved: no plain deletions.
-            let readded: HashSet<_> = c.added.iter().map(|(_, v)| v.oid).collect();
-            let other: HashSet<&[u8]> = changes[1 - side]
-                .deleted
-                .iter()
-                .map(|(p, _)| p.as_slice())
-                .collect();
-            for (p, v) in &c.deleted {
-                if c.typechanged.contains(p)
-                    || readded.contains(&v.oid)
-                    || other.contains(p.as_slice())
-                {
-                    continue;
-                }
-                let d = dirname(p);
-                if !d.is_empty() {
-                    deleted_dirs[side].insert(d.to_vec());
-                }
-            }
-        }
         let mut renames: [BTreeMap<Vec<u8>, Vec<u8>>; 2] = Default::default();
         {
             let _r = rgit_trace::trace2::region("merge", "regular renames", true);
             for side in 0..2 {
-                renames[side] = self.detect_renames(
-                    &mut pass,
-                    side,
-                    &changes[side],
-                    &added_dirs[1 - side],
-                    &deleted_dirs[1 - side],
-                    &changes[1 - side].modified_dirs,
-                )?;
+                renames[side] =
+                    self.detect_renames(&mut pass, side, &changes[side], &added_dirs[1 - side])?;
             }
         }
         if renames.iter().all(BTreeMap::is_empty) {
@@ -446,8 +414,6 @@ impl Engine<'_> {
         side: usize,
         changes: &Changes,
         other_added_dirs: &HashSet<Vec<u8>>,
-        other_deleted_dirs: &HashSet<Vec<u8>>,
-        other_modified_dirs: &HashSet<Vec<u8>>,
     ) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, Error> {
         let mut out = BTreeMap::new();
         // Our renames remembered from the previous merge of a sequence
@@ -519,7 +485,7 @@ impl Engine<'_> {
             .zip(relevant)
             .filter(|((_, v), _)| v.oid != empty)
             .collect();
-        let mut dests: Vec<&(Vec<u8>, Version)> = changes
+        let dests: Vec<&(Vec<u8>, Version)> = changes
             .added
             .iter()
             .filter(|(p, _)| !taken.contains(p) && !changes.typechanged.contains(p))
@@ -683,7 +649,7 @@ impl Engine<'_> {
             return Ok(out);
         }
         let nsrc = pairs.len();
-        let mut open: Vec<usize> = (0..dests.len())
+        let open: Vec<usize> = (0..dests.len())
             .filter(|&di| !matched[di] && kind(dests[di].1.mode) != Kind::Gitlink)
             .collect();
         for di in open {
@@ -1252,15 +1218,6 @@ impl Pass {
     }
 }
 
-/// The components of a directory path (none for the top directory).
-fn split_dir(d: &[u8]) -> Vec<&[u8]> {
-    if d.is_empty() {
-        Vec::new()
-    } else {
-        d.split(|&c| c == b'/').collect()
-    }
-}
-
 /// The index stages of two files meeting at one path: of different types,
 /// the regular file (or both) moves aside and loses its stage here.
 fn meet_stages(o: Entry, t: Entry) -> [Entry; 3] {
@@ -1450,10 +1407,6 @@ fn walk_changes(
                     c.deleted.push((path.clone(), b));
                     c.added.push((path.clone(), s));
                     c.typechanged.insert(path.clone());
-                }
-                (Some(_), Some(_)) => {
-                    let dir = prefix.strip_suffix(b"/").unwrap_or(prefix);
-                    c.modified_dirs.insert(dir.to_vec());
                 }
                 _ => {}
             }

@@ -28,10 +28,25 @@ use crate::repo_objects;
 
 use crate::{Context, Die};
 
-/// The sparse-aware index last read, with the identity of the file it
-/// came from.
+/// The sparse-aware index last read or written, with the identity of the
+/// file it came from.
+///
+/// Invariants: the entry is used only while the index file is the one it
+/// was made from. That is checked on every use by the file's inode, size,
+/// modification and change times (nanoseconds) and device, and by the
+/// checksum that ends the file (so that a write in the same clock tick
+/// that keeps size and times is noticed too). A change of the file by
+/// anything but this process (a hook, an `exec` line, another command)
+/// replaces the file or changes its change time, and the next read goes to
+/// the file. Our own writes drop the entry first
+/// ([`forget_cached_index`]); only the ones that
+/// [`remember_written_index`] vouches for put one back. A repository with a
+/// file system monitor never has an entry: its hook answers differently
+/// per read.
 struct CachedIndex {
     key: (u64, u64, i64, i64, i64),
+    /// The checksum at the end of the file.
+    trailer: Vec<u8>,
     path: PathBuf,
     index: Index,
     mtime: Option<Time>,
@@ -49,10 +64,25 @@ pub(crate) fn forget_cached_index() {
 
 /// The index just written to the repository's index file, for the next
 /// read of it: what the file holds is what a read would return, so the
-/// read is spared (the stat data of the file are checked on every use).
+/// read is spared (the identity of the file is checked on every use, see
+/// [`CachedIndex`]).
+///
+/// Invariants for the caller: `index` is what the write put into the file
+/// (the output of the write transform, not the input: collapsing sparse
+/// directories changes it), the lock was committed before the call, and
+/// nothing else wrote the file in between (the file's identity is taken
+/// here, after the commit). The flags a read would raise (untracked cache
+/// or sparse conversions, a split index being switched) are none: the
+/// index in memory already went through them.
 pub(crate) fn remember_written_index(repo: &Repo, index: &Index) {
+    if crate::fsmonitor::enabled(repo) {
+        return;
+    }
     let path = repo.index_path();
     let Some(key) = index_file_key(&path) else {
+        return;
+    };
+    let Some(trailer) = index_trailer(&path, repo.hash.byte_len()) else {
         return;
     };
     let mtime = index_mtime(&path).ok().flatten();
@@ -75,12 +105,23 @@ pub(crate) fn remember_written_index(repo: &Repo, index: &Index) {
     INDEX_CACHE.with(|c| {
         *c.borrow_mut() = Some(CachedIndex {
             key,
+            trailer,
             path,
             index: index.clone(),
             mtime,
             flags: [false; 3],
         });
     });
+}
+
+/// The last `len` bytes of the index file: its checksum.
+fn index_trailer(path: &std::path::Path, len: usize) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::End(-i64::try_from(len).ok()?)).ok()?;
+    let mut buf = vec![0; len];
+    f.read_exact(&mut buf).ok()?;
+    Some(buf)
 }
 
 /// Inode, size, change and modification times (nanoseconds) and device of
@@ -382,12 +423,15 @@ impl Repo {
         // A sequence of picks reads the unchanged sparse index three times
         // per pick; the file's identity says when the earlier result holds.
         let path = self.index_path();
-        let key = index_file_key(&path);
+        let key = index_file_key(&path).filter(|_| !crate::fsmonitor::enabled(self));
         if let Some(key) = &key {
             let hit = INDEX_CACHE.with(|c| {
                 c.borrow()
                     .as_ref()
                     .filter(|e| e.key == *key && e.path == path)
+                    .filter(|e| {
+                        index_trailer(&path, self.hash.byte_len()).as_deref() == Some(&e.trailer)
+                    })
                     .map(|e| (e.index.clone(), e.mtime, e.flags))
             });
             if let Some((index, mtime, flags)) = hit {
@@ -396,10 +440,13 @@ impl Repo {
             }
         }
         let (index, mtime, flags) = self.read_index_uncached(true)?;
-        if let Some(key) = key {
+        if let Some(key) = key
+            && let Some(trailer) = index_trailer(&path, self.hash.byte_len())
+        {
             INDEX_CACHE.with(|c| {
                 *c.borrow_mut() = Some(CachedIndex {
                     key,
+                    trailer,
                     path,
                     index: index.clone(),
                     mtime,
