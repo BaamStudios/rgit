@@ -201,20 +201,6 @@ pub fn cone_dir(prefix: &[u8], arg: &[u8]) -> Vec<u8> {
     parts.join(&b'/')
 }
 
-/// With `core.ignoreCase`, the spelling of `dir` the index uses.
-#[must_use]
-pub fn index_case(index: &Index, dir: &[u8]) -> Vec<u8> {
-    let mut below = dir.to_ascii_lowercase();
-    below.push(b'/');
-    for e in index.entries() {
-        let p = e.path();
-        if p.len() > below.len() && p[..below.len()].eq_ignore_ascii_case(&below) {
-            return p[..dir.len()].to_vec();
-        }
-    }
-    dir.to_vec()
-}
-
 /// How [`new_patterns`] builds the pattern file.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Change<'a> {
@@ -226,9 +212,6 @@ pub struct Change<'a> {
     /// `--skip-checks`: cone directories are not checked against the
     /// index, non-cone patterns get no warnings.
     pub skip_checks: bool,
-    /// `core.ignoreCase`: cone directories take the spelling of the
-    /// index.
-    pub ignore_case: bool,
     /// Where the command runs, relative to the top with a trailing slash
     /// (empty at the top).
     pub prefix: &'a [u8],
@@ -274,15 +257,15 @@ pub fn new_patterns(
     if change.cone {
         let mut dirs: Vec<Vec<u8>> = Vec::with_capacity(args.len());
         for a in args {
-            let mut d = cone_dir(change.prefix, a);
-            if !change.skip_checks {
-                if index.get(&d, Stage::MERGED).is_some() || !index.entries_for_path(&d).is_empty()
-                {
-                    return Err(PatternError::NotADirectory(lossy(a)));
-                }
-                if change.ignore_case {
-                    d = index_case(index, &d);
-                }
+            // The directory stays as typed: with `core.ignoreCase` the
+            // patterns are matched without regard to case, git does not
+            // rewrite them to the spelling of the index.
+            let d = cone_dir(change.prefix, a);
+            if !change.skip_checks
+                && (index.get(&d, Stage::MERGED).is_some()
+                    || !index.entries_for_path(&d).is_empty())
+            {
+                return Err(PatternError::NotADirectory(lossy(a)));
             }
             dirs.push(d);
         }

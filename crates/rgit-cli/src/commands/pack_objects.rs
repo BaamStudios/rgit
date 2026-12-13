@@ -469,6 +469,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let search_wanted = opts.window > 0 && opts.max_depth > 0;
     // The excluded tips of the walk (what the reader has).
     let mut haves: Vec<ObjectId> = Vec::new();
+    let mut wants: Vec<ObjectId> = Vec::new();
+    let mut has_shallow = false;
     let (listed, mut bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
         let packs = crate::housekeeping::store::local_packs(&odb, &[]);
         let discarded = crate::housekeeping::cruft::read_pack_list(&mut input, &packs)?;
@@ -550,6 +552,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             -1 => config.bool("pack.usesparse").ok().flatten().unwrap_or(true),
             v => v > 0,
         };
+        has_shallow = !shallow_commits.is_empty();
         let source = pw::ShallowSource {
             inner: repo.source,
             shallow: shallow_commits,
@@ -595,6 +598,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // The walk reads many trees; a part of the usual cache serves it as
         // well (set back to the whole when the walk is over).
         odb.set_delta_base_cache_limit(cache_limit.min(WALK_CACHE));
+        wants = tips.iter().filter(|t| !t.exclude).map(|t| t.id).collect();
         let (mut listed, bases) = pw::enumerate_with(&source, hash, &tips, &walk)
             .map_err(|e| Die::Fatal(e.to_string()))?;
         // `--missing=allow-*`: the missing objects allowed are left out.
@@ -708,8 +712,26 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         v => v > 0,
     };
+    // With a bitmap the objects of the walk are exactly those reachable
+    // from the wanted tips and not from the excluded ones (a plain walk
+    // also lists objects of older excluded commits that new commits
+    // happen to contain), in the order of the bitmap.
+    let mut bitmap_order: Option<Vec<ObjectId>> = None;
+    if use_bitmaps
+        && stdout.get()
+        && revs.get()
+        && !skip.any()
+        && !has_shallow
+        && filter.is_none()
+    {
+        if let Some(found) = crate::history::bitmap::walk(ctx, &setup, &wants, &haves) {
+            let have: std::collections::HashSet<ObjectId> = found.iter().copied().collect();
+            listed.retain(|o| have.contains(&o.id));
+            bitmap_order = Some(found);
+        }
+    }
     let reuse_mode = crate::bitmaps::PackReuse::from_config(&config);
-    let reused = if use_bitmaps && stdout.get() && revs.get() && !skip.any() {
+    let reused = if use_bitmaps && stdout.get() && revs.get() && !skip.any() && !has_shallow {
         crate::bitmaps::reusable(&odb, &listed, reuse_mode)
     } else {
         crate::bitmaps::Reused::default()
@@ -742,14 +764,44 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if show_progress {
         show_enumerated_reused(&listed, &bases, pack_reused);
     }
-    let tag_map = pw::tag_targets(repo.source, &listed);
-    let tagged = tagged_objects(&repo);
-    let mut ordered = pw::pack_order_tagged(&listed, &tag_map, &tagged);
+    let mut ordered = match &bitmap_order {
+        Some(order) => {
+            let mut by_id: std::collections::HashMap<ObjectId, ListedObject> =
+                listed.iter().map(|o| (o.id, *o)).collect();
+            let mut out: Vec<ListedObject> = order.iter().filter_map(|id| by_id.remove(id)).collect();
+            // Whatever the bitmap walk did not name keeps its place at the end.
+            out.extend(listed.iter().filter(|o| by_id.contains_key(&o.id)).copied());
+            out
+        }
+        None => {
+            let tag_map = pw::tag_targets(repo.source, &listed);
+            pw::pack_order_tagged(&listed, &tag_map, &tagged_objects(&repo))
+        }
+    };
     // The ordered copy is all the writing needs.
     drop(listed);
     // What the walk read of the trees is not needed again.
     odb.set_delta_base_cache_limit(cache_limit);
-    island_core_first(&mut ordered, opts.islands.as_deref());
+    // Pack reuse: the objects sent verbatim come first, in the order of
+    // the bitmapped pack, followed by the others in their usual order.
+    if !reused.order.is_empty() {
+        let mut by_id: std::collections::HashMap<ObjectId, ListedObject> = ordered
+            .iter()
+            .filter(|o| reused.ids.contains(&o.id))
+            .map(|o| (o.id, *o))
+            .collect();
+        let mut front: Vec<ListedObject> = Vec::with_capacity(by_id.len());
+        let mut uids: Vec<u64> = Vec::with_capacity(by_id.len());
+        for (id, uid) in &reused.order {
+            if let Some(o) = by_id.remove(id) {
+                front.push(o);
+                uids.push(*uid);
+            }
+        }
+        front.extend(ordered.iter().filter(|o| !reused.ids.contains(&o.id)).copied());
+        ordered = front;
+        opts.verbatim = Some(std::sync::Arc::new(pw::Verbatim { packs: uids }));
+    }
     // `--uri-protocol`: blobs of `uploadpack.blobPackfileUri` with a URI
     // of these protocols are left out; the client fetches their packs.
     let uri_lines = if stdout.get() && !uri_protocols.borrow().is_empty() {
@@ -803,7 +855,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         .map(|v| v.max(1 << 20));
         let files = PackFiles {
-            base: PathBuf::from(&args[0]),
+            base: crate::argv::path(&args[0]).into_owned(),
             hash,
             index_version: match idx_version {
                 Some(v) => v,
@@ -1141,14 +1193,6 @@ pub(crate) fn delta_island_sets<S: pw::ObjectSource + ?Sized>(
     ))))
 }
 
-/// `pack.islandCore`: the objects of the core island go first, each part
-/// in its order.
-pub(crate) fn island_core_first(ordered: &mut [ListedObject], islands: Option<&pw::Islands>) {
-    if let Some(islands) = islands {
-        ordered.sort_by_key(|o| !islands.in_core(&o.id));
-    }
-}
-
 /// The pack settings from configuration: `pack.window`, `pack.depth`,
 /// `pack.windowMemory`, `pack.threads`, `pack.compression` (else
 /// `core.compression`) and `core.bigFileThreshold`. Also used by `push`.
@@ -1441,7 +1485,7 @@ struct Repo<'a> {
 fn shallow_file_commits(ctx: &Context, setup: &rgit_repo::Setup) -> Vec<ObjectId> {
     let file = match ctx.shallow_file.as_deref() {
         Some("") => return Vec::new(),
-        Some(f) => PathBuf::from(f),
+        Some(f) => crate::argv::path(f).into_owned(),
         None => rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default()),
     };
     rgit_fetch::shallow::read(&file, setup.format.object_format)

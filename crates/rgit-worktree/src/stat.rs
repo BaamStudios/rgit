@@ -1163,6 +1163,12 @@ impl Preloader<'_> {
                 if fsmonitor && !e.mode.is_gitlink() && e.fsmonitor_valid() {
                     continue;
                 }
+                // No work tree file is looked at for these (git's preload
+                // skips them too): the many sparse directory entries and
+                // skip-worktree files of a sparse checkout cost nothing.
+                if e.flags.skip_worktree || e.mode.is_dir() {
+                    continue;
+                }
                 if !beyond_symlink(e.path(), &mut cache, is_real_dir) {
                     *slot = root.lstat(e.path()).ok().flatten();
                 }

@@ -243,8 +243,7 @@ impl<'c> Sequencer<'c> {
         let repo = Repo::open(ctx, Mode::Required)?;
         repo.work_tree()?;
         let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);
-        let reflog_action = std::env::var("GIT_REFLOG_ACTION")
-            .ok()
+        let reflog_action = crate::argv::env_string("GIT_REFLOG_ACTION")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| opts.action.name().to_owned());
         Ok(Sequencer {
@@ -396,7 +395,7 @@ impl<'c> Sequencer<'c> {
         let repo = self.repo()?;
         let action = self.opts.action;
         let help = match action {
-            Action::Pick => std::env::var("GIT_CHERRY_PICK_HELP").ok(),
+            Action::Pick => crate::argv::env_string("GIT_CHERRY_PICK_HELP"),
             Action::Revert => None,
         };
         let cleanup = self.opts.cleanup.clone();
@@ -840,7 +839,7 @@ impl pick::PickHost for PickCli<'_, '_> {
     }
 
     fn index(&mut self) -> Result<rgit_index::Index, Fail> {
-        Ok(self.repo.read_index()?.0)
+        Ok(self.repo.read_index_sparse()?.0)
     }
 
     fn write_tree(&mut self, index: &rgit_index::Index) -> Result<ObjectId, Fail> {
@@ -1076,7 +1075,7 @@ fn print_summary(
     out.push(b'\n');
     if author.name != committer.name || author.email != committer.email {
         out.extend_from_slice(
-            cmsgs::summary_author(&crate::commands::commit::name_email(author)).as_bytes(),
+            cmsgs::summary_author(&crate::commands::commit::stored_name_email(author)).as_bytes(),
         );
         out.push(b'\n');
     }
@@ -1084,16 +1083,21 @@ fn print_summary(
         cmsgs::summary_date(&crate::commands::commit::show_date(author)).as_bytes(),
     );
     out.push(b'\n');
-    let mut old = crate::tree_changes::Flat::new();
-    if let Some(h) = head {
-        let t = tree_of(repo, &h).map_err(|f| match f {
-            Fail::Die(d) => d,
-            _ => Die::Exit(128),
-        })?;
-        crate::tree_changes::flatten_tree(repo, &t, &mut old)?;
-    }
-    let mut new = crate::tree_changes::Flat::new();
-    crate::tree_changes::flatten_tree(repo, &tree, &mut new)?;
+    // Only the parts of the trees that differ are read.
+    let (old, new) = match head {
+        Some(h) => {
+            let t = tree_of(repo, &h).map_err(|f| match f {
+                Fail::Die(d) => d,
+                _ => Die::Exit(128),
+            })?;
+            crate::tree_changes::changed_flats(repo, &t, &tree)?
+        }
+        None => {
+            let mut new = crate::tree_changes::Flat::new();
+            crate::tree_changes::flatten_tree(repo, &tree, &mut new)?;
+            (crate::tree_changes::Flat::new(), new)
+        }
+    };
     let pairs = crate::tree_changes::diff(repo, &old, &new, true);
     out.extend_from_slice(&crate::commands::commit::diff_summary(
         repo,
@@ -1350,7 +1354,8 @@ pub(crate) fn two_way(
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
     let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-    let (mut index, mtime) = repo.read_index()?;
+    // Unpacking keeps sparse directory entries the trees agree with.
+    let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
     crate::switch_branch::refresh_stat(&mut index, &checker);
     let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
@@ -1365,11 +1370,14 @@ pub(crate) fn two_way(
         .map(|r| r.conflicts.iter().map(|c| c.path.clone()).collect())
         .unwrap_or_default();
     visible.sort();
+    let sparse_dirs = crate::sparse_index::sparse_dirs();
     let mut opts = rgit_unpack::Options {
         sparse: sparse_patterns.as_ref(),
+        sparse_dirs: &sparse_dirs,
         visible: &visible,
         update: true,
         show_all_errors: true,
+        keep_folded_directory_entries: true,
         paths: path_options(repo),
         excludes: overwrite_ignore.then_some(&mut excludes),
         ..rgit_unpack::Options::default()

@@ -374,7 +374,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         None
     };
-    let (mut index, mtime) = repo.read_index()?;
+    // Sparse directory entries stay (skip-worktree) unless a path inside
+    // one is named or the bits are ignored.
+    let (mut index, mtime) = repo.read_index_sparse()?;
+    if ignore_skip.get() {
+        crate::sparse_index::expand(&repo, &mut index)?;
+    }
     let mut state = State {
         repo: &repo,
         checker: repo.checker(mtime)?,
@@ -384,7 +389,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         quiet: quiet.get() > 0,
         no_create: no_create.get(),
         update: update.get(),
-        prefix: prefix.borrow().clone().unwrap_or_default().into_bytes(),
+        prefix: crate::argv::bytes(&prefix.borrow().clone().unwrap_or_default()),
         temp,
         stage,
         cwd_prefix: repo.prefix(),
@@ -393,7 +398,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         refreshed: false,
     };
 
-    let mut paths: Vec<Vec<u8>> = args.iter().map(|a| a.as_bytes().to_vec()).collect();
+    let mut paths: Vec<Vec<u8>> = args.iter().map(|a| crate::argv::bytes(a)).collect();
     if stdin.get() {
         let mut data = Vec::new();
         let _ = std::io::stdin().lock().read_to_end(&mut data);
@@ -424,7 +429,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             state.errors = true;
             continue;
         }
-        crate::sparse_index::expand_for_path(&path);
+        crate::sparse_index::expand_for_path_in(&repo, &mut index, &path)?;
         if !ignore_skip.get()
             && index
                 .get(&path, Stage::MERGED)

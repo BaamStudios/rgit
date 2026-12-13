@@ -69,6 +69,19 @@ pub struct WriteOptions {
     /// Delta islands (`--delta-islands`): deltas only against bases in
     /// all islands of the object, also when copied from a pack.
     pub islands: Option<Arc<Islands>>,
+    /// Objects sent verbatim from a bitmapped pack (pack reuse): the
+    /// first [`Verbatim::packs`]`.len()` objects of the list are copied
+    /// as they are stored in the named packs, in list order, and take part
+    /// in no delta search (neither as target nor as base).
+    pub verbatim: Option<Arc<Verbatim>>,
+}
+
+/// The objects at the start of the list that are copied verbatim.
+#[derive(Debug, Clone, Default)]
+pub struct Verbatim {
+    /// For each of the leading objects, the [`uid`](Pack::uid) of the
+    /// pack it is copied from.
+    pub packs: Vec<u64>,
 }
 
 /// Which progress meters [`write_pack`] shows, and where
@@ -104,6 +117,7 @@ impl Default for WriteOptions {
             progress: WriteProgress::default(),
             path_groups: None,
             islands: None,
+            verbatim: None,
         }
     }
 }
@@ -386,6 +400,17 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         release();
     }
     let mut reps = choose_representations(&listed, &index, &thin_index, packs, opts);
+    let verbatim = opts
+        .verbatim
+        .as_ref()
+        .map_or(0, |v| v.packs.len().min(listed.len()));
+    if let Some(v) = &opts.verbatim {
+        for pos in 0..verbatim {
+            if let Some(rep) = verbatim_rep(&listed[pos].id, v.packs[pos], &index, packs) {
+                reps[pos] = rep;
+            }
+        }
+    }
     // Every entry header was read: let go of the pages of the packs.
     for p in packs {
         p.release_pages();
@@ -416,39 +441,45 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 }
             }
             let base_only = pos >= listed.len();
+            // Sent verbatim: not searched, and not a base either.
+            if pos < verbatim {
+                continue;
+            }
             // Like git, a delta copied from a pack is neither searched nor
             // a base in the window: its chain is settled already, and
             // reading it would mean resolving that chain.
             if matches!(reps.get(pos), Some(Rep::PackedDelta { .. })) {
                 continue;
             }
-            let in_pack = match reps.get(pos) {
-                Some(Rep::PackedWhole { pack, .. }) if opts.reuse_delta => *pack,
-                _ => NO_PACK,
-            };
-            let any_pack = match reps.get(pos) {
-                Some(&Rep::PackedWhole { pack, .. } | &Rep::PackedDelta { pack, .. })
-                    if opts.reuse_delta =>
-                {
-                    pack
-                }
-                Some(Rep::Whole) if opts.reuse_delta && opts.reuse_object => packs
-                    .iter()
-                    .position(|p| p.index().lookup(&o.id).is_some())
-                    .map_or(NO_PACK, |n| n as u32),
-                _ => NO_PACK,
-            };
-            let packed = match reps.get(pos) {
+            // Where the object is stored, for the search to leave pairs from
+            // the same pack alone (their stored deltas are as good as new
+            // ones): also when the stored delta cannot be used (against a
+            // base across islands, too deep a chain).
+            let (packed, in_pack, found_in) = match reps.get(pos) {
                 Some(&Rep::PackedWhole { pack, rev }) => {
-                    let pack = &packs[pack as usize];
-                    pack.rev_entry(rev).and_then(|(offset, _, _)| {
-                        pack.data()
+                    let p = &packs[pack as usize];
+                    let size = p.rev_entry(rev).and_then(|(offset, _, _)| {
+                        p.data()
                             .and_then(|d| d.entry_header(offset))
                             .ok()
                             .map(|h| h.size)
-                    })
+                    });
+                    let pack = if opts.reuse_delta { pack } else { NO_PACK };
+                    (size, pack, pack)
                 }
-                _ => super::source::packed_header(packs, &o.id).map(|(_, size)| size),
+                Some(Rep::Whole) => match super::source::packed_location(packs, &o.id) {
+                    Some((number, _, size)) => (
+                        Some(size),
+                        NO_PACK,
+                        if opts.reuse_delta { number } else { NO_PACK },
+                    ),
+                    None => (None, NO_PACK, NO_PACK),
+                },
+                _ => (
+                    super::source::packed_header(packs, &o.id).map(|(_, size)| size),
+                    NO_PACK,
+                    NO_PACK,
+                ),
             };
             let size = match packed {
                 Some(size) => size,
@@ -471,7 +502,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
                 root: pos as u32,
                 in_pack,
-                any_pack,
+                found_in,
             });
         }
         let search_opts = SearchOptions {
@@ -597,8 +628,24 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     let mut todo: Vec<usize> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
     let order = write_order(&reps, &listed, ids.len(), thin.len());
+    // The objects of the core island (`pack.islandCore`) are written
+    // first (after those sent verbatim); the delta search saw them in
+    // the order of the list.
+    let island_order: Option<Vec<usize>> = opts.islands.as_ref().map(|islands| {
+        let at = |k: usize| order.as_ref().map_or(k, |o| o[k] as usize);
+        let (mut front, rest): (Vec<usize>, Vec<usize>) = (0..ids.len())
+            .map(at)
+            .partition(|&i| i < verbatim || islands.in_core(&ids[i]));
+        // Verbatim objects keep their place at the very front.
+        front.sort_by_key(|&i| i >= verbatim);
+        front.extend(rest);
+        front
+    });
     for k in 0..ids.len() {
-        let first = order.as_ref().map_or(k, |o| o[k] as usize);
+        let first = match &island_order {
+            Some(v) => v[k],
+            None => order.as_ref().map_or(k, |o| o[k] as usize),
+        };
         // Now and then give back what the output has no use for any more:
         // the allocator's free pages and the pages of the packs read so
         // far (the next objects are mostly elsewhere).
@@ -742,6 +789,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             match direct {
                 Some(Direct::Copy { pack, start, len }) => {
                     let data = pack.data().map_err(|e| WriteError::read(ids[i], e))?;
+                    data.touch(start, start + len);
                     let bytes = data
                         .bytes()
                         .get(start as usize..(start + len) as usize)
@@ -1068,6 +1116,34 @@ fn choose_representations(
     })
 }
 
+/// How `id` is stored in the pack with `uid`, when the output has the
+/// base of a delta. `None` if the pack does not have it that way.
+fn verbatim_rep(
+    id: &ObjectId,
+    uid: u64,
+    index: &OidMap<usize>,
+    packs: &[Arc<Pack>],
+) -> Option<Rep> {
+    let number = packs.iter().position(|p| p.uid() == uid)?;
+    let pack = &packs[number];
+    let pos = pack.index().lookup(id)?;
+    let offset = pack.index().offset_at(pos).ok()?;
+    let header = pack.data().and_then(|d| d.entry_header(offset)).ok()?;
+    let rev = pack.rev_position(offset)?;
+    let pack_no = number as u32;
+    let base = match header.kind {
+        EntryKind::Base(_) => return Some(Rep::PackedWhole { pack: pack_no, rev }),
+        EntryKind::RefDelta { base } => base,
+        EntryKind::OfsDelta { base_offset } => pack.id_at_offset(base_offset)?,
+    };
+    let base = *index.get(&base)?;
+    Some(Rep::PackedDelta {
+        pack: pack_no,
+        rev,
+        base: base as u32,
+    })
+}
+
 fn choose_representation(
     id: &ObjectId,
     index: &OidMap<usize>,
@@ -1205,6 +1281,7 @@ fn checked_entry(pack: &Pack, rev: u32) -> Option<(&PackData, crate::EntryHeader
     let header = data.entry_header(offset).ok()?;
     match pack.index().crc32_at(pos) {
         Some(expected) => {
+            data.touch(offset, end);
             let raw = data.bytes().get(offset as usize..end as usize)?;
             if crc32fast::hash(raw) != expected {
                 return None;

@@ -297,3 +297,162 @@ fn status_writes_a_converted_index() {
     run_rgit(&fx, &["status"]);
     assert_eq!(index_entries(&fx), sparse);
 }
+
+#[test]
+fn sparse_directories_stay_whole() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    // Plumbing and porcelain that read the index without its files.
+    for args in [
+        &["write-tree"][..],
+        &["diff-files"],
+        &["diff-index", "--cached", "HEAD"],
+        &["grep", "--cached", "-n", "a", "--", "folder1"],
+        &["grep", "--cached", "-c", "a"],
+        &["ls-files", "--sparse", "-s", "folder2"],
+        &["cat-file", "-p", ":folder2/a"],
+        &["rev-parse", ":folder1/0/1"],
+        &["clean", "-n"],
+        &["restore", "--source=side", "--staged", "."],
+        &["ls-files", "--sparse", "--stage"],
+        &["reset", "--hard"],
+        &["rm", "--cached", "-r", "folder1"],
+        &["ls-files", "--sparse", "--stage"],
+        &["reset", "--hard"],
+    ] {
+        step(&mut fx, args);
+    }
+    // update-index on files inside the cone and on a directory outside it.
+    fx = fx.write("deep/a", "u\n");
+    step(&mut fx, &["update-index", "deep/a"]);
+    step(&mut fx, &["update-index", "--again"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["commit", "-q", "-a", "-m", "u"]);
+    // Moving between commits that differ outside the cone.
+    step(&mut fx, &["switch", "-q", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["switch", "-q", "main"]);
+    step(&mut fx, &["cherry-pick", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    fx = fx.write("deep/a", "stashed\n");
+    step(&mut fx, &["stash", "-q"]);
+    step(&mut fx, &["stash", "pop", "-q"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+}
+
+#[test]
+fn literal_paths_inside_sparse_directories() {
+    // `checkout side -- 'folder1/*'` is skipped on Windows, see
+    // `checkout_of_a_tree_over_all_paths_expands`.
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    for args in [
+        &["add", "folder1/0"][..],
+        &["add", "folder1/0/1"],
+        &["add", "folder1/*"],
+        &["restore", "folder1/0"],
+        &["restore", "--source=side", "--staged", "folder1/*"],
+        &["checkout", "side", "--", "folder1/*"],
+        &["mv", "folder1/0", "deep/0"],
+        &["mv", "folder1", "folder3"],
+        &["ls-files", "x"],
+        &["ls-files", "deep/deeper1/zzz"],
+        &["ls-files", "deep/deeper1/a"],
+        &["ls-files", "folder3"],
+    ] {
+        if cfg!(windows) && args[0] == "checkout" {
+            continue;
+        }
+        step(&mut fx, args);
+    }
+    fx = fx.write("deep/a", "changed\n");
+    step(&mut fx, &["commit", "--dry-run", "-a", "-m", "x"]);
+}
+
+/// With `core.ignoreCase` (always on Windows) a literal path below a sparse
+/// directory is just as unknown as without it: `add` says so (Git for Windows
+/// 2.56.1, `fatal: pathspec ... did not match`), a wildcard that takes in
+/// the directory gives the sparse advice, and neither reads the missing
+/// directory. The stat settings keep the copies the harness makes between
+/// the two runs of a step from counting as modified, so that the state really
+/// has sparse directories (as it has on Windows).
+#[test]
+fn ignore_case_paths_inside_sparse_directories() {
+    let mut fx = fixture()
+        .git(["config", "core.ignorecase", "true"])
+        .git(["config", "core.checkStat", "minimal"])
+        .git(["config", "core.trustCtime", "false"]);
+    sparse_index(&mut fx, &["deep"]);
+    for args in [
+        &["add", "folder1/0"][..],
+        &["add", "folder1/0/1"],
+        &["add", "folder1/*"],
+        &["add", "FOLDER1/0"],
+        &["restore", "folder1/0"],
+        &["restore", "--source=side", "--staged", "folder1/*"],
+        &["mv", "folder1/0", "deep/0"],
+        &["ls-files", "folder1"],
+    ] {
+        step(&mut fx, args);
+    }
+}
+
+/// A rebase onto a branch that differs outside the cone keeps the sparse
+/// index (it checks the local changes and the work tree without expanding
+/// the index) and ends with the index and files git has.
+#[test]
+fn rebase_keeps_sparse_directories() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(&mut fx, &["switch", "-q", "-c", "topic"]);
+    fx = fx.write("deep/a", "topic\n");
+    step(&mut fx, &["commit", "-q", "-a", "-m", "topic"]);
+    fx = fx.write("deep/deeper2/a", "topic2\n");
+    step(&mut fx, &["commit", "-q", "-a", "-m", "topic 2"]);
+    step(&mut fx, &["rebase", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+    step(&mut fx, &["log", "--format=%s", "-3"]);
+    // Local changes in the cone still stop it.
+    step(&mut fx, &["reset", "-q", "--hard", "HEAD~2"]);
+    fx = fx.write("deep/a", "dirty\n");
+    step(&mut fx, &["rebase", "main"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+}
+
+#[test]
+fn checkout_of_a_tree_over_all_paths_expands() {
+    // Only Linux and macOS: there the file copies the harness makes between
+    // the two runs of a step look modified to `sparse-checkout set` (the
+    // index records inode and change time), which leaves every file in place
+    // and the index not sparse, so this step starts from a full index. On
+    // Windows the state is a real sparse index, and git (2.56.1, Linux and
+    // Git for Windows alike) then mishandles the checkout: it writes only some
+    // of the files outside the cone and leaves duplicate, unsorted entries in
+    // the index (`git fsck`: treeNotSorted, `ls-files`: "unordered stage
+    // entries"). Not reproduced: it is a git defect.
+    if cfg!(windows) {
+        return;
+    }
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(
+        &mut fx,
+        &["config", "--unset", "advice.sparseIndexExpanded"],
+    );
+    // Paths outside the cone are written and the index says so, as in git.
+    step(&mut fx, &["checkout", "side", "--", "."]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+}
+
+/// A pathspec inside the cone does not expand the sparse index (t1092
+/// "sparse-index is not expanded"), a pathspec reaching sparse directories
+/// does.
+#[test]
+fn checkout_of_a_tree_over_cone_paths_does_not_expand() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(&mut fx, &["checkout", "side", "--", "deep"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+}

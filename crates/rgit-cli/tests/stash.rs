@@ -103,6 +103,17 @@ fn push_edge_cases() {
             .same(args)
             .same(["stash", "pop", "--index"]);
     }
+    // A pathspec with magic that matches nothing is named in its long form
+    // with the prefix word last, as git passes it on.
+    for args in [
+        &["stash", "push", "--", ":(literal)nomatch"][..],
+        &["stash", "push", "--", ":nomatch"],
+        &["stash", "push", "--", ":/nomatch"],
+        &["stash", "push", "--", ":(top,literal)nomatch"],
+        &["stash", "push", "--", ":(icase)nomatch"],
+    ] {
+        base().write("a", "changed\n").same(args);
+    }
     // core.safecrlf=true refuses to stash a file whose CR LF would be lost.
     base()
         .write(".gitattributes", "* text=auto\n")

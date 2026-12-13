@@ -225,6 +225,12 @@ pub fn pseudo_input(
             };
             subgroups[i].push(commit);
         }
+        // git keeps the subgroups in a string map and visits them in the
+        // order of its buckets.
+        let order = rgit_pack::bitmap::pseudo::string_map_order(&keys);
+        let mut slots: Vec<Option<Vec<ObjectId>>> = subgroups.into_iter().map(Some).collect();
+        let subgroups: Vec<Vec<ObjectId>> =
+            order.into_iter().filter_map(|i| slots[i].take()).collect();
         input.groups.push(rgit_pack::bitmap::pseudo::Group {
             decay: float("decay", 1.0).max(0.0),
             sample_rate: float("samplerate", 1.0).clamp(0.0, 1.0),
@@ -775,6 +781,9 @@ pub struct Reused {
     pub ids: HashSet<ObjectId>,
     /// The packs they come from.
     pub packs: usize,
+    /// The objects in bitmap order (the order they are copied in), each
+    /// with the uid of the pack it is copied from.
+    pub order: Vec<(ObjectId, u64)>,
 }
 
 /// Which of `objects` git sends verbatim from the bitmapped packs: those
@@ -842,14 +851,20 @@ pub fn reusable(
             memo.insert(c, verdict);
         }
     }
+    let mut order: Vec<(usize, ObjectId, u64)> = Vec::new();
     for o in objects {
         if memo.get(&o.id) == Some(&true) {
             if let Some((p, _)) = candidate(&o.id) {
                 packs.insert(p.uid());
+                if let Some(bit) = index.position(&o.id) {
+                    order.push((bit, o.id, p.uid()));
+                }
             }
             out.ids.insert(o.id);
         }
     }
+    order.sort_by_key(|o| o.0);
+    out.order = order.into_iter().map(|(_, id, uid)| (id, uid)).collect();
     out.packs = packs.len();
     out
 }

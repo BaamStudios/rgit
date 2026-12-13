@@ -44,7 +44,10 @@ pub fn done(reinit: bool, shared: bool, git_dir: &str) -> Vec<u8> {
     };
     // The directory "/" already ends in a slash; do not double it.
     let slash: &[u8] = if git_dir.ends_with('/') { b"" } else { b"/" };
-    gettext::format(&gettext::tr_bytes(template), &[git_dir.as_bytes(), slash])
+    gettext::format(
+        &gettext::tr_bytes(template),
+        &[&rgit_bstr::to_bytes(git_dir), slash],
+    )
 }
 
 /// Advice `defaultBranchName`. The final newline leaves an empty `hint:`

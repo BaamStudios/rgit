@@ -281,7 +281,8 @@ impl Repo {
         let refs = Refs::new(&setup);
         Ok(Repo {
             index_file: options.index_file.clone().or_else(|| {
-                non_empty(env, "GIT_INDEX_FILE")
+                // An empty name is a name: the index does not exist.
+                env.var("GIT_INDEX_FILE")
                     .filter(|_| options.repository_variables)
                     .map(PathBuf::from)
             }),
@@ -380,6 +381,26 @@ impl Repo {
     /// [`Repo::history`] if it has been used.
     pub fn loaded_history(&self) -> Option<&History> {
         self.history.get()
+    }
+
+    /// The commit-graph file as the merge machinery reads it
+    /// ([`rgit_merge::ObjectCommits::graph`]), or `None` when the
+    /// history does not use one (see [`Repo::history`]).
+    pub fn merge_graph(&self) -> Option<rgit_merge::GraphFn<'_>> {
+        let history = self.history();
+        history.commit_graph().is_some().then(|| {
+            Box::new(move |id: &ObjectId| {
+                let c = history.graph_commit(self.odb(), id).ok().flatten()?;
+                Some(rgit_merge::GraphEntry {
+                    info: rgit_merge::CommitInfo {
+                        tree: c.tree,
+                        parents: c.parents,
+                        time: c.time,
+                    },
+                    generation: c.generation,
+                })
+            }) as rgit_merge::GraphFn<'_>
+        })
     }
 
     /// Shallow commits, the graft file and the commit-graph, as walks

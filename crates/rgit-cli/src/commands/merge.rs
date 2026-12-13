@@ -423,7 +423,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
 
     // A merge or cherry-pick in progress, or conflicts in the index.
-    let (index, _) = repo.read_index()?;
+    let (index, _) = repo.read_index_sparse()?;
     if index.has_conflicts() {
         eprintln!("error: {}", msg::UNMERGED);
         ctx.advisor(&repo.config)?
@@ -508,6 +508,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         autostash,
         verify_signatures: args.verify_signatures == 1,
         into_name: args.into_name.clone(),
+        message_given: !args.messages.is_empty(),
     };
     let mut s = Session {
         ctx,
@@ -738,7 +739,7 @@ impl Session<'_> {
     fn merge(&mut self) -> CmdResult {
         let heads = self.heads()?;
         self.opts.action =
-            std::env::var("GIT_REFLOG_ACTION").unwrap_or_else(|_| session::action(&heads));
+            crate::argv::env_string("GIT_REFLOG_ACTION").unwrap_or_else(|| session::action(&heads));
         self.opts.head = self
             .repo
             .resolve("HEAD")
@@ -761,7 +762,7 @@ impl Session<'_> {
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
         let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-        let (mut index, mtime) = repo.read_index()?;
+        let (mut index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         crate::switch_branch::refresh_stat(&mut index, &checker);
         let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
@@ -776,11 +777,14 @@ impl Session<'_> {
             .map(|r| r.conflicts.iter().map(|c| c.path.clone()).collect())
             .unwrap_or_default();
         visible.sort();
+        let sparse_dirs = crate::sparse_index::sparse_dirs();
         let mut opts = rgit_unpack::Options {
             sparse: sparse_patterns.as_ref(),
+            sparse_dirs: &sparse_dirs,
             visible: &visible,
             update: true,
             show_all_errors: true,
+            keep_folded_directory_entries: true,
             paths: path_options(repo),
             excludes: self.args.overwrite_ignore.then_some(&mut excludes),
             ..rgit_unpack::Options::default()
@@ -968,7 +972,7 @@ impl session::Host for Session<'_> {
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
         let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-        let (index, mtime) = repo.read_index()?;
+        let (index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
         let wt = Worktree {
@@ -977,8 +981,10 @@ impl session::Host for Session<'_> {
             sink: &crate::callbacks::stderr_sink(),
         };
         let sparse_patterns = crate::sparse::load(repo);
+        let sparse_dirs = crate::sparse_index::sparse_dirs();
         let mut opts = rgit_unpack::Options {
             sparse: sparse_patterns.as_ref(),
+            sparse_dirs: &sparse_dirs,
             update: true,
             paths: path_options(repo),
             excludes: Some(&mut excludes),
@@ -1034,7 +1040,7 @@ impl session::Host for Session<'_> {
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
         let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-        let (index, mtime) = repo.read_index()?;
+        let (index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         let wt = Worktree {
             root: &work_tree,
@@ -1042,8 +1048,10 @@ impl session::Host for Session<'_> {
             sink: &crate::callbacks::stderr_sink(),
         };
         let sparse_patterns = crate::sparse::load(repo);
+        let sparse_dirs = crate::sparse_index::sparse_dirs();
         let mut opts = rgit_unpack::Options {
             sparse: sparse_patterns.as_ref(),
+            sparse_dirs: &sparse_dirs,
             update: true,
             reset: true,
             paths: path_options(repo),

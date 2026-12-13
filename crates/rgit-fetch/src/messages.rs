@@ -347,3 +347,14 @@ pub fn commit_only_in_graph(id: &str) -> String {
         "You are attempting to fetch {id}, which is in the commit graph file but not in the object database.\nThis is probably due to repo corruption.\nIf you are attempting to repair this repo corruption by refetching the missing object, use 'git fetch --refetch' with the missing object."
     )
 }
+
+/// Warning for a value of `fetch.followRemoteHEAD` that is not known.
+pub fn unrecognized_follow_remote_head(value: &str) -> String {
+    format!("unrecognized followRemoteHEAD value '{value}' ignored")
+}
+
+/// Warning for an output line of the alternate-refs command that is no
+/// object ID.
+pub fn invalid_alternate_ref_line(line: &str) -> String {
+    format!("invalid line while parsing alternate refs: {line}")
+}

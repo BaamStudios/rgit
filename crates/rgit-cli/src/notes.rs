@@ -20,7 +20,7 @@ use crate::repository::Repo;
 /// The notes ref to read and write: `GIT_NOTES_REF`, `core.notesRef` or
 /// `refs/notes/commits`.
 pub fn default_ref(config: &ConfigSet) -> String {
-    let env = std::env::var("GIT_NOTES_REF").ok();
+    let env = crate::argv::env_string("GIT_NOTES_REF");
     rgit_porcelain::notes::default_ref(config, env.as_deref())
 }
 
@@ -107,6 +107,14 @@ pub fn write_commit_by(
         None => signature(config, Role::Author)?,
     };
     let committer = signature(config, Role::Committer)?;
+    use rgit_commit::message::is_utf8;
+    let conforms = is_utf8(message)
+        && [&author, &committer]
+            .iter()
+            .all(|s| is_utf8(&s.name) && is_utf8(&s.email));
+    if !conforms {
+        eprintln!("{}", rgit_commit::messages::NOT_UTF8_WARNING);
+    }
     rgit_porcelain::notes::write_commit(odb, notes, parents, message, &author, &committer)
         .map_err(Die::Fatal)
 }
@@ -300,8 +308,8 @@ impl Display {
         store: &FilesStore,
         odb: &ObjectDatabase,
     ) -> Result<Display, Die> {
-        let notes_ref = std::env::var("GIT_NOTES_REF").ok();
-        let display_ref = std::env::var("GIT_NOTES_DISPLAY_REF").ok();
+        let notes_ref = crate::argv::env_string("GIT_NOTES_REF");
+        let display_ref = crate::argv::env_string("GIT_NOTES_DISPLAY_REF");
         let env = rgit_porcelain::notes::DisplayRefs {
             notes_ref: notes_ref.as_deref(),
             display_ref: display_ref.as_deref(),

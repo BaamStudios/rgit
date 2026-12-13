@@ -82,11 +82,13 @@ impl Exit {
     pub fn emit(&self) -> i32 {
         if !self.stdout.is_empty() {
             let mut o = std::io::stdout().lock();
-            let _ = o.write_all(self.stdout.as_bytes());
+            let _ = o.write_all(&rgit_bstr::to_bytes(&self.stdout));
             let _ = o.flush();
         }
         if !self.stderr.is_empty() {
-            let _ = std::io::stderr().lock().write_all(self.stderr.as_bytes());
+            let _ = std::io::stderr()
+                .lock()
+                .write_all(&rgit_bstr::to_bytes(&self.stderr));
         }
         self.code
     }
@@ -633,6 +635,9 @@ impl<'a> Parser<'a> {
                     out.push(argv[i].clone());
                     *kept_unknown = true;
                     return Ok(i + 1);
+                }
+                if !c.is_ascii() {
+                    return Err(self.parse_error_with_usage(&messages::unknown_non_ascii(&argv[i])));
                 }
                 return Err(self.parse_error_with_usage(&messages::unknown_switch(c)));
             };

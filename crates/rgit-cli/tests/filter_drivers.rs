@@ -173,7 +173,9 @@ fn switch_and_reset() {
         .write("b.r", "new\n")
         .git(["add", "."])
         .git(["commit", "-q", "-m", "two"]);
-    let mut fx = fx;
+    // Progress appears after a delay; a slow filter (Windows) would make
+    // it depend on timing.
+    let mut fx = fx.env("GIT_PROGRESS_DELAY", "1000");
     fx.compare(["checkout", "-q", "first"])
         .checks(CHECKOUT)
         .run();

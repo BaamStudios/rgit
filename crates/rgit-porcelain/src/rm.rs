@@ -249,12 +249,40 @@ pub fn tree_files(
     out
 }
 
+/// The blob (or gitlink) of `tree` at `path`, looked up with `read` (a
+/// path ending in a directory or not found: `None`). Reads only the trees
+/// along the path.
+pub fn tree_lookup(
+    read: &mut dyn FnMut(&ObjectId) -> Option<Tree>,
+    tree: &ObjectId,
+    path: &[u8],
+) -> Option<ObjectId> {
+    let mut cur = *tree;
+    let mut parts = path.split(|&b| b == b'/').peekable();
+    while let Some(name) = parts.next() {
+        let t = read(&cur)?;
+        let e = t.entries.into_iter().find(|e| e.name.as_slice() == name)?;
+        if parts.peek().is_none() {
+            return (!e.mode.canonical().is_tree()).then_some(e.oid);
+        }
+        if !e.mode.canonical().is_tree() {
+            return None;
+        }
+        cur = e.oid;
+    }
+    None
+}
+
+/// Looks a path up in `HEAD`'s tree.
+pub type HeadLookup<'a> = dyn FnMut(&[u8]) -> Option<ObjectId> + 'a;
+
 /// What the up-to-date check compares with.
 pub struct CheckContext<'a> {
     /// The top of the work tree.
     pub root: &'a Path,
-    /// The files of `HEAD` ([`tree_files`]); `None` on an unborn branch.
-    pub head: Option<&'a HashMap<Vec<u8>, ObjectId>>,
+    /// The blob (or commit of a submodule) `HEAD` has at a path
+    /// ([`tree_lookup`] or [`tree_files`]); `None` on an unborn branch.
+    pub head: Option<&'a mut HeadLookup<'a>>,
     /// Compares index entries with their files.
     pub checker: &'a Checker,
     /// `--cached`.
@@ -310,7 +338,8 @@ pub fn check(
         }
         let staged = cx
             .head
-            .is_some_and(|head| head.get(path.as_slice()) != Some(&e.id));
+            .as_mut()
+            .is_some_and(|head| head(path.as_slice()) != Some(e.id));
         let local = if e.mode.is_gitlink() {
             (cx.submodule_changed)(path, &e.id)
         } else {

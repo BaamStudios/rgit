@@ -107,7 +107,7 @@ pub fn verify_graph(
 ) -> i32 {
     let dirs = cg::object_dirs(dir);
     let mut lines: Vec<String> = Vec::new();
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     let outcome = verify::verify(objects, dir, &dirs, opts, shallow, &crate::callbacks::meters(progress), &mut |l| {
         let _ = writeln!(err, "{l}");
         lines.push(l.to_string());

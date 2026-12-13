@@ -136,7 +136,7 @@ pub(crate) fn verify_tag(
     };
     let check = verify::check(settings, &payload, &sig);
     if !flags.quiet {
-        let mut err = std::io::stderr().lock();
+        let mut err = crate::argv::stderr();
         let _ = err.write_all(if flags.raw { &check.status } else { &check.output });
     }
     print_payload(&payload);

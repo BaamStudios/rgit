@@ -165,7 +165,7 @@ fn refresh(
         }
         if e.mode.is_gitlink() {
             let dir = os_path(work_tree, e.path());
-            if repository::submodule_head(&dir, repo.hash).is_some_and(|h| h != e.id) {
+            if repository::submodule_head_or_other(&dir, repo.hash).is_some_and(|h| h != e.id) {
                 line(b'M', e.path());
             }
             continue;
@@ -400,7 +400,8 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
     crate::recurse_submodules::declare(recurse.get());
 
     let repo = Repo::open(ctx, Mode::Required)?;
-    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    let mut revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    revs.use_commit_graph(&repo.setup);
     let mut split = split_args(&repo, &revs, &args)?;
     if patch.get() {
         return reset_patch(
@@ -507,7 +508,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
     // conflicted `checkout -m`).
     if mode == SOFT
         && (repo.setup.git_dir.join("MERGE_HEAD").exists()
-            || repo.read_index()?.0.has_conflicts())
+            || repo.read_index_sparse()?.0.has_conflicts())
     {
         return Err(Die::Fatal(msg::SOFT_IN_MERGE.to_owned()));
     }
@@ -610,7 +611,15 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
             .and_then(|()| tx.commit(&mut hooks))
             .map_err(|e| Die::Error(e.to_string(), 1))?;
     }
-    let message = reflog.map_or_else(|| msg::moving_to(&rev_name), str::to_owned);
+    // A reflog action in the environment (a script that calls reset) is
+    // named in the message instead of the target.
+    let message = reflog.map_or_else(
+        || match crate::argv::env_string("GIT_REFLOG_ACTION") {
+            Some(action) => format!("{action}: updating HEAD"),
+            None => msg::moving_to(&rev_name),
+        },
+        str::to_owned,
+    );
     let update = RefUpdate::update("HEAD", commit, head).message(message);
     let mut tx = Transaction::new(&store);
     tx.push(update)

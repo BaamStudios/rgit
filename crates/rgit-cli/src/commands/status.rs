@@ -127,6 +127,7 @@ fn walk_untracked(
         pathspec,
         scan_excluded: ignored != IgnoredMode::No,
         ignore_case,
+        typed_folds: true,
         trace: false,
     }
     .walk();
@@ -676,15 +677,18 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let (metas, statuses, heads, walked) = std::thread::scope(|s| {
         let index = &index;
         let work_tree = &work_tree;
+        let fold_names = repo.ignore_case();
         let walker = walk_mode.zip(excludes).map(|(ignored, mut excludes)| {
             let cache = cache.take();
             s.spawn(move || {
                 let started = std::time::Instant::now();
                 let (lists, cache) = match cache {
                     Some((mut uc, files)) => {
+                        let names = fold_names.then(|| rgit_index::NameHash::new(index));
                         let mut w = crate::untracked_cache::CachedWalk {
                             root: work_tree,
                             index,
+                            names: names.as_ref(),
                             excludes: &mut excludes,
                             all: mode == Untracked::All,
                             stats: Default::default(),
@@ -1456,7 +1460,7 @@ fn conflict_label(code: &str) -> &'static str {
 /// `core.sparseCheckout`: the line about the sparse checkout, with 100
 /// minus the share of skip-worktree entries (rounded down), or without a
 /// number for a sparse index.
-fn sparse_percent(repo: &Repo, index: &rgit_index::Index) -> Option<String> {
+pub(crate) fn sparse_percent(repo: &Repo, index: &rgit_index::Index) -> Option<String> {
     if !crate::sparse::enabled(&repo.config) || index.is_empty() {
         return None;
     }
@@ -1885,7 +1889,7 @@ fn check_worktree_with(
                 c.sub = Some(st);
             }
             None => {
-                if repository::submodule_head(&dir, repo.hash).is_some_and(|h| h != e.id) {
+                if repository::submodule_head_or_other(&dir, repo.hash).is_some_and(|h| h != e.id) {
                     c.wt = b'M';
                 }
             }

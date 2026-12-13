@@ -245,7 +245,7 @@ impl ObjectHook for Sink<'_> {
                 }
             });
             if !lines.is_empty() {
-                let mut err = io::stderr().lock();
+                let mut err = crate::argv::stderr();
                 for l in lines {
                     let _ = writeln!(err, "{l}");
                 }
@@ -295,7 +295,7 @@ impl ObjectHook for Sink<'_> {
     }
 
     fn corrupt(&self, error: &ip::Error) {
-        let mut err = io::stderr().lock();
+        let mut err = crate::argv::stderr();
         for line in error.errors_before() {
             let _ = writeln!(err, "error: {line}");
         }

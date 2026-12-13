@@ -138,3 +138,7 @@ pub const OBJECT_INFO_NOT_ENABLED: &str = "object-info capability is not enabled
 pub fn remote_info_short_oid(len: usize) -> String {
     format!("remote-object-info does not support short oids, {len} characters required")
 }
+
+/// `--batch-all-objects` in a repository with a promisor remote.
+pub const PROMISOR_WARNING: &str =
+    "This repository uses promisor remotes. Some objects may not be loaded.";

@@ -232,6 +232,75 @@ fn reach_wants(
     Ok(result)
 }
 
+/// The objects reachable from `wants` and not from `haves`, found with
+/// the reachability bitmap of the repository, in the order git lists them
+/// (commits, trees, blobs and tags of the bitmapped objects by bit, then
+/// the others in the order a walk finds them). Exact, unlike a walk that
+/// only marks the trees of the boundary as uninteresting. `None` when
+/// there is no usable bitmap or the traversal fails.
+pub fn walk(
+    ctx: &Context,
+    setup: &rgit_repo::Setup,
+    wants: &[ObjectId],
+    haves: &[ObjectId],
+) -> Option<Vec<ObjectId>> {
+    let store = crate::repo_objects::Repo::open(ctx, setup.clone()).ok()?;
+    let index = crate::bitmaps::open(store.local_packs())?;
+    let hash = setup.format.object_format;
+    let kind_of = |id: &ObjectId| store.odb.header(id).ok().flatten().map(|h| (*id, h.kind));
+    let wants: Vec<(ObjectId, ObjectKind)> = wants.iter().map(kind_of).collect::<Option<_>>()?;
+    let haves: Vec<(ObjectId, ObjectKind)> = haves.iter().map(kind_of).collect::<Option<_>>()?;
+    let mut graph = Graph::new(&*store.odb, hash);
+    let mut pos = Positions {
+        index: &index,
+        ext: Vec::new(),
+        ext_pos: HashMap::new(),
+    };
+    if haves.iter().any(|(id, _)| index.position(id).is_none()) {
+        return None;
+    }
+    let mut stats = WantStats::default();
+    let mut result = reach_wants(&mut graph, &index, &mut pos, &wants, &mut stats).ok()?;
+    if !haves.is_empty() {
+        let h = reach(&mut graph, &index, &mut pos, &haves).ok()?;
+        result.and_not(&h);
+    }
+    let reached = result.clone();
+    let n = index.num_objects();
+    let mut out = Vec::new();
+    for k in [
+        ObjectKind::Commit,
+        ObjectKind::Tree,
+        ObjectKind::Blob,
+        ObjectKind::Tag,
+    ] {
+        let mut t = index.type_bitmap(k).clone();
+        t.and(&result);
+        out.extend(t.ones().map(|bit| index.id_at(bit)));
+    }
+    let commits: Vec<ObjectId> = wants
+        .iter()
+        .filter(|w| w.1 == ObjectKind::Commit)
+        .map(|w| w.0)
+        .collect();
+    let pending: Vec<(ObjectId, ObjectKind)> = wants
+        .iter()
+        .filter(|w| w.1 != ObjectKind::Commit)
+        .copied()
+        .collect();
+    let order = ext_order(&mut graph, &pos, &reached, &commits, &pending);
+    let mut listed = vec![false; pos.ext.len()];
+    for i in order.into_iter().chain(0..pos.ext.len()) {
+        if std::mem::replace(&mut listed[i], true) {
+            continue;
+        }
+        if result.get(n + i) {
+            out.push(pos.ext[i].0);
+        }
+    }
+    Some(out)
+}
+
 /// Answer the query with the bitmap; `None` when there is no usable
 /// bitmap (the caller walks instead).
 pub fn run(
@@ -268,6 +337,11 @@ pub fn run(
     }
     for (id, kind) in &resolved.excluded {
         haves.push((*id, *kind));
+    }
+    // Like git, an excluded tip outside the bitmapped objects is no
+    // query for the bitmap: the objects are walked as usual.
+    if haves.iter().any(|(id, _)| index.position(id).is_none()) {
+        return Ok(None);
     }
     let mut stats = WantStats::default();
     let Ok(mut result) = reach_wants(&mut graph, &index, &mut pos, &wants, &mut stats) else {
@@ -762,12 +836,18 @@ fn boundary_traversal(config: &rgit_config::ConfigSet) -> bool {
         .unwrap_or(false)
 }
 
-/// A checksum of the words of a bitmap for the `--test-bitmap` report.
+/// The checksum of the `--test-bitmap` report: a polynomial hash (base 31)
+/// over the bytes of the EWAH words of the bitmap, each word least
+/// significant byte first, seeded with the bit count.
 fn checksum(b: &Bitmap) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for w in b.words() {
-        for byte in w.to_le_bytes() {
-            h = (h ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    let mut enc = Vec::new();
+    b.encode_full(&mut enc);
+    let bits = u32::from_be_bytes(enc[0..4].try_into().expect("4 bytes"));
+    let nwords = u32::from_be_bytes(enc[4..8].try_into().expect("4 bytes")) as usize;
+    let mut h = bits;
+    for chunk in enc[8..8 + nwords * 8].as_chunks::<8>().0 {
+        for byte in chunk.iter().rev() {
+            h = h.wrapping_mul(31).wrapping_add(u32::from(*byte));
         }
     }
     h

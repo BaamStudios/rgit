@@ -37,7 +37,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // replaces the earlier verdicts when it is reached.
     let mut extra_header = None;
     {
-        let mut err = std::io::stderr().lock();
+        let mut err = crate::argv::stderr();
         fsck::check_tag(repo.hash, &data, &mut |f| {
             if f.id == MsgId::ExtraHeaderEntry {
                 extra_header = Some(false);

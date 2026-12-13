@@ -342,7 +342,6 @@ impl Repository {
             add,
             cone,
             skip_checks,
-            ignore_case: self.ignore_case(),
             prefix: b"",
         };
         let mut warnings = Vec::new();

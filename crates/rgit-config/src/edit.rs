@@ -153,8 +153,17 @@ impl ValuePattern {
 /// (no `REG_NEWLINE`: `.` matches a line feed, `^`/`$` anchor the whole
 /// value). Returns `None` for an invalid expression.
 pub fn compile_ere(pattern: &[u8]) -> Option<regex::bytes::Regex> {
-    let text = std::str::from_utf8(pattern).ok()?;
-    regex::bytes::RegexBuilder::new(text)
+    // Bytes outside ASCII are matched as bytes (the C locale): spelled as
+    // escapes, they work for patterns that are not UTF-8 too.
+    let mut text = String::with_capacity(pattern.len());
+    for &b in pattern {
+        if b.is_ascii() {
+            text.push(char::from(b));
+        } else {
+            text.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    regex::bytes::RegexBuilder::new(&text)
         .unicode(false)
         .dot_matches_new_line(true)
         .build()

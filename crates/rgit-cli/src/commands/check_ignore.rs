@@ -85,8 +85,18 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         let path = crate::index_config::index_path(&setup.git_dir);
         let kind = setup.format.object_format;
-        match crate::sparse_index::read_file(&path, kind, &ReadOptions::default()) {
-            Ok(i) => Some(i),
+        match crate::sparse_index::read_file_in(
+            &path,
+            kind,
+            &ReadOptions::default(),
+            Some(&setup.git_dir),
+        ) {
+            Ok(mut i) => {
+                crate::sparse_index::after_read(&mut i);
+                // git looks every path up in the full index.
+                crate::sparse_index::ensure_full();
+                Some(i)
+            }
             Err(e) => return Err(Die::Fatal(e.to_string())),
         }
     };

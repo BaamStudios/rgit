@@ -127,7 +127,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// non-commits end the command.
 fn commit_arg(r: &Resolver<'_>, name: &str) -> Result<ObjectId, Die> {
     let print_diags = |r: &Resolver<'_>| {
-        let mut err = std::io::stderr().lock();
+        let mut err = crate::argv::stderr();
         for d in r.take_diagnostics() {
             let _ = err.write_all(&rgit_bstr::to_bytes(&d.render()));
         }

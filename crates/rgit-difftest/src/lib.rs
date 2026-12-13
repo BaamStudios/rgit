@@ -103,9 +103,13 @@ pub use state::{Check, DEFAULT_GIT_FILES};
 /// Whether `rel` names a file the file system cannot hold: on Windows a
 /// component with one of `"*:<>?|`, a control character, a trailing dot or
 /// space, or a device name (git's tests call the prerequisite `FUNNYNAMES`).
+/// On macOS (APFS) a name that is not valid UTF-8 cannot be created either.
 /// Always false elsewhere.
 #[must_use]
 pub fn funny_name(rel: &std::path::Path) -> bool {
+    if cfg!(target_os = "macos") {
+        return rel.to_str().is_none();
+    }
     if cfg!(not(windows)) {
         return false;
     }

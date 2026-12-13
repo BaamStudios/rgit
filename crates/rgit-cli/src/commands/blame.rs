@@ -282,9 +282,9 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
     drop(parser);
 
     let path = repo
-        .prefix_path(path_arg.as_bytes())
-        .unwrap_or_else(|()| path_arg.as_bytes().to_vec());
-    let path_str = String::from_utf8_lossy(&path).into_owned();
+        .prefix_path(&crate::argv::bytes(&path_arg))
+        .unwrap_or_else(|()| crate::argv::bytes(&path_arg));
+    let path_str = rgit_bstr::from_bytes(&path).into_owned();
 
     // Unsupported so far: say so instead of printing a wrong answer.
 
@@ -752,7 +752,7 @@ fn resolve_commit(repo: &mut Repo, name: &str, arg: &str) -> Result<ObjectId, Di
 /// The work tree version of `path` in blob form.
 fn read_work_tree(repo: &Repo, path: &[u8], shown: &str) -> Result<Vec<u8>, Die> {
     let top = repo.work_tree()?;
-    let full = top.join(std::path::Path::new(&*String::from_utf8_lossy(path)));
+    let full = crate::untracked::os_path(&top, path);
     let meta = full.symlink_metadata().map_err(|e| {
         Die::Fatal(msg::cannot_lstat(shown, &rgit_messages::strerror(&e)))
     })?;
@@ -773,7 +773,7 @@ fn read_work_tree(repo: &Repo, path: &[u8], shown: &str) -> Result<Vec<u8>, Die>
 /// link in the work tree.
 fn textconv_command(repo: &Repo, path: &[u8]) -> Option<String> {
     let link = repo.setup.work_tree.as_ref().is_some_and(|w| {
-        std::fs::symlink_metadata(w.join(String::from_utf8_lossy(path).as_ref()))
+        std::fs::symlink_metadata(crate::untracked::os_path(w, path))
             .is_ok_and(|m| m.file_type().is_symlink())
     });
     if link {

@@ -99,6 +99,8 @@ pub struct Options {
     pub verify_signatures: bool,
     /// `--into-name`: the branch the message names.
     pub into_name: Option<String>,
+    /// A message was given (`-m`): a fast-forward says it is ignored.
+    pub message_given: bool,
 }
 
 impl Default for Options {
@@ -124,6 +126,7 @@ impl Default for Options {
             autostash: false,
             verify_signatures: false,
             into_name: None,
+            message_given: false,
         }
     }
 }
@@ -606,6 +609,7 @@ impl<H: Host> Session<'_, H> {
             objects: host.repo().odb(),
             shallow: self.shallow(),
             label: Box::new(move |id| host.abbrev(id).into_bytes()),
+            graph: host.repo().merge_graph(),
         }
     }
 
@@ -866,7 +870,11 @@ impl<H: Host> Session<'_, H> {
             }
         }
         if !self.opts.quiet {
-            self.host.out(msg::FAST_FORWARD);
+            self.host.out(if self.opts.message_given {
+                msg::FAST_FORWARD_MESSAGE_IGNORED
+            } else {
+                msg::FAST_FORWARD
+            });
         }
         if self.opts.squash {
             if !self.opts.quiet {
@@ -1456,6 +1464,7 @@ impl<H: Host> Session<'_, H> {
                 shallow: self.shallow(),
                 // Only merge bases are asked for.
                 label: Box::new(|id: &ObjectId| id.to_hex().into_bytes()),
+                graph: None,
             };
             let not_a_commit = |c: &ObjectId| rgit_merge::messages::not_a_commit(&c.to_hex());
             let run = strategy::octopus(

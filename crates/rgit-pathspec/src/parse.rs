@@ -336,7 +336,13 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
             device_stripped = rest.to_vec();
             &device_stripped[..]
         }
-        Some(DevicePrefix::Unc(host)) => {
+        Some(DevicePrefix::Unc(host, share)) => {
+            // Git for Windows takes a path on a share it can open as it
+            // is, outside the work tree; on one it cannot open it fails
+            // to resolve the host.
+            if share.is_empty() || share_reachable(host, share) {
+                return Err(outside());
+            }
             return Err(PathspecError::InvalidPath {
                 path: [&b"//?/UNC/"[..], host].concat(),
                 reason: "No such file or directory".to_owned(),
@@ -352,10 +358,12 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
             .as_deref()
             .is_some_and(|r| rgit_fs::path::drive_prefix_len(r) == 2);
         if on_drive {
-            // Git for Windows cannot resolve the directories below a share
-            // and names the first of them; the share itself, or one name
-            // below it, is outside the repository.
-            return Err(match unc {
+            // Git for Windows resolves the directories below the share and
+            // names the first one it cannot open (any of them, when the
+            // share itself cannot be opened); a path it can resolve, the
+            // share itself, or one name below it, is outside the
+            // repository.
+            return Err(match unc.and_then(|_| first_missing_unc_dir(path)) {
                 Some(dir) => PathspecError::InvalidPath {
                     path: dir,
                     reason: "No such file or directory".to_owned(),
@@ -413,8 +421,8 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
 enum DevicePrefix<'a> {
     /// A path with a drive letter: `//?/C:/x` is `C:/x`.
     Drive(&'a [u8]),
-    /// `//?/UNC/host/...`; the host.
-    Unc(&'a [u8]),
+    /// `//?/UNC/host/share/...`; the host and the share.
+    Unc(&'a [u8], &'a [u8]),
 }
 
 fn device_prefix(path: &[u8]) -> Option<DevicePrefix<'_>> {
@@ -423,10 +431,39 @@ fn device_prefix(path: &[u8]) -> Option<DevicePrefix<'_>> {
     }
     let rest = &path[4..];
     if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"unc/") {
-        let host = rest[4..].split(|&b| b == b'/').next().unwrap_or_default();
-        return Some(DevicePrefix::Unc(host));
+        let mut parts = rest[4..].split(|&b| b == b'/');
+        let host = parts.next().unwrap_or_default();
+        let share = parts.next().unwrap_or_default();
+        return Some(DevicePrefix::Unc(host, share));
     }
     (rgit_fs::path::drive_prefix_len(rest) == 2).then_some(DevicePrefix::Drive(rest))
+}
+
+/// For `//host/share/a/b/.../last`: the first of `//host/share/a`,
+/// `//host/share/a/b`, ... (never the full path) that cannot be opened.
+fn first_missing_unc_dir(path: &[u8]) -> Option<Vec<u8>> {
+    let comps: Vec<&[u8]> = path[2..]
+        .split(|&b| b == b'/')
+        .filter(|c| !c.is_empty())
+        .collect();
+    let mut dir = [&b"//"[..], comps.first()?, b"/", comps.get(1)?].concat();
+    for c in comps.get(2..comps.len().saturating_sub(1)).unwrap_or(&[]) {
+        dir.push(b'/');
+        dir.extend_from_slice(c);
+        if std::fs::metadata(bytes_to_path(&dir)).is_err() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+/// Whether the share `//host/share` can be opened.
+fn share_reachable(host: &[u8], share: &[u8]) -> bool {
+    if host.is_empty() || share.is_empty() {
+        return false;
+    }
+    let path = [&b"//"[..], host, b"/", share, b"/"].concat();
+    std::fs::metadata(bytes_to_path(&path)).is_ok()
 }
 
 /// For a network path `//host/share/a/b`: `Some(Some("//host/share/a"))`
@@ -603,7 +640,7 @@ mod tests {
         assert_eq!(drive("C:/a"), None);
         assert!(matches!(
             device_prefix(b"//?/UNC/host/share/a"),
-            Some(DevicePrefix::Unc(b"host"))
+            Some(DevicePrefix::Unc(b"host", b"share"))
         ));
     }
 

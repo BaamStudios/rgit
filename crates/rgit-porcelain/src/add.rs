@@ -159,7 +159,12 @@ impl<M: Matcher> Walk<'_, M> {
             {
                 continue;
             }
-            if !dirs.iter().any(|d| d == dir) && !self.spelled_as_on_disk(dir) {
+            // A directory the file system does not have at all (inside a
+            // sparse directory, say) is not read: nothing to find there.
+            if !dirs.iter().any(|d| d == dir)
+                && !self.spelled_as_on_disk(dir)
+                && std::fs::metadata(os_path(&self.root, dir)).is_ok_and(|m| m.is_dir())
+            {
                 dirs.push(dir.to_vec());
             }
         }

@@ -180,3 +180,5 @@ pub const H_ADD_A_NEW_LINE_WITHOUT: &str = "add a new line without altering any 
 pub const H_UNSET_ALL_MULTI_VALUED_CONFIG: &str = "unset all multi-valued config options";
 pub const H_UNSET_MULTI_VALUED_CONFIG_OPTIONS: &str =
     "unset multi-valued config options with matching values";
+/// The error that names a bad `-c` or `GIT_CONFIG_PARAMETERS` entry.
+pub const UNABLE_TO_PARSE_COMMAND_LINE: &str = "unable to parse command-line config";

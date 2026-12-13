@@ -6,7 +6,7 @@
 //! The walk itself (orderings, limiting, boundary, sides, objects) lives in
 //! `rgit_revwalk::walk`; this module wires it to the repository and prints.
 
-mod bitmap;
+pub(crate) mod bitmap;
 mod bundle_walk;
 mod decorate;
 mod follow;

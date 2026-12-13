@@ -145,8 +145,11 @@ pub(crate) struct Head {
     pub(crate) branch: String,
 }
 
+/// The repository; every subcommand needs a work tree.
 fn open(ctx: &Context) -> Result<Repo, Die> {
-    Repo::open(ctx, Mode::Required)
+    let repo = Repo::open(ctx, Mode::Required)?;
+    repo.setup.require_work_tree().map_err(crate::repo::die)?;
+    Ok(repo)
 }
 
 fn head(repo: &mut Repo) -> Option<Head> {
@@ -237,7 +240,7 @@ fn refresh(repo: &Repo, strict: bool) -> Result<(), ()> {
             return Err(());
         }
     };
-    let Ok((mut index, mtime)) = repo.read_index() else {
+    let Ok((mut index, mtime)) = repo.read_index_sparse() else {
         return Err(());
     };
     if strict && index.has_conflicts() {
@@ -807,7 +810,7 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
         // An option `diff` does not know: the usage of `stash show`.
         eprint!("{}", show_usage());
     } else {
-        let mut e = std::io::stderr().lock();
+        let mut e = crate::argv::stderr();
         let _ = e.write_all(&err);
     }
     Ok(code)

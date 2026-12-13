@@ -48,7 +48,7 @@ pub enum Error {
     #[error("{}", messages::corrupt_detail(.0))]
     Corrupt(&'static str),
     /// Reading the index file failed.
-    #[error("{}: {source}", path.display())]
+    #[error("{}: {}", path.display(), messages::io_text(source))]
     Io {
         /// The index file.
         path: PathBuf,

@@ -243,7 +243,7 @@ impl<'a> Resolver<'a> {
                 .peel_to(oid, ObjectKind::Tree, None)
                 .ok_or_else(|| Failure::diag(msg::invalid_object_name(rev)))?;
             let path = self.relative_path(path);
-            return match self.tree_lookup(tree, path.as_bytes()) {
+            return match self.tree_lookup(tree, &rgit_bstr::to_bytes(&path)) {
                 Some((oid, mode)) => Ok(Resolved { oid, mode }),
                 None => Err(Failure::diag(self.path_not_in_tree(&path, rev))),
             };
@@ -262,7 +262,7 @@ impl<'a> Resolver<'a> {
         let tree = self
             .peel_to(oid, ObjectKind::Tree, None)
             .ok_or_else(Failure::missing)?;
-        match self.follow(tree, path.as_bytes()) {
+        match self.follow(tree, &rgit_bstr::to_bytes(path)) {
             Followed::Found(oid, mode) => Ok(Ok(Resolved { oid, mode })),
             Followed::Missing => Err(Failure::missing()),
             Followed::End(e) => Ok(Err(e)),
@@ -335,12 +335,12 @@ impl<'a> Resolver<'a> {
         };
         let path = self.relative_path(path);
         let index = match self.hooks.read_index {
-            Some(f) => f(self.repo, path.as_bytes()),
+            Some(f) => f(self.repo, &rgit_bstr::to_bytes(&path)),
             None => read_index_expanded(self.repo),
         };
         let entries = index
             .as_ref()
-            .map(|i| i.entries_for_path(path.as_bytes()).to_vec())
+            .map(|i| i.entries_for_path(&rgit_bstr::to_bytes(&path)).to_vec())
             .unwrap_or_default();
         if let Some(e) = entries.iter().find(|e| e.stage().get() == stage) {
             return Ok(Resolved {

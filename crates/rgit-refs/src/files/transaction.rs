@@ -93,6 +93,7 @@ impl PreparedTransaction for Prepared<'_> {
         for item in &self.items {
             for log in &item.reflogs {
                 if let Err(msg) = hooks.reflog_append(log) {
+                    let msg = format!("cannot update the ref '{}': {msg}", log.name);
                     self.rollback();
                     return Err(TransactionError::Rejected(msg));
                 }
@@ -427,12 +428,27 @@ impl State<'_, '_> {
                 .chain(extra)
                 .filter(|n| n.as_str() != name)
         };
+        // With `core.ignorecase` the packed references are looked up by
+        // the lower-cased name: a packed `a` blocks `A/b` (and the message
+        // names `a/b`), while a packed `A` does not block `A/b`.
+        let folded = self
+            .store
+            .options
+            .ignore_case
+            .then(|| name.to_ascii_lowercase());
+        let packed_name = folded.as_deref().unwrap_or(name);
         for prefix in dir_prefixes(name) {
-            let loose = include_loose && file_in_the_way(&self.store.ref_path(prefix));
-            if loose || self.packed.find(prefix).is_some() {
+            if include_loose && file_in_the_way(&self.store.ref_path(prefix)) {
                 return Some(LockReason::NameConflict {
                     existing: prefix.to_owned(),
                     new: name.to_owned(),
+                });
+            }
+            let packed_prefix = &packed_name[..prefix.len()];
+            if self.packed.find(packed_prefix).is_some() {
+                return Some(LockReason::NameConflict {
+                    existing: packed_prefix.to_owned(),
+                    new: packed_name.to_owned(),
                 });
             }
             if self.known_names.contains(prefix) && others().any(|n| n == prefix) {
@@ -456,19 +472,31 @@ impl State<'_, '_> {
         } else {
             None
         };
+        let packed_dir = format!("{packed_name}/");
         let packed = self
             .packed
-            .with_prefix(&dir_prefix)
+            .with_prefix(&packed_dir)
             .next()
             .map(|p| p.name.clone());
-        let existing = match (loose, packed) {
-            (Some(a), Some(b)) => Some(if rgit_bstr::cmp(&a, &b).is_le() { a } else { b }),
-            (a, b) => a.or(b),
-        };
-        if let Some(existing) = existing {
+        if let Some(existing) = loose {
+            let existing = match packed {
+                Some(b) if rgit_bstr::cmp(&b, &existing).is_lt() => {
+                    return Some(LockReason::NameConflict {
+                        existing: b,
+                        new: packed_name.to_owned(),
+                    });
+                }
+                _ => existing,
+            };
             return Some(LockReason::NameConflict {
                 existing,
                 new: name.to_owned(),
+            });
+        }
+        if let Some(existing) = packed {
+            return Some(LockReason::NameConflict {
+                existing,
+                new: packed_name.to_owned(),
             });
         }
         let below = self

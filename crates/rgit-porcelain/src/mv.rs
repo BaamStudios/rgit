@@ -208,6 +208,9 @@ pub struct Context<'a> {
     pub ignore_case: bool,
     /// The options.
     pub options: MoveOptions,
+    /// The sparse directory entries the index had when it was read
+    /// (`dir/`): git looks sources up there, and finds nothing in them.
+    pub sparse_dirs: &'a [Vec<u8>],
 }
 
 impl Context<'_> {
@@ -424,6 +427,15 @@ fn check_one(
 ) -> Option<&'static str> {
     let root = cx.root;
     let (src, dst, kind) = (moves[i].src.clone(), moves[i].dst.clone(), moves[i].kind);
+    if kind != Kind::Inside
+        && !cx.options.sparse
+        && cx.sparse_dirs.iter().any(|d| {
+            let name = d.strip_suffix(b"/").unwrap_or(d);
+            src == name || (src.starts_with(d) && src.len() > d.len())
+        })
+    {
+        return Some(msg::NOT_TRACKED);
+    }
     let meta = if src.is_empty() {
         None
     } else {

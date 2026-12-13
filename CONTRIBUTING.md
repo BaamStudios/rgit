@@ -47,8 +47,8 @@ git rebase --signoff origin/main    # sign off every commit of your branch
 ```
 
 The `Signed-off-by` e-mail must match the commit author's e-mail. CI checks every
-commit of a pull request (`scripts/check-dco.sh origin/main..HEAD` runs the same
-check locally).
+commit of an integration branch that is not on main (`scripts/check-dco.sh
+origin/main..HEAD` runs the same check locally).
 
 ## License headers
 
@@ -157,5 +157,10 @@ When git's documentation does not describe a behaviour you need:
 
 - One issue per branch, named `issue-<n>-<short-slug>`.
 - The pull request template asks you to confirm the clean-room rules.
+- CI runs only for `main`, collected branches `integration/<date><letter>` and
+  manual runs (#957). A change is tested through a collected branch: a
+  maintainer takes the commits of a pull request, also from a fork, into one,
+  and the checks of that branch's push run appear on its pull request. A new
+  push to the same integration branch cancels the running CI.
 - Write `Closes #<n>` only when the issue's "Done when" is fully met, otherwise
   `Part of #<n>`.

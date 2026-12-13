@@ -616,8 +616,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         _ => None,
     };
 
-    let action = std::env::var("GIT_REFLOG_ACTION")
-        .ok()
+    let action = crate::argv::env_string("GIT_REFLOG_ACTION")
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| {
             let mut a = String::from("pull");
@@ -876,6 +875,7 @@ fn is_ancestor(repo: &Repo, a: &ObjectId, b: &ObjectId) -> Result<bool, Die> {
         objects: repo.odb(),
         shallow,
         label: Box::new(|id| id.to_hex().into_bytes()),
+        graph: repo.merge_graph(),
     };
     let bases = rgit_merge::merge_bases(&commits, a, b).map_err(|e| fatal(e.to_string()))?;
     Ok(bases.contains(a))

@@ -71,6 +71,9 @@ pub struct Prepared {
     /// prefix) and stores the message with invalid bytes read as
     /// ISO-8859-1.
     pub not_utf8: bool,
+    /// The first line of the message as given: the reflog entry names it
+    /// even where the object holds the message converted to UTF-8.
+    pub subject: Vec<u8>,
 }
 
 /// Check `new` and build its commit object.
@@ -88,6 +91,7 @@ pub fn prepare(new: &NewCommit<'_>) -> Result<Prepared> {
     }
     Ok(Prepared {
         not_utf8: !new.conforms(),
+        subject: rgit_commit::message::first_line(new.message).to_vec(),
         commit: new.to_commit(),
     })
 }
@@ -212,6 +216,9 @@ pub struct Record<'a, E> {
     /// Replaces [`Concludes::reflog_kind`] in the reflog message (the
     /// command line passes `GIT_REFLOG_ACTION`).
     pub reflog_kind: Option<&'a str>,
+    /// The subject of the reflog message ([`Prepared::subject`]); without
+    /// it the first line of the commit's message.
+    pub subject: Option<&'a [u8]>,
     /// Signs the commit.
     pub sign: Option<Sign<'a, E>>,
 }
@@ -235,8 +242,10 @@ pub fn record<E>(
     rec: Record<'_, E>,
 ) -> std::result::Result<rgit_hash::ObjectId, RecordError<E>> {
     let kind = rec.reflog_kind.unwrap_or(rec.concludes.reflog_kind());
-    let subject = rgit_commit::message::first_line(commit.message());
-    let reflog = reflog_message(kind, &String::from_utf8_lossy(subject));
+    let subject = rec
+        .subject
+        .unwrap_or_else(|| rgit_commit::message::first_line(commit.message()));
+    let reflog = reflog_message(kind, &rgit_bstr::from_bytes(subject));
     let id = record_head(odb, store, hooks, commit, rec.head, reflog, rec.sign)?;
     rec.concludes.clean_up(rec.git_dir);
     Ok(id)

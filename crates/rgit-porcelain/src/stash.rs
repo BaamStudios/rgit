@@ -535,7 +535,11 @@ pub fn create<S: PushSteps>(
         steps.say(Out::Stderr, msg::CANNOT_SAVE_INDEX);
         return Err(steps.fail(Failure::CannotSaveIndex));
     };
-    let i = steps.write_commit(i_tree, &[head.commit], msg::index_on(&base).as_bytes())?;
+    let i = steps.write_commit(
+        i_tree,
+        &[head.commit],
+        &rgit_bstr::to_bytes(&msg::index_on(&base)),
+    )?;
     let u = if options.untracked == Untracked::None {
         None
     } else {
@@ -543,7 +547,7 @@ pub fn create<S: PushSteps>(
             steps.say(Out::Stderr, msg::CANNOT_SAVE_UNTRACKED);
             return Err(steps.fail(Failure::CannotSaveUntracked));
         };
-        Some(steps.write_commit(tree, &[], msg::untracked_on(&base).as_bytes())?)
+        Some(steps.write_commit(tree, &[], &rgit_bstr::to_bytes(&msg::untracked_on(&base)))?)
     };
     let w_tree = if options.staged {
         if head.tree == i_tree {
@@ -562,7 +566,7 @@ pub fn create<S: PushSteps>(
     };
     let mut parents = vec![head.commit, i];
     parents.extend(u);
-    let w = steps.write_commit(w_tree, &parents, message.as_bytes())?;
+    let w = steps.write_commit(w_tree, &parents, &rgit_bstr::to_bytes(&message))?;
     Ok(Some(Created {
         w,
         i,
@@ -916,6 +920,8 @@ pub fn keep_new(
     let opts = AddOptions {
         paths,
         ok_to_replace: true,
+        // Sparse directory entries end in a slash.
+        skip_path_check: merged.is_sparse_index(),
         ..Default::default()
     };
     let mut index: Index = merged.clone();
@@ -948,8 +954,14 @@ pub fn changed_paths(
     a: &ObjectId,
     b: &ObjectId,
 ) -> std::result::Result<Vec<Vec<u8>>, rgit_unpack::Error> {
-    let a = rgit_unpack::tree_entries(odb, a)?;
-    let b = rgit_unpack::tree_entries(odb, b)?;
+    // Subtrees both have the same are not looked into.
+    let same = rgit_unpack::equal_subtrees(odb, a, b);
+    let skip = |dir: &[u8]| {
+        same.binary_search_by(|(d, _)| d.as_slice().cmp(dir))
+            .is_ok()
+    };
+    let a = rgit_unpack::tree_entries_skipping(odb, a, &skip)?;
+    let b = rgit_unpack::tree_entries_skipping(odb, b, &skip)?;
     let key = |e: &Entry| (e.path().to_vec(), e.mode, e.id);
     let a: std::collections::HashSet<_> = a.iter().map(key).collect();
     let b: std::collections::HashSet<_> = b.iter().map(key).collect();

@@ -93,12 +93,21 @@ fn network_and_device_pathspecs_are_outside_the_repository() {
         return;
     }
     for path in [
+        // A share nobody can reach, and the administrative share of this
+        // machine (which may or may not be open: git decides).
         r"\\localhost\C$",
         r"\\localhost\C$\x",
         r"\\localhost\C$\x\y",
+        r"\\localhost\NoSuchShare$\x",
+        r"\\?\UNC\localhost\C$\x",
+        r"\\?\UNC\rgit-no-such-host",
+        r"\\rgit-no-such-host\NoSuchShare$",
+        r"\\rgit-no-such-host\NoSuchShare$\x",
+        r"\\rgit-no-such-host\NoSuchShare$\x\y",
+        "//rgit-no-such-host/NoSuchShare$/x/y/foo",
         r"\\?\C:",
         r"\\?\C:\x",
-        r"\\?\UNC\localhost\C$\x",
+        r"\\?\UNC\rgit-no-such-host\NoSuchShare$\x",
         r"\\.\C:\x",
         r"\\?\",
         "D:x",

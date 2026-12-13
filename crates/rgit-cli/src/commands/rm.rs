@@ -118,12 +118,16 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ..Default::default()
     };
     let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
-    let (mut index, index_mtime) = repo.read_index()?;
+    let (mut index, index_mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(index_mtime)?;
     // A sparse index: pathspecs reaching into sparse directories need
     // their files, others see (and remove) the sparse directory entries.
-    crate::sparse_index::expand_for_pathspec(&pathspec);
-    let view = crate::sparse_index::sparse_view(&index);
+    crate::sparse_index::expand_for_pathspec_in(&repo, &mut index, &pathspec)?;
+    let view = if index.is_sparse() {
+        None
+    } else {
+        crate::sparse_index::sparse_view(&index)
+    };
 
     // Paths outside the sparse checkout stay without --sparse.
     let outside = crate::sparse::outside(&repo, sparse.get());
@@ -191,13 +195,16 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let head_tree = repo
             .resolve("HEAD")
             .map(|id| repo.peel_to(id, ObjectKind::Tree));
-        let head = head_tree.map(|tree| {
+        // Only the paths chosen are looked up (the trees along them).
+        let mut head_lookup = head_tree.map(|tree| {
             let mut read = |t: &ObjectId| match repo.read_object(t) {
                 Some(Object::Tree(t)) => Some(t),
                 _ => None,
             };
-            tree.map(|tree| rgit_porcelain::rm::tree_files(&mut read, &tree))
-                .unwrap_or_default()
+            move |path: &[u8]| {
+                tree.as_ref()
+                    .and_then(|tree| rgit_porcelain::rm::tree_lookup(&mut read, tree, path))
+            }
         });
         let mut submodule_changed = |path: &[u8], id: &ObjectId| {
             crate::submodules::worktree_state(
@@ -212,7 +219,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let problems = rgit_porcelain::rm::check(
             &mut rgit_porcelain::rm::CheckContext {
                 root: &root,
-                head: head.as_ref(),
+                head: head_lookup
+                    .as_mut()
+                    .map(|f| f as &mut dyn FnMut(&[u8]) -> Option<ObjectId>),
                 checker: &checker,
                 cached,
                 submodule_changed: &mut submodule_changed,

@@ -28,6 +28,7 @@ pub use rgit_porcelain::patch_id::{Mode, Parser, of_text};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rgit_diff::diffcore::Detect;
 use rgit_hash::{Hasher, ObjectId};
@@ -48,6 +49,7 @@ pub struct CommitIds<'r> {
     /// Commits whose first parent is not used (shallow boundary).
     shallow: HashSet<ObjectId>,
     full: RefCell<HashMap<ObjectId, Option<ObjectId>>>,
+    keys: RefCell<HashMap<ObjectId, Option<Rc<[u8]>>>>,
 }
 
 impl<'r> CommitIds<'r> {
@@ -62,6 +64,7 @@ impl<'r> CommitIds<'r> {
             pathspec: Pathspec::default(),
             shallow,
             full: RefCell::new(HashMap::new()),
+            keys: RefCell::new(HashMap::new()),
         }
     }
 
@@ -107,7 +110,16 @@ impl<'r> CommitIds<'r> {
 
     /// A key that equal patch ids imply: the changed paths, each with
     /// whether it was added, deleted or modified. Needs no file contents.
-    pub fn header_key(&self, id: &ObjectId) -> Option<Vec<u8>> {
+    pub fn header_key(&self, id: &ObjectId) -> Option<Rc<[u8]>> {
+        if let Some(found) = self.keys.borrow().get(id) {
+            return found.clone();
+        }
+        let found = self.compute_key(id);
+        self.keys.borrow_mut().insert(*id, found.clone());
+        found
+    }
+
+    fn compute_key(&self, id: &ObjectId) -> Option<Rc<[u8]>> {
         let pairs = self.pairs(id)?;
         let mut key = Vec::new();
         for p in &pairs {
@@ -119,7 +131,7 @@ impl<'r> CommitIds<'r> {
             key.extend_from_slice(&p.path);
             key.push(0);
         }
-        Some(key)
+        Some(key.into())
     }
 
     /// In a partial clone, fetch the blobs the patch ids of `ids` read in
@@ -183,25 +195,25 @@ impl<'r> CommitIds<'r> {
     /// other side. Full ids are computed only for commits whose
     /// [`header key`](Self::header_key) occurs on the other side.
     pub fn equivalent(&self, left: &[ObjectId], right: &[ObjectId]) -> HashSet<ObjectId> {
-        let keys = |ids: &[ObjectId]| -> Vec<(ObjectId, Vec<u8>)> {
+        let keys = |ids: &[ObjectId]| -> Vec<(ObjectId, Rc<[u8]>)> {
             ids.iter()
                 .filter_map(|id| Some((*id, self.header_key(id)?)))
                 .collect()
         };
         let lk = keys(left);
         let rk = keys(right);
-        let lset: HashSet<&[u8]> = lk.iter().map(|(_, k)| k.as_slice()).collect();
-        let rset: HashSet<&[u8]> = rk.iter().map(|(_, k)| k.as_slice()).collect();
+        let lset: HashSet<&[u8]> = lk.iter().map(|(_, k)| &k[..]).collect();
+        let rset: HashSet<&[u8]> = rk.iter().map(|(_, k)| &k[..]).collect();
         let wanted: Vec<ObjectId> = lk
             .iter()
-            .filter(|(_, k)| rset.contains(k.as_slice()))
-            .chain(rk.iter().filter(|(_, k)| lset.contains(k.as_slice())))
+            .filter(|(_, k)| rset.contains(&k[..]))
+            .chain(rk.iter().filter(|(_, k)| lset.contains(&k[..])))
             .map(|(id, _)| *id)
             .collect();
         self.prefetch(&wanted);
-        let full = |list: &[(ObjectId, Vec<u8>)], other: &HashSet<&[u8]>| {
+        let full = |list: &[(ObjectId, Rc<[u8]>)], other: &HashSet<&[u8]>| {
             list.iter()
-                .filter(|(_, k)| other.contains(k.as_slice()))
+                .filter(|(_, k)| other.contains(&k[..]))
                 .filter_map(|(id, _)| Some((*id, self.patch_id(id)?)))
                 .collect::<Vec<_>>()
         };

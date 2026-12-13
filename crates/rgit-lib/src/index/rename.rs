@@ -127,6 +127,7 @@ impl Repository {
                 .flatten()
                 .unwrap_or(false),
             options: options.inner,
+            sparse_dirs: &[],
         };
         let refused = |e: MoveError| Error::Refused {
             message: e.message(),

@@ -138,12 +138,12 @@ pub fn match_refs(
                 if name == "HEAD" || specs.is_excluded(name.as_bytes()) {
                     continue;
                 }
-                if let Some(dst) = spec.map_src(name.as_bytes()) {
+                if let Some(dst) = spec.map_src(&rgit_bstr::to_bytes(name)) {
                     add(
                         &mut out,
                         Some(name.clone()),
                         Some(*oid),
-                        dst.to_string(),
+                        rgit_bstr::from_bytes(&dst).into_owned(),
                         spec.force,
                     );
                 }
@@ -167,10 +167,10 @@ pub fn match_refs(
                     }
                     r.name.clone()
                 } else {
-                    let Some(src) = spec.map_dst(r.name.as_bytes()) else {
+                    let Some(src) = spec.map_dst(&rgit_bstr::to_bytes(&r.name)) else {
                         continue;
                     };
-                    src.to_string()
+                    rgit_bstr::from_bytes(&src).into_owned()
                 };
                 // A negative refspec also protects the remote ref itself.
                 if specs.is_excluded(src.as_bytes())
@@ -210,11 +210,15 @@ fn explicit(
     spec: &Refspec,
     remote_push: Option<&RefspecSet>,
 ) -> Result<(Option<String>, Option<ObjectId>, String), MatchError> {
-    let src = spec.src.to_string();
+    let src = rgit_bstr::from_bytes(&spec.src).into_owned();
     let remote_names = || remote.iter().map(|r| r.name.as_str());
     if src.is_empty() {
         // Deletion.
-        let dst = spec.dst.as_ref().map(|d| d.to_string()).unwrap_or_default();
+        let dst = spec
+            .dst
+            .as_ref()
+            .map(|d| rgit_bstr::from_bytes(d).into_owned())
+            .unwrap_or_default();
         return match dwim(&dst, remote_names()) {
             Ok(Some(full)) => Ok((None, None, full.to_owned())),
             // A full name is sent as it is; the server decides.
@@ -242,12 +246,12 @@ fn explicit(
     };
     let display = src_ref.clone().unwrap_or_else(|| src.clone());
     let dst_text = match &spec.dst {
-        Some(d) => d.to_string(),
+        Some(d) => rgit_bstr::from_bytes(d).into_owned(),
         None => {
             let mapped = base
                 .as_deref()
-                .and_then(|b| remote_push.and_then(|p| p.map_src(b.as_bytes())))
-                .map(|m| m.to_string());
+                .and_then(|b| remote_push.and_then(|p| p.map_src(&rgit_bstr::to_bytes(b))))
+                .map(|m| rgit_bstr::from_bytes(&m).into_owned());
             let upstream = || {
                 let up = local.upstream?;
                 let b = src_ref

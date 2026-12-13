@@ -189,7 +189,7 @@ pub fn subject(objects: &Objects, id: &ObjectId) -> String {
     let Some((_, data)) = objects.read(id) else {
         return String::new();
     };
-    let text = String::from_utf8_lossy(&data);
+    let text = rgit_bstr::from_bytes(&data);
     let body = text.split_once("\n\n").map(|(_, b)| b).unwrap_or("");
     body.lines()
         .skip_while(|l| l.trim().is_empty())
@@ -1061,6 +1061,15 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
         let empty = ObjectId::empty_tree(repo.hash);
         let old_tree = old.and_then(|o| commit_tree(repo, &o)).unwrap_or(empty);
         move_index(repo, old_tree, empty, false)?;
+    } else if let Some(old) = old_head {
+        // Without an index file (`clone --no-checkout`) the orphan branch
+        // starts from the checkout of the old commit.
+        let index_path = repo.setup.cwd.join(repo.index_path());
+        if !index_path.exists() {
+            if let Some(tree) = commit_tree(repo, &old) {
+                move_index_unlisted(repo, tree, tree, false)?;
+            }
+        }
     }
     let objects = Objects::open(&repo.setup);
     let mut hooks = UpdateHooks::new(&repo.setup, &repo.config, &objects);
