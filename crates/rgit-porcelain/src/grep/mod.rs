@@ -278,7 +278,9 @@ pub fn search<'d>(
         if !hits.is_empty() {
             m.term_hits(l, &mut hits);
         }
-        let empty_tail = i + 1 == lines.len() && l.is_empty() && !m.selects_empty_tail();
+        let empty_tail = i + 1 == lines.len()
+            && l.is_empty()
+            && !m.selects_empty_tail(i.checked_sub(1).map(|p| selected[p]));
         if count < max && !empty_tail && m.matches(l) != m.invert {
             selected[i] = true;
             count += 1;
@@ -330,7 +332,7 @@ pub fn search_found(m: &Matcher, data: &[u8], max_count: Option<usize>, after: u
         if !hits.is_empty() {
             m.term_hits(l, &mut hits);
         }
-        let empty_tail = last && l.is_empty() && !m.selects_empty_tail();
+        let empty_tail = last && l.is_empty() && !m.selects_empty_tail(selected.last().copied());
         let pick = count < max && !empty_tail && m.matches(l) != m.invert;
         selected.push(pick);
         count += usize::from(pick);

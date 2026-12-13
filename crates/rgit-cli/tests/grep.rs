@@ -922,10 +922,6 @@ fn many_files_on_threads() {
         &["--threads=8", "-c", "alpha", "HEAD"],
     ];
     for args in lists {
-        // Git for Windows counts a run of empty lines once for `^$`.
-        if cfg!(windows) && args.contains(&"^$") {
-            continue;
-        }
         let mut argv = vec!["grep"];
         argv.extend_from_slice(args);
         fx.compare(&argv).output_only().run();

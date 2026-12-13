@@ -893,6 +893,16 @@ pub fn parse(tokens: &[Token]) -> Result<(Expr, Vec<String>), String> {
     Ok((e, p.atoms))
 }
 
+/// Whether Git for Windows selects the empty last line of a file. It does
+/// not for a pattern without both `^` and `$` (not for `$`, `^` or `z*`,
+/// nor with `-P`); with both it does when the line before is not selected
+/// (and there is one): `^$` finds the last line of `a\n\n` but not of
+/// `a\n\n\n` (the line before is empty and selected) nor of `\n`.
+#[must_use]
+pub fn empty_tail_selected(anchored: bool, invert: bool, prev_selected: Option<bool>) -> bool {
+    anchored && (invert || prev_selected == Some(false))
+}
+
 /// Compiled patterns and their expression. A clone shares the compiled
 /// patterns and can search on another thread.
 #[derive(Clone)]
@@ -941,12 +951,17 @@ impl Matcher {
         }
     }
 
-    /// Whether an empty last line of a file can be selected. Git for
-    /// Windows (its own regex library) selects it only for a pattern
-    /// anchored at both ends (`^$`), not for `$`, `^` or `z*`.
+    /// Whether an empty last line of a file is selected, given whether the
+    /// line before it was (`None`: there is none). Only Git for Windows
+    /// (its own regex library) restricts that, see [`empty_tail_selected`].
     #[must_use]
-    pub fn selects_empty_tail(&self) -> bool {
-        !cfg!(windows) || self.atoms.iter().any(|a| a.anchored)
+    pub fn selects_empty_tail(&self, prev_selected: Option<bool>) -> bool {
+        !cfg!(windows)
+            || empty_tail_selected(
+                self.atoms.iter().any(|a| a.anchored),
+                self.invert,
+                prev_selected,
+            )
     }
 
     /// git searches ahead from a line that does not match for the next
@@ -1203,6 +1218,17 @@ mod tests {
         let a = Atom::new("(*NO_JIT)*var", Syntax::Basic, false, false, true).unwrap();
         assert_eq!(a.find(b"xvar", 0), None);
         assert!(Atom::new("(*NO_JIT)(var", Syntax::Extended, false, false, true).is_err());
+    }
+
+    #[test]
+    fn empty_tail_of_git_for_windows() {
+        // `^$` on `a\n\n`: the line before is not selected.
+        assert!(empty_tail_selected(true, false, Some(false)));
+        // `a\n\n\n`, or a file of one empty line: not selected.
+        assert!(!empty_tail_selected(true, false, Some(true)));
+        assert!(!empty_tail_selected(true, false, None));
+        // Without both anchors never.
+        assert!(!empty_tail_selected(false, false, Some(false)));
     }
 
     #[test]
