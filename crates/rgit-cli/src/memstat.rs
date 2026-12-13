@@ -48,6 +48,26 @@ mod on {
             .ok()
             .and_then(|s| s.split_whitespace().nth(1)?.parse::<usize>().ok())
             .unwrap_or(0);
+        if std::env::var_os("RGIT_SMAPS").is_some() {
+            if let Ok(t) = std::fs::read_to_string("/proc/self/smaps") {
+                let mut rows: Vec<(usize, String)> = Vec::new();
+                for l in t.lines() {
+                    let first = l.split_whitespace().next().unwrap_or("");
+                    if first.contains('-') && !first.ends_with(':') {
+                        rows.push((0, l.chars().take(120).collect()));
+                    } else if let Some(v) = l.strip_prefix("Rss:") {
+                        let kb = v.trim().trim_end_matches(" kB").parse().unwrap_or(0);
+                        if let Some(r) = rows.last_mut() {
+                            r.0 = kb;
+                        }
+                    }
+                }
+                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                for (kb, l) in rows.iter().take(8) {
+                    eprintln!("  {kb} kB {l}");
+                }
+            }
+        }
         eprintln!(
             "mem {label}: live {:.1} MB, peak since last mark {:.1} MB, rss {:.1} MB",
             live as f64 / 1048576.0,

@@ -829,19 +829,26 @@ const PACK_COMMANDS: &[&str] = &[
 #[cfg(target_os = "linux")]
 const SMALL_COMMANDS: &[&str] = &[
     "add",
+    "branch",
     "check-attr",
     "check-ignore",
     "commit",
     "commit-tree",
     "config",
+    "diff",
     "diff-files",
     "diff-index",
     "fast-import",
+    "for-each-ref",
+    "grep",
     "hash-object",
+    "log",
     "ls-files",
+    "ls-tree",
     "maintenance",
     "mktree",
     "rev-parse",
+    "show",
     "show-ref",
     "status",
     "symbolic-ref",
@@ -1283,6 +1290,7 @@ fn main() {
     rgit_trace::trace_command_performance(start, &args);
     pager::finish();
     rgit_trace::trace2::atexit();
+    memstat::mark("exit");
     leave(code)
 }
 
