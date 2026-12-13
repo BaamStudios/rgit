@@ -190,7 +190,10 @@ impl BaseEnv {
     }
 }
 
-/// Content of `$HOME/.gitconfig` in every fixture.
+/// Content of `$HOME/.gitconfig` in every fixture. The advice after a
+/// slow untracked-file scan depends on the machine's speed (slow CI
+/// runners cross its two-second threshold), so it is off; tests of that
+/// advice set it with `-c`.
 pub(crate) fn global_config() -> String {
-    format!("[init]\n\tdefaultBranch = {DEFAULT_BRANCH}\n")
+    format!("[init]\n\tdefaultBranch = {DEFAULT_BRANCH}\n[advice]\n\tstatusUoption = false\n")
 }
