@@ -877,6 +877,10 @@ pub fn plan(
     }
     u.apply_sparse()?;
     u.result.extend(whole);
+    // The whole directories came last: in index order the entries are
+    // merged in without a set (the sort is cheap, two runs).
+    u.result
+        .sort_by(|a, b| (a.path(), a.stage()).cmp(&(b.path(), b.stage())));
     let mut out = index.clone_empty();
     // Like git, a result of unpacking trees has no resolve undo records.
     out.clear_resolve_undo();
