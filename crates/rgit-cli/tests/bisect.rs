@@ -792,3 +792,37 @@ fn first_new_commit_stat_detects_renames() {
         step(&mut fx, &["bisect", "reset"]);
     }
 }
+
+/// Sessions with skips (a fixed set of steps, as the random-session fuzzer
+/// found them to matter): skipping the tested commit, other commits, and
+/// the merge-base state.
+#[test]
+fn skip_sessions() {
+    let mut fx = fixture();
+    steps(
+        &mut fx,
+        &[
+            &["start", "t12", "t1"],
+            &["skip"],
+            &["skip", "t6"],
+            &["skip"],
+            &["skip", "t7"],
+            &["good"],
+            &["skip"],
+            &["skip"],
+            &["bad"],
+            &["skip"],
+            &["reset"],
+        ],
+    );
+    steps(
+        &mut fx,
+        &[
+            &["start", "t12", "s5"],
+            &["bad"],
+            &["skip", "t10"],
+            &["skip"],
+            &["reset"],
+        ],
+    );
+}

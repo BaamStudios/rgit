@@ -3031,7 +3031,10 @@ impl Printer<'_, '_> {
             _ => self.repo.read_commit(id)?,
         };
         let user_format = matches!(self.style.pretty, Pretty::User { .. });
-        let converted = if user_format {
+        let converted = if user_format && commit.encoding().is_none() {
+            // Converted after the expansion (see `user_entry`).
+            None
+        } else if user_format {
             recode::reencode_for_format(&raw, commit.encoding(), &self.encoding)
         } else {
             recode::reencode(&raw, commit.encoding(), &self.encoding)
@@ -3112,6 +3115,7 @@ impl Printer<'_, '_> {
                 }
                 BadColor::TooWide(n) => Die::Fatal(msg::number_too_large(n)),
             })?;
+        let expanded = recode::convert_expanded(&expanded, &self.encoding).unwrap_or(expanded);
         match self.cmd {
             Command::RevList => {
                 if self.opts.commit_header {
