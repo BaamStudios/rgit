@@ -477,7 +477,9 @@ fn nested_git_dirs_are_refused() {
 }
 
 /// A git directory that appears while the clone of a nested one runs makes
-/// that clone give way (the check is repeated after the clone).
+/// that clone give way (the check is repeated after the clone). The hook
+/// is a shell script, so the test runs where scripts are executable.
+#[cfg(unix)]
 #[test]
 fn nested_git_dir_made_during_the_clone() {
     use std::process::Command;
