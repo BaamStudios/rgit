@@ -140,3 +140,78 @@ server in the test process) with `PATH` emptied and hook scripts in the
 repository that must not run: accepting and refusing hooks, quarantine
 cleanup on refusal, atomic pushes, push options, thin packs, a pack without
 its tree. `crates/rgit-ingest/tests/ingest.rs` covers the ingestion calls.
+
+## The facade: `rgit::serve`
+
+A server does not assemble the pieces above itself: the facade crate
+(`rgit-lib`, imported as `rgit`) has two calls that serve on an already
+open `Repository` handle. They build the object database, reference store
+and settings from the handle.
+
+```rust,ignore
+pub fn upload_pack<R: Read, W: Write>(
+    repo: &Repository, options: &UploadPackOptions,
+    input: R, output: W, cancel: &Cancel) -> rgit::Result<()>;
+
+pub fn receive_pack<R: Read, W: Write + Send>(
+    repo: &Repository, options: &ReceivePackOptions, hooks: &dyn ReceiveHooks,
+    input: R, output: W, cancel: &Cancel) -> rgit::Result<()>;
+```
+
+* Protocol version: `options.protocol` (`Protocol::V0`/`V1`/`V2`), made
+  from the `GIT_PROTOCOL` value or the `Git-Protocol` header with
+  `Protocol::from_git_protocol(Some("version=2"))`. The calls never read
+  the environment. A push is served with v0 or v1 (v2 is served as v0, as
+  git does).
+* Smart HTTP: `GET /info/refs` is the call with `advertise_refs` and
+  `stateless_rpc` set and an empty input (the `# service=` header is the
+  HTTP layer's, left out for v2); `POST /git-upload-pack` and
+  `/git-receive-pack` are the calls with `stateless_rpc` set, the body as
+  input. SSH is the call with the options at their defaults, once per
+  connection.
+* `ReceiveHooks` are the callbacks of "Hooks as callbacks" above
+  (`AcceptAll` accepts everything); `Cancel` is the facade's token.
+* The namespace is the one the handle was opened with
+  (`OpenOptions::namespace`).
+* The calls block. From async code run them on `spawn_blocking`.
+* Errors are `rgit::Error`: `Refused` (protocol violation, refused
+  request), `Io`, `Config`, `Cancelled`. A push the server rejects
+  (`ng`, `unpack failed`) is reported to the client and is `Ok` for the
+  call.
+
+### Concurrency and cancellation
+
+`Repository` is `Send + Sync`: one handle serves any number of fetches
+and pushes at the same time (`std::thread::scope`, a thread pool). Every
+push has its own quarantine; references change in locked transactions, so
+several pushes to one reference have exactly one winner (the others get
+`failed to update ref` or a non-fast-forward rejection) and the
+repository stays consistent. Give each call a `Cancel` of its own: a
+failed write to the client cancels the token the fetch got.
+
+Cancelling stops a fetch at the next object of the delta search or the
+next entry written, and a push at the next read of the pack. Both return
+`Error::Cancelled`. A cancelled push has changed nothing: the quarantine
+is removed with its temporary files, no reference moved. (A token
+cancelled after a push was complete also makes the call return
+`Cancelled`; the push stands.)
+
+### Purity
+
+`scripts/check-lib-purity.py` covers the serving path: besides the
+environment, current directory, printing and exit rules that hold for all
+library crates, a `spawn` rule forbids `std::process::Command`/`Child`
+and `rgit_fs::spawn`/`rgit_hook` in `rgit-ingest`, `rgit_server::pack_gen`,
+the library receive-pack backend and `rgit::serve`, and it cannot be
+allowed in the allowlist.
+
+### Tests
+
+`crates/rgit-lib/tests/serve.rs` (the `git` binary over a loopback
+`git://` connection, server in the test process): clones with protocol
+0, 1 and 2; a push with `git fsck --strict` afterwards; advertisement-only
+output; 12 threads at once (4 clones, 4 pushes to different references, 4
+pushes to one reference: exactly one winner, clean rejections, `fsck`,
+no temporary files); a push cancelled in the middle of a 6 MB pack and a
+fetch cancelled in the middle of a 20 MB pack leave the object directory
+as it was.
