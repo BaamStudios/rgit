@@ -1085,7 +1085,7 @@ fn main() {
 /// which the system takes back in one go when the process is gone. What
 /// `exit` would do besides is done here: the lock and temp files still
 /// registered are removed and the output streams flushed.
-#[cfg(all(unix, feature = "mimalloc"))]
+#[cfg(all(unix, feature = "mimalloc", not(rgit_pgo)))]
 fn leave(code: i32) -> ! {
     rgit_fs::remove_registered_files();
     let _ = rgit_fs::stdio::stdout().flush();
@@ -1097,8 +1097,10 @@ fn leave(code: i32) -> ! {
     }
 }
 
-/// [`leave`] with the system's allocator, which has no work at exit.
-#[cfg(not(all(unix, feature = "mimalloc")))]
+/// [`leave`] with the system's allocator, which has no work at exit; also
+/// in the instrumented build of `scripts/pgo-build.sh` (`--cfg rgit_pgo`),
+/// whose profile is written by an exit handler that `_exit` would skip.
+#[cfg(not(all(unix, feature = "mimalloc", not(rgit_pgo))))]
 fn leave(code: i32) -> ! {
     rgit_fs::finish_symlinks();
     rgit_fs::exit(code)

@@ -16,7 +16,7 @@ use crate::ObjectKind;
 use crate::delta::apply_delta;
 
 /// Bytes of recent objects kept as delta bases.
-const CACHE_BYTES: usize = 1 << 20;
+const CACHE_BYTES: usize = 256 << 10;
 
 /// Where the base of a delta is.
 enum BaseSrc {

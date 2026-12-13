@@ -94,7 +94,7 @@ mkdir -p "$prof"
 # ------------------------------------------------------------ 1. instrumented
 
 log "instrumented build (target/pgo-gen)"
-(cd "$root" && RUSTFLAGS="$base_flags -Cprofile-generate=$prof" \
+(cd "$root" && RUSTFLAGS="$base_flags --cfg rgit_pgo -Cprofile-generate=$prof" \
     cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-gen)
 # rgit dispatches on argv[0]: the training binary must be called `rgit`.
 mkdir -p "$work/bin"
@@ -163,6 +163,31 @@ for REPO in "${repo_names[@]}"; do
     find "$BARE" -type f -perm /222 -exec chmod a-w {} +
     # shellcheck source=bench/scenarios.sh
     source "$bench_dir/scenarios.sh"
+
+    # Short commands and the commands that read a stream, which the
+    # scenarios above do not cover: they decide how much of the program a
+    # trivial run touches, and so the layout of its code.
+    log "  small commands/$REPO"
+    for _ in 1 2 3; do
+        for c in "version" "rev-parse HEAD" "log -1" "cat-file -p HEAD" "ls-files -s" \
+            "diff" "diff --cached" "show-ref" "status --short" "describe --always"; do
+            # shellcheck disable=SC2086
+            "$rgit" -C "$WT" $c >/dev/null 2>&1 || true
+        done
+    done
+    rm -rf "$TMP/stream"
+    mkdir -p "$TMP/stream"
+    printf 'HEAD\n^HEAD~300\n' | "$git" -C "$BARE" pack-objects --revs --delta-base-offset \
+        --stdout >"$TMP/stream/t.pack" 2>/dev/null || true
+    "$git" -C "$BARE" fast-export HEAD~20..HEAD >"$TMP/stream/t.fi" 2>/dev/null || true
+    "$git" init -q "$TMP/stream/up"
+    "$rgit" -C "$TMP/stream/up" unpack-objects -q <"$TMP/stream/t.pack" >/dev/null 2>&1 || true
+    "$git" init -q "$TMP/stream/fi"
+    "$rgit" -C "$TMP/stream/fi" fast-import --quiet <"$TMP/stream/t.fi" >/dev/null 2>&1 || true
+    "$git" init -q "$TMP/stream/fi2"
+    "$rgit" -C "$TMP/stream/fi2" -c fastimport.unpackLimit=1 fast-import --quiet \
+        <"$TMP/stream/t.fi" >/dev/null 2>&1 || true
+    rm -rf "$TMP/stream"
 done
 
 # ------------------------------------------------------------ 3. optimised
