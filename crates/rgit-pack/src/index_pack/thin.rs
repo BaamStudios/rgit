@@ -112,6 +112,7 @@ pub(crate) fn complete(
             abort: AtomicBool::new(false),
             error: Mutex::new(None),
             resolved: AtomicU64::new(*resolved),
+            trim: None,
             progress: progress.as_deref_mut().map(Mutex::new),
         };
         ctx.resolve_tree(idx, Some(obj.data))?;

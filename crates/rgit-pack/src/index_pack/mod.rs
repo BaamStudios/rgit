@@ -62,6 +62,12 @@ pub const DEFAULT_MEMORY_LIMIT: usize = 96 << 20;
 pub trait ObjectDb: Sync {
     /// Whether the object exists (cheap check before [`ObjectDb::read`]).
     fn contains(&self, id: &ObjectId) -> bool;
+    /// [`ObjectDb::contains`] by what is known already, without looking at
+    /// the directories again: a miss may be wrong (for the collision check
+    /// of every object, where a miss costs nothing).
+    fn contains_cached(&self, id: &ObjectId) -> bool {
+        self.contains(id)
+    }
     /// Read an object. `Err` carries a message for a damaged object.
     fn read(&self, id: &ObjectId) -> Result<Option<Object>, String>;
     /// The content of an object as a stream (for the collision check of
@@ -180,6 +186,10 @@ pub struct Options {
     /// held in memory (`core.bigFileThreshold`); they reach
     /// [`ObjectHook::large_object`] instead of [`ObjectHook::object`].
     pub big_file_threshold: u64,
+    /// Keep the list of objects for [`IndexedPack::objects`]; a caller
+    /// that only wants them passed to the hook (`unpack-objects`) leaves
+    /// it empty and saves its memory.
+    pub keep_objects: bool,
 }
 
 impl Options {
@@ -198,6 +208,7 @@ impl Options {
             recover: false,
             checksum_last: false,
             big_file_threshold: u64::MAX,
+            keep_objects: true,
         }
     }
 }
@@ -410,6 +421,7 @@ pub fn index_pack(
             &graph,
             opts,
             &checker,
+            Some(&|| data.release()),
             progress.as_deref_mut(),
         )?;
     }
@@ -458,7 +470,7 @@ pub fn index_pack(
     let objects: Vec<IndexedObject> = entries
         .iter()
         .zip(slots.iter())
-        .filter(|(e, _)| !e.broken)
+        .filter(|(e, _)| opts.keep_objects && !e.broken)
         .map(|(e, s)| {
             let (id, kind) = *s.get().expect("every entry is resolved");
             IndexedObject {
@@ -507,7 +519,7 @@ pub(crate) struct Checker<'a> {
 impl Checker<'_> {
     pub fn check(&self, id: &ObjectId, kind: ObjectKind, data: &[u8]) -> Result<(), Error> {
         if let Some(db) = self.odb {
-            if db.contains(id) {
+            if db.contains_cached(id) {
                 match db.read(id) {
                     Ok(Some(o)) if o.kind == kind && o.data == data => {}
                     Ok(Some(_)) => return Err(Error::Collision(*id)),

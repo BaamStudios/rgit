@@ -1718,7 +1718,7 @@ const WALK_CACHE: usize = 32 << 20;
 /// Give the allocator's free pages back: the walk and the search leave
 /// much freed memory behind that the next phase would otherwise keep
 /// next to its own.
-fn release_memory() {
+pub(crate) fn release_memory() {
     tune_allocator();
     #[cfg(feature = "mimalloc")]
     // SAFETY: `mi_collect` may be called at any time.
@@ -1778,7 +1778,7 @@ fn drop_code_pages() {}
 /// search stay around. Purging at once (the delay 0) kept the peak of
 /// `git.git` and `gitea.git` with all threads about 80 MB lower than the
 /// delay 10 did, without a change in time.
-fn tune_allocator() {
+pub(crate) fn tune_allocator() {
     #[cfg(feature = "mimalloc")]
     // SAFETY: option 15 is `purge_delay` in mimalloc 2.x and 3.x.
     unsafe {

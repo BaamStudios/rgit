@@ -136,6 +136,37 @@ fn links(hash: HashKind, kind: ObjectKind, data: &[u8]) -> Vec<(ObjectId, Option
     out
 }
 
+/// The objects of the repository for the pack: thin pack bases are read
+/// from it. Unlike `index-pack`, `unpack-objects` does not compare an
+/// object that exists already with the one in the pack (it only freshens
+/// the file), which would read the directories of the repository.
+struct Lookup<'a>(&'a rgit_odb::ObjectDatabase);
+
+impl ObjectDb for Lookup<'_> {
+    fn contains(&self, id: &ObjectId) -> bool {
+        ObjectDb::contains(self.0, id)
+    }
+
+    fn contains_cached(&self, _: &ObjectId) -> bool {
+        false
+    }
+
+    fn read(&self, id: &ObjectId) -> Result<Option<rgit_pack::Object>, String> {
+        ObjectDb::read(self.0, id)
+    }
+
+    fn stream(&self, id: &ObjectId) -> Result<Option<Box<dyn io::Read + '_>>, String> {
+        ObjectDb::stream(self.0, id)
+    }
+
+    fn header(&self, id: &ObjectId) -> Result<Option<(rgit_pack::ObjectKind, u64)>, String> {
+        ObjectDb::header(self.0, id)
+    }
+}
+
+/// Objects between two gives-back of memory.
+const RELEASE_EVERY: u64 = 8192;
+
 /// Receives every object of the pack.
 struct Sink<'a> {
     repo: &'a Repo,
@@ -147,6 +178,8 @@ struct Sink<'a> {
     /// Large blobs to copy from the pack: id, type, size, zlib stream
     /// offset.
     large: Mutex<Vec<(ObjectId, ObjectKind, u64, u64)>>,
+    /// Objects handed to the hook, to give memory back now and then.
+    seen: std::sync::atomic::AtomicU64,
 }
 
 impl Sink<'_> {
@@ -154,8 +187,10 @@ impl Sink<'_> {
         self.args.settings.severity(id)
     }
 
-    fn write(&self, kind: ObjectKind, data: &[u8]) {
-        if let Err(e) = self.repo.odb.write(kind, data) {
+    fn write(&self, id: &ObjectId, kind: ObjectKind, data: &[u8]) {
+        // Freshens a copy there is already, as git does (and as it does
+        // not look at the directories again for each object).
+        if let Err(e) = self.repo.odb.write_hashed(*id, kind, data) {
             let mut slot = self.write_error.lock().unwrap_or_else(|p| p.into_inner());
             slot.get_or_insert_with(|| e.to_string());
         }
@@ -165,6 +200,11 @@ impl Sink<'_> {
 impl ObjectHook for Sink<'_> {
     fn object(&self, id: &ObjectId, kind: rgit_pack::ObjectKind, data: &[u8]) -> Result<(), String> {
         let kind = ObjectKind::from_pack_type(kind.pack_type()).expect("object kind");
+        // Like git, a run over a large pack stays small: the allocator's
+        // free pages and the code pages read once go back.
+        if self.seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % RELEASE_EVERY == RELEASE_EVERY - 1 {
+            super::pack_objects::release_memory();
+        }
         if self.args.strict {
             if self.args.settings.skip.contains(id) {
                 self.held
@@ -207,8 +247,8 @@ impl ObjectHook for Sink<'_> {
                 .push((*id, kind, data.to_vec()));
             return Ok(());
         }
-        if !self.args.dry_run && (*id == self.repo.hash.empty_tree() || !self.repo.odb.contains(id)) {
-            self.write(kind, data);
+        if !self.args.dry_run {
+            self.write(id, kind, data);
         }
         Ok(())
     }
@@ -340,10 +380,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let hash = repo.hash;
     args.settings.resolve(hash)?;
 
+    super::pack_objects::tune_allocator();
     let mut opts = Options::new(hash);
     // One thread: objects reach the hook in a stable order.
     opts.threads = 1;
+    opts.memory_limit = 8 << 20;
     opts.fix_thin = true;
+    opts.keep_objects = args.strict;
     opts.pack_header = args.pack_header;
     opts.max_input_size = args.max_input_size.filter(|&n| n > 0);
     opts.allow_trailing_data = true;
@@ -361,6 +404,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         held: Mutex::new(Vec::new()),
         write_error: Mutex::new(None),
         large: Mutex::new(Vec::new()),
+        seen: std::sync::atomic::AtomicU64::new(0),
     };
 
     let pack_dir = crate::repo_objects::objects_dir(&repo.setup).join("pack");
@@ -379,7 +423,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 dest_path: &tmp_path,
             },
             &opts,
-            Some(&*repo.odb as &dyn ObjectDb),
+            Some(&Lookup(&repo.odb) as &dyn ObjectDb),
             Some(&sink as &dyn ObjectHook),
             None,
         )
@@ -471,8 +515,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         if !args.dry_run {
             for (i, (id, kind, data)) in held.iter().enumerate() {
-                if good[i] && (*id == hash.empty_tree() || !repo.odb.contains(id)) {
-                    sink.write(*kind, data);
+                if good[i] {
+                    sink.write(id, *kind, data);
                 }
             }
         }

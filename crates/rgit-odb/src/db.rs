@@ -1079,6 +1079,10 @@ impl rgit_pack::index_pack::ObjectDb for ObjectDatabase {
         id.kind() == self.hash && ObjectDatabase::contains(self, id)
     }
 
+    fn contains_cached(&self, id: &ObjectId) -> bool {
+        id.kind() == self.hash && ObjectDatabase::contains_cached(self, id)
+    }
+
     /// Thin pack bases missing in a partial clone are fetched from a
     /// promisor remote, even where fetching is otherwise off (`fetch`).
     fn read(&self, id: &ObjectId) -> Result<Option<RawObject>, String> {

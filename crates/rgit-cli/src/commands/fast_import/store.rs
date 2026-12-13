@@ -95,7 +95,12 @@ pub struct Store {
     config_threshold: Option<u64>,
     /// The previous blob written: the base for the next one.
     last_blob: Option<(ObjectId, Vec<u8>)>,
+    /// Calls of `store`, to give memory back now and then.
+    stored_calls: u64,
 }
+
+/// Objects between two gives-back of memory.
+const RELEASE_EVERY: u64 = 2048;
 
 /// Takes the pieces of a streamed blob.
 pub type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), Die>;
@@ -162,6 +167,7 @@ impl Store {
             pack_dir: objects_dir.join("pack"),
             open: None,
             known: HashMap::new(),
+            stored_calls: 0,
             level: level.map_or(Compression::default(), |l| Compression::new(l.min(9))),
             unpack_limit: 100,
             max_pack_size: 0,
@@ -303,6 +309,12 @@ impl Store {
     ) -> Result<ObjectId, Die> {
         let oid = self.object_id(kind, data)?;
         let ki = kind_index(kind);
+        // Like git, a long import stays small: the allocator's free pages
+        // and the code pages read once go back now and then.
+        self.stored_calls += 1;
+        if self.stored_calls % RELEASE_EVERY == 0 {
+            crate::commands::pack_objects::release_memory();
+        }
         // Only objects of this import and of packs count as present (as
         // with git, a loose copy is written again).
         if self.known.contains_key(&oid) || repo.is_packed(&oid) {
