@@ -1151,6 +1151,7 @@ dependencies = [
  "rgit-repo",
  "rgit-rerere",
  "rgit-revwalk",
+ "rgit-server",
  "rgit-submodule",
  "rgit-trace",
  "rgit-trailer",
@@ -1254,6 +1255,7 @@ name = "rgit-server"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "regex",
  "rgit-bstr",
  "rgit-config",
  "rgit-difftest",
@@ -1263,6 +1265,7 @@ dependencies = [
  "rgit-object",
  "rgit-odb",
  "rgit-pack",
+ "rgit-progress",
  "rgit-protocol",
  "rgit-refs",
  "rgit-trace",

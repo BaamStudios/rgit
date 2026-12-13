@@ -12,10 +12,11 @@
 //! when `ready` is sent, what `pack-objects` is given) follows
 //! observations of the git 2.56 binary.
 //!
-//! The pack itself is made by a `pack-objects` child process (or by the
-//! command in `uploadpack.packObjectsHook`), as git does: its standard
-//! output goes to the client on sideband 1, its standard error (progress)
-//! on sideband 2. See [`PackObjectsCommand`].
+//! The pack is made in this process ([`crate::pack_gen`]) and streamed
+//! to the client on sideband 1, the progress on sideband 2. With
+//! [`PackBackend::Child`] (or for `uploadpack.packObjectsHook`, see
+//! [`PackBackend::InProcess`]) a `pack-objects` child makes it, as in git;
+//! see [`PackObjectsCommand`].
 //!
 //! ```no_run
 //! # fn demo(repo: &rgit_server::upload_pack::Repository<'_>) {
@@ -84,6 +85,20 @@ pub struct PackObjectsCommand {
     pub env: Vec<(OsString, OsString)>,
 }
 
+/// Who makes the pack of a fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PackBackend {
+    /// This process, on a thread of its own ([`crate::pack_gen`]); no
+    /// child process is started. Two requests are only served by a child,
+    /// and only when [`PackObjectsCommand::git`] is set: the command of
+    /// `uploadpack.packObjectsHook` (ignored without a command to start)
+    /// and a `sparse:oid=` filter (refused without one).
+    #[default]
+    InProcess,
+    /// A `pack-objects` child process, as git does.
+    Child,
+}
+
 /// A callback, see [`Options::on_activity`].
 pub type Activity = Box<dyn Fn() + Send + Sync>;
 
@@ -99,7 +114,10 @@ pub struct Options {
     /// `--http-backend-info-refs` / `--advertise-refs`: only the
     /// advertisement.
     pub advertise_refs: bool,
-    /// How to start `pack-objects`.
+    /// Who makes the pack.
+    pub pack_backend: PackBackend,
+    /// How to start `pack-objects` where a child is used (see
+    /// [`PackBackend`]); an empty [`PackObjectsCommand::git`] starts none.
     pub pack_objects: PackObjectsCommand,
     /// Called whenever the client or `pack-objects` sent something
     /// (`--timeout`: the caller restarts its timer).
@@ -123,12 +141,15 @@ pub struct Options {
 }
 
 impl Options {
-    /// Protocol v0, stateful, with `git` as the command that runs git.
+    /// Protocol v0, stateful, packs made in this process, with `git` as
+    /// the command that runs git where a child is still needed (see
+    /// [`PackBackend::InProcess`]).
     pub fn new(git: Vec<OsString>) -> Options {
         Options {
             protocol: ProtocolVersion::V0,
             stateless_rpc: false,
             advertise_refs: false,
+            pack_backend: PackBackend::InProcess,
             pack_objects: PackObjectsCommand {
                 git,
                 env: Vec::new(),
@@ -139,6 +160,12 @@ impl Options {
             on_diagnostic: None,
             message_dir: None,
         }
+    }
+
+    /// Protocol v0, stateful, and no child process at all: the packs are
+    /// made in this process.
+    pub fn in_process() -> Options {
+        Options::new(Vec::new())
     }
 
     pub(crate) fn diagnostic(&self, level: Level, text: &str) {

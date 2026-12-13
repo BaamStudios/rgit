@@ -80,6 +80,8 @@ pub(crate) struct SearchOptions {
     pub id_len: usize,
     /// Delta islands: a base must be in all islands of its delta.
     pub islands: Option<Arc<Islands>>,
+    /// Checked once per object.
+    pub cancel: rgit_progress::callback::Cancel,
 }
 
 impl SearchOptions {
@@ -301,6 +303,9 @@ fn search_piece<S: ObjectSource + ?Sized>(
     let mut roots = Roots::default();
     let mut group = piece.first().map_or(0, |c| c.group);
     for cand in piece {
+        if opts.cancel.is_cancelled() {
+            return Err(WriteError::Cancelled);
+        }
         if cand.group != group {
             window.clear();
             group = cand.group;

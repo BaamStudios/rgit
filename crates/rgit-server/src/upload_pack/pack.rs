@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! The `packfile` section: run `pack-objects` and relay its output.
+//! The `packfile` section: make the pack and relay it to the client.
 //!
-//! Like git's `upload-pack`, the pack is made by a child process:
+//! The pack is made in this process ([`crate::pack_gen`]) on a thread of
+//! its own, or, like git's `upload-pack` does, by a child process:
 //!
 //! ```text
 //! git [--shallow-file ""] pack-objects --revs --stdout [--thin]
@@ -25,14 +26,17 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use rgit_hash::ObjectId;
+use rgit_pack::write as pw;
+use rgit_progress::callback::{Cancel, Level as ProgressLevel, Messages};
 use rgit_protocol::sideband::{self, BAND_DATA, BAND_ERROR, BAND_PROGRESS, SidebandMode};
 
 use super::serve::Session;
-use super::{Error, Result, messages as msg};
+use super::{Error, PackBackend, Result, messages as msg};
+use crate::pack_gen;
 
 /// What to pack and how.
 pub(crate) struct PackRequest {
@@ -153,11 +157,346 @@ fn pump(mut from: impl Read, tx: mpsc::SyncSender<Event>, wrap: fn(Vec<u8>) -> E
     let _ = tx.send(Event::Closed);
 }
 
-/// Run `pack-objects` for `request` and send its output to the client.
+/// Make the pack for `request` and send it to the client: in this process
+/// ([`PackBackend::InProcess`]) or by a `pack-objects` child.
 pub(crate) fn send<R: Read, W: Write>(
     s: &mut Session<'_, R, W>,
     request: &PackRequest,
 ) -> Result<()> {
+    let in_process = match s.opts.pack_backend {
+        PackBackend::Child => false,
+        PackBackend::InProcess => {
+            // Two things only a child can do: the hook of
+            // `uploadpack.packObjectsHook`, and `sparse:oid=` filters
+            // (they name a blob to read patterns from). Without a command
+            // to start the hook is ignored and the filter refused.
+            let can_start = !s.opts.pack_objects.git.is_empty();
+            let sparse = match &request.filter {
+                Some(spec) => pw::ObjectFilter::parse(spec)
+                    .map(|f| !f.sparse_specs().is_empty())
+                    .unwrap_or(false),
+                None => false,
+            };
+            !(can_start && (s.settings.pack_objects_hook.is_some() || sparse))
+        }
+    };
+    if in_process {
+        send_in_process(s, request)
+    } else {
+        send_child(s, request)
+    }
+}
+
+/// What the relay loop saw while the pack was made.
+struct Relayed {
+    /// The last byte of the pack, held back until the end is known.
+    held: Option<u8>,
+    /// The client is gone or the relay failed.
+    write_error: Option<Error>,
+}
+
+/// Relay the events of `rx` to the client until `open` streams have
+/// ended; `on_error` is called once when writing to the client fails.
+fn relay_events<R: Read, W: Write>(
+    s: &mut Session<'_, R, W>,
+    request: &PackRequest,
+    rx: &mpsc::Receiver<Event>,
+    mut on_error: impl FnMut(),
+) -> Relayed {
+    let keep_alive = match s.settings.keep_alive {
+        0 => None,
+        n => Some(Duration::from_secs(n)),
+    };
+    let mode = request.band;
+    // Only the sideband has room for a packet without data.
+    let keep_alive = keep_alive.filter(|_| mode.is_some());
+    let mut held: Option<u8> = None;
+    // Until the pack starts: the child's output so far, and its progress
+    // (nothing goes out before the section headers).
+    let mut uris_pending = !request.uri_protocols.is_empty();
+    let mut head: Vec<u8> = Vec::new();
+    let mut early_progress: Vec<Vec<u8>> = Vec::new();
+    let mut open = 2;
+    let mut write_error: Option<Error> = None;
+    while open > 0 {
+        let event = match keep_alive {
+            Some(t) => match rx.recv_timeout(t) {
+                Ok(e) => Some(e),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(e) => Some(e),
+                Err(_) => break,
+            },
+        };
+        s.opts.active();
+        if write_error.is_some() {
+            // The client is gone: drain the producer so it can finish.
+            if let Some(Event::Closed) = event {
+                open -= 1;
+            }
+            continue;
+        }
+        let written: Result<()> = match event {
+            Some(Event::Closed) => {
+                open -= 1;
+                Ok(())
+            }
+            Some(Event::Pack(data)) if uris_pending => {
+                head.extend_from_slice(&data);
+                match split_uris(&head) {
+                    None => Ok(()),
+                    Some((lines, start)) => {
+                        uris_pending = false;
+                        let rest = head.split_off(start);
+                        let mut res = send_uri_sections(&mut s.out, &lines);
+                        for p in early_progress.drain(..) {
+                            res = res.and_then(|()| {
+                                Ok(relay(&mut s.out.writer, mode, BAND_PROGRESS, &p)?)
+                            });
+                        }
+                        let mut rest = rest;
+                        held = rest.pop();
+                        res.and_then(|()| Ok(relay(&mut s.out.writer, mode, BAND_DATA, &rest)?))
+                    }
+                }
+            }
+            Some(Event::Progress(data)) if uris_pending => {
+                early_progress.push(data);
+                Ok(())
+            }
+            None if uris_pending => Ok(()),
+            Some(Event::Pack(mut data)) => {
+                // Keep the last byte until the producer's result is
+                // known.
+                let last = data.pop();
+                let mut chunk = Vec::with_capacity(data.len() + 1);
+                chunk.extend(held.take());
+                chunk.extend_from_slice(&data);
+                held = last;
+                relay(&mut s.out.writer, mode, BAND_DATA, &chunk).map_err(Error::from)
+            }
+            Some(Event::Progress(data)) => {
+                relay(&mut s.out.writer, mode, BAND_PROGRESS, &data).map_err(Error::from)
+            }
+            // Quiet for a while: an empty data packet.
+            None => s.out.writer.write_data(&[BAND_DATA]).map_err(Error::from),
+        }
+        .and_then(|()| s.out.writer.flush_io().map_err(Error::from));
+        if let Err(e) = written {
+            write_error = Some(e);
+            on_error();
+        }
+    }
+    Relayed { held, write_error }
+}
+
+/// The pack was made without error: send the byte held back.
+fn finish_ok<R: Read, W: Write>(
+    s: &mut Session<'_, R, W>,
+    request: &PackRequest,
+    held: Option<u8>,
+) -> Result<()> {
+    if let Some(last) = held {
+        relay(&mut s.out.writer, request.band, BAND_DATA, &[last])?;
+    }
+    Ok(())
+}
+
+/// The pack could not be made: tell the client, as git does when its
+/// `pack-objects` child fails.
+fn finish_failed<R: Read, W: Write>(s: &mut Session<'_, R, W>, request: &PackRequest) -> Error {
+    s.opts
+        .diagnostic(rgit_messages::Level::Error, msg::PACK_OBJECTS_DIED);
+    let w = &mut s.out.writer;
+    let _ = relay(w, request.band, BAND_ERROR, msg::ABORTING_PACKET.as_bytes());
+    let _ = w.flush_io();
+    Error::fatal(msg::ABORTING)
+}
+
+/// A [`Messages`] receiver that sends the progress text to the relay
+/// loop (sideband 2).
+struct ProgressSink(Mutex<mpsc::SyncSender<Event>>);
+
+impl Messages for ProgressSink {
+    fn message(&self, level: ProgressLevel, text: &str) {
+        let data = match level {
+            ProgressLevel::Partial => text.as_bytes().to_vec(),
+            _ => format!("{}{text}\n", level.prefix()).into_bytes(),
+        };
+        let _ = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(Event::Progress(data));
+    }
+}
+
+/// Where the pack goes: cut into packets and sent to the relay loop.
+struct PackChannel(mpsc::SyncSender<Event>);
+
+impl Write for PackChannel {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        for chunk in buf.chunks(SidebandMode::Large.max_data()) {
+            self.0
+                .send(Event::Pack(chunk.to_vec()))
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The pack generation of `request` as the library call
+/// ([`pack_gen::generate`]) takes it.
+fn library_request(
+    s: &Session<'_, impl Read, impl Write>,
+    request: &PackRequest,
+    meters: rgit_progress::Meters,
+) -> pack_gen::Request<'static> {
+    let mut tips: Vec<pw::Tip> = request
+        .tips
+        .iter()
+        .map(|&id| pw::Tip { id, exclude: false })
+        .collect();
+    tips.extend(
+        request
+            .exclude
+            .iter()
+            .map(|&id| pw::Tip { id, exclude: true }),
+    );
+    let selection = pack_gen::Selection {
+        tips,
+        shallow: request.shallow.iter().copied().collect(),
+        shallow_reader: !request.shallow.is_empty(),
+        thin: request.thin,
+        missing: if request.allow_promisor {
+            pack_gen::Missing::AllowPromisor
+        } else {
+            pack_gen::Missing::Error
+        },
+        ..Default::default()
+    };
+    let config = s.repo.config;
+    pack_gen::Request {
+        selection,
+        ofs_delta: request.ofs_delta,
+        include_tag: request.include_tag,
+        tags: if request.include_tag {
+            pack_gen::Refs::read_prefix(s.repo.refs, "refs/tags/")
+        } else {
+            pack_gen::Refs::default()
+        },
+        island_refs: if config.get("pack.island").is_some() {
+            pack_gen::Refs::read(s.repo.refs)
+        } else {
+            pack_gen::Refs::default()
+        },
+        uri_protocols: request.uri_protocols.clone(),
+        meters,
+        options: None,
+    }
+}
+
+/// Make the pack in this process, on a thread of its own, and relay it.
+fn send_in_process<R: Read, W: Write>(
+    s: &mut Session<'_, R, W>,
+    request: &PackRequest,
+) -> Result<()> {
+    let filter = match &request.filter {
+        Some(spec) => Some(pw::ObjectFilter::parse(spec).map_err(|e| Error::fatal(e.to_string()))?),
+        None => None,
+    };
+    if filter
+        .as_ref()
+        .is_some_and(|f| !f.sparse_specs().is_empty())
+    {
+        return Err(Error::fatal(msg::SPARSE_FILTER_NEEDS_CHILD));
+    }
+    let (tx, rx) = mpsc::sync_channel::<Event>(4);
+    let meters = if request.progress {
+        rgit_progress::Meters::new(
+            rgit_progress::callback::Sink::new(Arc::new(ProgressSink(Mutex::new(tx.clone())))),
+            80,
+        )
+    } else {
+        rgit_progress::Meters::hidden()
+    };
+    let mut lib_request = library_request(s, request, meters);
+    lib_request.selection.filter = filter.as_ref();
+    let repo = pack_gen::PackRepo {
+        hash: s.repo.hash,
+        odb: s.repo.odb,
+        config: s.repo.config,
+    };
+    let cancel = Cancel::new();
+    let progress = request.progress;
+    let relayed = std::thread::scope(|scope| {
+        let producer_cancel = cancel.clone();
+        let worker = scope.spawn(move || {
+            let mut lines = |lines: &[String]| -> std::io::Result<()> {
+                let mut text = String::new();
+                for l in lines {
+                    text.push_str(l);
+                    text.push('\n');
+                }
+                PackChannel(tx.clone()).write_all(text.as_bytes())
+            };
+            let out = std::io::BufWriter::with_capacity(
+                SidebandMode::Large.max_data(),
+                PackChannel(tx.clone()),
+            );
+            let made = pack_gen::generate(&repo, &lib_request, &producer_cancel, &mut lines, out);
+            let result = match made {
+                Ok((generated, mut out)) => match out.flush() {
+                    Ok(()) => {
+                        if progress {
+                            let sum = &generated.summary;
+                            let total = pack_gen::messages::total(
+                                sum.entries.len(),
+                                sum.deltas,
+                                sum.reused,
+                                sum.reused_deltas,
+                            );
+                            let _ = tx.send(Event::Progress(format!("{total}\n").into_bytes()));
+                        }
+                        Ok(())
+                    }
+                    Err(e) => Err(e.to_string()),
+                },
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(text) = &result {
+                let _ = tx.send(Event::Progress(format!("fatal: {text}\n").into_bytes()));
+            }
+            // The relay loop waits for the end of both streams of a child.
+            let _ = tx.send(Event::Closed);
+            let _ = tx.send(Event::Closed);
+            result
+        });
+        let relayed = relay_events(s, request, &rx, || cancel.cancel());
+        // Let the producer finish if it still sends.
+        drop(rx);
+        let result = worker.join().expect("pack generation thread");
+        (relayed, result)
+    });
+    let (relayed, result) = relayed;
+    if let Some(e) = relayed.write_error {
+        return Err(e);
+    }
+    if result.is_err() {
+        return Err(finish_failed(s, request));
+    }
+    finish_ok(s, request, relayed.held)
+}
+
+/// Run `pack-objects` for `request` as a child process and send its
+/// output to the client.
+fn send_child<R: Read, W: Write>(s: &mut Session<'_, R, W>, request: &PackRequest) -> Result<()> {
     let args = request.arguments();
     let how = &s.opts.pack_objects;
     let mut command = match &s.settings.pack_objects_hook {
@@ -206,111 +545,20 @@ pub(crate) fn send<R: Read, W: Write>(
     let out_reader = std::thread::spawn(move || pump(stdout, tx, Event::Pack));
     let err_reader = std::thread::spawn(move || pump(stderr, tx_err, Event::Progress));
 
-    let keep_alive = match s.settings.keep_alive {
-        0 => None,
-        n => Some(Duration::from_secs(n)),
-    };
-    let mode = request.band;
-    // Only the sideband has room for a packet without data.
-    let keep_alive = keep_alive.filter(|_| mode.is_some());
-    let mut held: Option<u8> = None;
-    // Until the pack starts: the child's output so far, and its progress
-    // (nothing goes out before the section headers).
-    let mut uris_pending = !request.uri_protocols.is_empty();
-    let mut head: Vec<u8> = Vec::new();
-    let mut early_progress: Vec<Vec<u8>> = Vec::new();
-    let mut open = 2;
-    let mut write_error: Option<Error> = None;
-    while open > 0 {
-        let event = match keep_alive {
-            Some(t) => match rx.recv_timeout(t) {
-                Ok(e) => Some(e),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            },
-            None => match rx.recv() {
-                Ok(e) => Some(e),
-                Err(_) => break,
-            },
-        };
-        s.opts.active();
-        if write_error.is_some() {
-            // The client is gone: drain the child so it can finish.
-            if let Some(Event::Closed) = event {
-                open -= 1;
-            }
-            continue;
-        }
-        let written: Result<()> = match event {
-            Some(Event::Closed) => {
-                open -= 1;
-                Ok(())
-            }
-            Some(Event::Pack(data)) if uris_pending => {
-                head.extend_from_slice(&data);
-                match split_uris(&head) {
-                    None => Ok(()),
-                    Some((lines, start)) => {
-                        uris_pending = false;
-                        let rest = head.split_off(start);
-                        let mut res = send_uri_sections(&mut s.out, &lines);
-                        for p in early_progress.drain(..) {
-                            res = res.and_then(|()| {
-                                Ok(relay(&mut s.out.writer, mode, BAND_PROGRESS, &p)?)
-                            });
-                        }
-                        let mut rest = rest;
-                        held = rest.pop();
-                        res.and_then(|()| Ok(relay(&mut s.out.writer, mode, BAND_DATA, &rest)?))
-                    }
-                }
-            }
-            Some(Event::Progress(data)) if uris_pending => {
-                early_progress.push(data);
-                Ok(())
-            }
-            None if uris_pending => Ok(()),
-            Some(Event::Pack(mut data)) => {
-                // Keep the last byte until the child's exit status is
-                // known.
-                let last = data.pop();
-                let mut chunk = Vec::with_capacity(data.len() + 1);
-                chunk.extend(held.take());
-                chunk.extend_from_slice(&data);
-                held = last;
-                Ok(relay(&mut s.out.writer, mode, BAND_DATA, &chunk)?)
-            }
-            Some(Event::Progress(data)) => {
-                Ok(relay(&mut s.out.writer, mode, BAND_PROGRESS, &data)?)
-            }
-            // Quiet for a while: an empty data packet.
-            None => Ok(s.out.writer.write_data(&[BAND_DATA])?),
-        }
-        .and_then(|()| Ok(s.out.writer.flush_io()?));
-        if let Err(e) = written {
-            write_error = Some(e);
-            let _ = child.kill();
-        }
-    }
+    let relayed = relay_events(s, request, &rx, || {
+        let _ = child.kill();
+    });
     let _ = feeder.join();
     let _ = out_reader.join();
     let _ = err_reader.join();
     let status = child.wait()?;
-    if let Some(e) = write_error {
+    if let Some(e) = relayed.write_error {
         return Err(e);
     }
     if !status.success() {
-        s.opts
-            .diagnostic(rgit_messages::Level::Error, msg::PACK_OBJECTS_DIED);
-        let w = &mut s.out.writer;
-        let _ = relay(w, mode, BAND_ERROR, msg::ABORTING_PACKET.as_bytes());
-        let _ = w.flush_io();
-        return Err(Error::fatal(msg::ABORTING));
+        return Err(finish_failed(s, request));
     }
-    if let Some(last) = held {
-        relay(&mut s.out.writer, mode, BAND_DATA, &[last])?;
-    }
-    Ok(())
+    finish_ok(s, request, relayed.held)
 }
 
 /// The `<pack-hash> <uri>` lines at the start of `head` and where the
