@@ -69,8 +69,7 @@ fn same_order_in(fx: &mut Fixture, dir: &str) {
     }
 }
 
-/// Without `--connectivity-only`: the order of the packs of one object
-/// directory is not reproduced when there are several (open, #979).
+/// Without `--connectivity-only`.
 #[track_caller]
 fn plain_order(fx: &mut Fixture, dir: &str) {
     for args in [
@@ -123,7 +122,33 @@ fn several_packs() {
     }
     let fx = fx.git(["repack", "-q"]).git(["prune-packed"]);
     let mut fx = commit(fx, "z", "z\n").git(["repack", "-q"]);
-    same_order_in(&mut fx, ".");
+    space_out_pack_times(&fx);
+    same_order(&mut fx);
+}
+
+/// git sorts its pack list by modification time in whole seconds, and the
+/// packs of a fixture are all made within one second: give them times
+/// that are minutes apart, in the order they were made. (Packs of the
+/// same second are not ordered like git does; not reproduced, #979.)
+fn space_out_pack_times(fx: &Fixture) {
+    let dir = fx.work_dir().join(".git/objects/pack");
+    let mut packs: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "pack"))
+        .map(|p| (std::fs::metadata(&p).unwrap().modified().unwrap(), p))
+        .collect();
+    packs.sort();
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for (i, (_, p)) in packs.iter().enumerate() {
+        let t = base + std::time::Duration::from_secs(600 * i as u64);
+        let stem = p.with_extension("");
+        for ext in ["pack", "idx", "rev"] {
+            if let Ok(f) = std::fs::File::open(stem.with_extension(ext)) {
+                f.set_modified(t).unwrap();
+            }
+        }
+    }
 }
 
 #[test]
@@ -180,7 +205,8 @@ fn missing_objects() {
         fx.compare(args).checks(OUTPUT).run();
     }
     // The `Checking <id>` lines of the other mode: one entry of a slot
-    // chain next to the missing tree is placed differently (open, #979).
+    // chain next to the missing tree is placed differently (open, #979),
+    // so only the set of lines is compared.
     fx.compare(["fsck", "--verbose"])
         .checks(OUTPUT)
         .normalize_stderr(Normalizer::new("sorted lines", |s: &str| {

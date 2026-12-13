@@ -136,10 +136,8 @@ impl Checker {
         ids.sort_unstable();
         ids.dedup();
         self.set_ids(ids);
-        self.ref_tips = Checker::ref_tips(repo)
-            .iter()
-            .map(|id| self.number(id))
-            .collect();
+        let tip_ids = Checker::ref_tips(repo);
+        self.ref_tips = tip_ids.iter().map(|id| self.number(id)).collect();
         if self.opts.connectivity_only {
             // git goes through the objects of each source before it
             // follows any link: first the loose ones, then pack by pack
@@ -210,6 +208,26 @@ impl Checker {
             let mut pack_order: Vec<_> = packs_by_dir[src].iter().collect();
             if self.opts.connectivity_only {
                 pack_order.reverse();
+            } else {
+                // git's pack list starts with the newest pack (equal times
+                // keep the directory order, last first).
+                let dir_order: Vec<std::ffi::OsString> = std::fs::read_dir(dirs[src].join("pack"))
+                    .map(|rd| rd.filter_map(Result::ok).map(|e| e.file_name()).collect())
+                    .unwrap_or_default();
+                pack_order.sort_by_key(|p| {
+                    let secs = std::fs::metadata(p.path())
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    let at = p.path().file_name().and_then(|n| {
+                        dir_order.iter().position(|d| {
+                            d.as_encoded_bytes()
+                                .starts_with(&n.as_encoded_bytes()[..n.len().saturating_sub(5)])
+                        })
+                    });
+                    (std::cmp::Reverse(secs), std::cmp::Reverse(at))
+                });
             }
             for pack in pack_order {
                 if want_pack_meter && pack_meter.is_none() {
