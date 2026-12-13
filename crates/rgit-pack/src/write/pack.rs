@@ -796,13 +796,20 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     Ok(done)
 }
 
-/// The order git writes objects in: the objects written before the last
-/// phase of [`pack_order_tagged`] in the list order (a base ahead of its
-/// delta; the deltas among the other commits wait), then, going through the list, the
-/// family of each other object not written yet: the object at the top of its chain
-/// of deltas, then all the objects that are deltas against it (in list
-/// order), then the deltas against those, and so on. `None` when there are
-/// no deltas (the list order stays).
+/// The order git writes objects in (`listed` is in the order of
+/// [`pack_order_tagged`]; a delta is written after its base wherever the
+/// writer meets it first):
+///
+/// 1. the [`Phase::Lead`] objects in list order;
+/// 2. the commits, then the trees, of the middle phase, by the type they
+///    have for this purpose: an object whose delta is taken from a pack
+///    counts as a delta, not as a commit or a tree, so it waits for 3;
+/// 3. going through the list, for each object not written yet, the family
+///    of the top of its chain of deltas: the top and then its descendants,
+///    all the deltas against one object together (in list order) before
+///    those against them.
+///
+/// `None` when the list order stays.
 fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> Option<Vec<u32>> {
     const NONE: u32 = u32::MAX;
     const UNLINKED: u32 = u32::MAX - 1;
@@ -824,7 +831,7 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
     }
     let total = n + thin;
     let mut head = vec![NONE; total];
-    let mut next = vec![UNLINKED; n];
+    let mut next = vec![UNLINKED; total];
     let link = |i: usize, reps: &[Rep], head: &mut [u32], next: &mut [u32]| {
         if let Some(b) = reps[i].base() {
             if next[i] == UNLINKED && b < total {
@@ -837,29 +844,39 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
     for i in (0..n).rev() {
         link(i, reps, &mut head, &mut next);
     }
+    let sibling = |x: usize, next: &[u32]| if next[x] == UNLINKED { NONE } else { next[x] };
     let mut done = vec![false; n];
     let mut out = Vec::with_capacity(n);
-    let mut stack: Vec<u32> = Vec::new();
-    let mut kids: Vec<u32> = Vec::new();
-    // Only the objects of the last phase are written family by family.
-    for first in 0..n {
-        if listed[first].phase == Phase::Rest {
-            continue;
-        }
-        // A delta whose base is not written yet waits for the last phase.
-        if listed[first].phase == Phase::Middle {
-            if let Some(b) = reps[first].base() {
-                // A delta found by the search is written after its base at
-                // its place; one taken from a pack waits.
-                let waits = listed[first].kind == ObjectKind::Commit
-                    || matches!(reps[first], Rep::PackedDelta { .. });
-                if b < n && waits {
-                    continue;
-                }
+    let mut chain: Vec<usize> = Vec::new();
+    // Write `x`, its base ahead of it when that is not written yet.
+    let mut add = |x: usize, done: &mut [bool], out: &mut Vec<u32>| {
+        let mut at = x;
+        while at < n && !done[at] {
+            chain.push(at);
+            match reps[at].base() {
+                Some(b) if b < n => at = b,
+                _ => break,
             }
         }
-        done[first] = true;
-        out.push(first as u32);
+        while let Some(c) = chain.pop() {
+            if !done[c] {
+                done[c] = true;
+                out.push(c as u32);
+            }
+        }
+    };
+    let is_delta = |i: usize| matches!(reps[i], Rep::PackedDelta { .. });
+    for (i, o) in listed.iter().enumerate().take(n) {
+        if o.phase == Phase::Lead {
+            add(i, &mut done, &mut out);
+        }
+    }
+    for kind in [ObjectKind::Commit, ObjectKind::Tree] {
+        for (i, o) in listed.iter().enumerate().take(n) {
+            if o.phase == Phase::Middle && o.kind == kind && !is_delta(i) {
+                add(i, &mut done, &mut out);
+            }
+        }
     }
     for first in 0..n {
         if done[first] {
@@ -873,35 +890,40 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
                 _ => break,
             }
         }
-        let mut top = match reps[root].base() {
-            Some(b) if b >= n && b < total => b,
+        let top = match reps[root].base() {
+            Some(b) if b < total => b,
             _ => root,
         };
-        if top < n {
-            top = root;
-        }
-        // The deltas against an object come right after it, before the
-        // deltas against those.
-        stack.push(top as u32);
-        if top < n && !done[top] {
-            done[top] = true;
-            out.push(top as u32);
-        }
-        while let Some(x) = stack.pop() {
-            let x = x as usize;
-            kids.clear();
-            let mut c = head[x];
-            while c != NONE {
-                kids.push(c);
-                c = next[c as usize];
-            }
-            for &k in &kids {
-                if !done[k as usize] {
-                    done[k as usize] = true;
-                    out.push(k);
+        add(top, &mut done, &mut out);
+        let mut cur = top;
+        loop {
+            let c = head[cur];
+            if c != NONE {
+                // The first child: it and the deltas against the same
+                // base after it.
+                cur = c as usize;
+                let mut s = c;
+                while s != NONE {
+                    add(s as usize, &mut done, &mut out);
+                    s = sibling(s as usize, &next);
                 }
+                continue;
             }
-            stack.extend(kids.iter().rev());
+            // No deltas below: on to the next sibling, or up to the
+            // parent's next sibling, without writing again.
+            let mut moved = false;
+            while cur != top {
+                let sib = sibling(cur, &next);
+                if sib != NONE {
+                    cur = sib as usize;
+                    moved = true;
+                    break;
+                }
+                cur = reps[cur].base().expect("a node below the top has a base");
+            }
+            if !moved {
+                break;
+            }
         }
     }
     Some(out)
