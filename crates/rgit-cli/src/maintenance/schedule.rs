@@ -153,7 +153,7 @@ struct Invocation {
 
 impl Invocation {
     fn new(ctx: &Context) -> Result<Invocation, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         Ok(Invocation {
             exe: exe.to_string_lossy().into_owned(),
             exec_path: ctx.exec_path.to_string_lossy().into_owned(),

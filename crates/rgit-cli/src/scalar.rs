@@ -324,7 +324,7 @@ fn set_local(
         Ok(()) => Ok(()),
         // Unsetting what is not there is fine.
         Err(_) if value.is_none() => Ok(()),
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }
 
@@ -852,7 +852,7 @@ fn clone(ctx: &mut Context, argv: &[String]) -> CmdResult {
             &req,
         ) {
             Err(_) if value.is_none() => Ok(()),
-            r => r.map_err(|e| Die::Fatal(e.to_string())),
+            r => r.map_err(|e| Die::from_error(&e)),
         }
     };
     plain("remote.origin.url", Some(&url))?;

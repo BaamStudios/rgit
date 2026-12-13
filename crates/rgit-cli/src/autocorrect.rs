@@ -115,7 +115,7 @@ pub fn mode(config: &rgit_config::ConfigSet) -> Result<Mode, Die> {
     }
     let n = entry
         .int(rgit_config::IntWidth::I32)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(match n {
         0 => Mode::Show,
         n if n == 1 || n < 0 => Mode::Immediate,

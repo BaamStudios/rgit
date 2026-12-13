@@ -249,7 +249,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         print!("{}", msg::USAGE);
         return Ok(0);
     }
-    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
+    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::from_error(&e))?;
     let setup = crate::repo::setup_gently(ctx)?;
     let _ = std::env::set_current_dir(&cwd);
     let cfg = match &setup {
@@ -452,12 +452,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         edit_list.push(p.clone());
     }
     if annotate {
-        let dir = TempDir::new("rgit-send-email-annotate-").map_err(|e| Die::Fatal(e.to_string()))?;
+        let dir = TempDir::new("rgit-send-email-annotate-").map_err(|e| Die::from_error(&e))?;
         for (i, f) in files.iter_mut().enumerate() {
             let name = f.path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
             let copy = dir.0.join(format!("{:04}", i + 1)).join(name);
             let _ = std::fs::create_dir_all(copy.parent().unwrap_or(&dir.0));
-            std::fs::copy(&f.path, &copy).map_err(|e| Die::Fatal(e.to_string()))?;
+            std::fs::copy(&f.path, &copy).map_err(|e| Die::from_error(&e))?;
             f.path = copy.clone();
             edit_list.push(copy);
         }
@@ -768,7 +768,7 @@ fn default_sender(ctx: &Context) -> Result<String, Die> {
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if out.status.success() {
             let ident = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
             return Ok(match ident.rfind('>') {
@@ -897,7 +897,7 @@ fn collect_files(
         }
     }
     if !revs.is_empty() {
-        let dir = TempDir::new("rgit-send-email-").map_err(|e| Die::Fatal(e.to_string()))?;
+        let dir = TempDir::new("rgit-send-email-").map_err(|e| Die::from_error(&e))?;
         let out = rgit_command(ctx)
             .raw_arg("format-patch")
             .raw_arg("-o")
@@ -907,7 +907,7 @@ fn collect_files(
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if !out.status.success() {
             let code = out.status.code().unwrap_or(128);
             let cmdline = format!("format-patch -o {} {}", dir.0.display(), revs.join(" "));
@@ -950,13 +950,13 @@ fn run_validate_hook(
     counter: usize,
     total: usize,
 ) -> Result<(), Die> {
-    let dir = TempDir::new("rgit-send-email-hook-").map_err(|e| Die::Fatal(e.to_string()))?;
+    let dir = TempDir::new("rgit-send-email-hook-").map_err(|e| Die::from_error(&e))?;
     let header = dir.0.join("header");
     let mut text = String::new();
     for (n, v) in &p.headers {
         text.push_str(&format!("{n}: {v}\n"));
     }
-    std::fs::write(&header, text).map_err(|e| Die::Fatal(e.to_string()))?;
+    std::fs::write(&header, text).map_err(|e| Die::from_error(&e))?;
     let abs = rgit_fs::path::canonicalize(&f.path)
         .or_else(|_| std::path::absolute(&f.path))
         .unwrap_or_else(|_| f.path.clone());
@@ -972,7 +972,7 @@ fn run_validate_hook(
         .env("GIT_SENDEMAIL_FILE_COUNTER", counter.to_string())
         .env("GIT_SENDEMAIL_FILE_TOTAL", total.to_string())
         .status()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     if !status.success() {
         let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("{}", msg::hook_rejected(&f.display));
@@ -1463,12 +1463,12 @@ fn send_all(
 }
 
 fn edit_outgoing(state: &State<'_>, out: &mut Outgoing) -> Result<(), Die> {
-    let dir = TempDir::new("rgit-send-email-edit-").map_err(|e| Die::Fatal(e.to_string()))?;
+    let dir = TempDir::new("rgit-send-email-edit-").map_err(|e| Die::from_error(&e))?;
     let path = dir.0.join("message");
     let mut text = out.header.clone().into_bytes();
     text.push(b'\n');
     text.extend_from_slice(&out.body);
-    std::fs::write(&path, &text).map_err(|e| Die::Fatal(e.to_string()))?;
+    std::fs::write(&path, &text).map_err(|e| Die::from_error(&e))?;
     let env = SystemEnv::default();
     let _ = state;
     let cfg = ConfigSet::new();

@@ -69,9 +69,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     // The checks passed, so the object and type lines are well-formed.
-    let tag = Tag::parse(repo.hash, &data).map_err(|e| Die::Fatal(e.to_string()))?;
-    let target = tag.object().map_err(|e| Die::Fatal(e.to_string()))?;
-    let tagged = tag.target_kind().map_err(|e| Die::Fatal(e.to_string()))?;
+    let tag = Tag::parse(repo.hash, &data).map_err(|e| Die::from_error(&e))?;
+    let target = tag.object().map_err(|e| Die::from_error(&e))?;
+    let tagged = tag.target_kind().map_err(|e| Die::from_error(&e))?;
     let real = repo.replaced(&target);
     let actual = match repo.odb.header(&real) {
         Ok(Some(h)) => h.kind,
@@ -87,7 +87,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let oid = repo
         .odb
         .write(ObjectKind::Tag, &data)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     println!("{oid}");
     Ok(0)
 }

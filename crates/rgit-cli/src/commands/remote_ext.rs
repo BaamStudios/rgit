@@ -79,7 +79,7 @@ fn stdin_file() -> Result<File, Die> {
         .as_fd()
         .try_clone_to_owned()
         .map(File::from)
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 #[cfg(windows)]
@@ -89,7 +89,7 @@ fn stdin_file() -> Result<File, Die> {
         .as_handle()
         .try_clone_to_owned()
         .map(File::from)
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -109,7 +109,7 @@ fn read_line(input: &mut File) -> Result<Option<String>, Die> {
             Ok(_) if byte[0] == b'\n' => break,
             Ok(_) => line.push(byte[0]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(Die::Fatal(e.to_string())),
+            Err(e) => return Err(Die::from_error(&e)),
         }
     }
     Ok(Some(String::from_utf8_lossy(&line).into_owned()))
@@ -234,7 +234,7 @@ fn connect_ext(url: &str, service: &str) -> CmdResult {
     std::thread::spawn(move || {
         let _ = io::copy(&mut input, &mut stdin);
     });
-    let status = child.wait().map_err(|e| Die::Fatal(e.to_string()))?;
+    let status = child.wait().map_err(|e| Die::from_error(&e))?;
     Ok(status.code().unwrap_or(128))
 }
 

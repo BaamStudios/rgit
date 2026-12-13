@@ -122,7 +122,7 @@ fn merge_mode() -> Option<MergeMode> {
 /// error).
 fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>), Die> {
     let _ = rgit_fs::stdio::stdout().flush();
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut cmd = std::process::Command::new(exe);
     if let Some(style) = &mode.style {
         cmd.raw_arg("-c")
@@ -133,7 +133,7 @@ fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>),
         .envs(mode.env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok((out.status.code().unwrap_or(128), out.stdout, out.stderr))
 }
 
@@ -504,9 +504,7 @@ fn local_changes(
                 let st = if e.flags.skip_worktree {
                     Status::Unchanged
                 } else {
-                    checker
-                        .check(e)
-                        .map_err(|err| Die::Fatal(err.to_string()))?
+                    checker.check(e).map_err(|err| Die::from_error(&err))?
                 };
                 match st {
                     Status::Deleted => line(b'D', e.path()),
@@ -603,7 +601,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
         let mut tx = Transaction::new(&store);
         tx.push(u)
             .and_then(|()| tx.commit(hooks))
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     };
 
     let mut existed = false;
@@ -1078,7 +1076,7 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
     let mut tx = Transaction::new(&store);
     tx.push(RefUpdate::symref_update("HEAD", full.as_str(), None).no_deref(true))
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     prefer_symlink_head(repo, &store, &full);
     let cancelled = crate::commands::reset::remove_branch_state(&repo.setup.git_dir, repo.hash);
     if reflog {
@@ -1088,7 +1086,7 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
             repo.hash,
         )
         .with_shared(repo.shared());
-        logs.create(&full).map_err(|e| Die::Fatal(e.to_string()))?;
+        logs.create(&full).map_err(|e| Die::from_error(&e))?;
     }
     if !quiet {
         // `checkout --orphan` keeps the index and work tree and says

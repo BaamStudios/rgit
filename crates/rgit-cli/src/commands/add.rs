@@ -189,7 +189,7 @@ fn intent_entry(repo: &Repo, checker: &Checker, path: &[u8]) -> Result<Option<En
     let Some(mode) = mode_from_metadata(&meta, checker.options(), None) else {
         return Ok(None);
     };
-    let id = rgit_hash::hash_object(repo.hash, "blob", b"").map_err(|e| Die::Fatal(e.to_string()))?;
+    let id = rgit_hash::hash_object(repo.hash, "blob", b"").map_err(|e| Die::from_error(&e))?;
     let mut entry = Entry::new(path.to_vec(), Stage::MERGED, mode, id);
     entry.flags.intent_to_add = true;
     Ok(Some(entry))
@@ -210,7 +210,7 @@ fn read_pathspec_file(name: &str, full: &Path, nul: bool) -> Result<Vec<Vec<u8>>
         std::fs::File::open(full).and_then(|mut f| f.read_to_end(&mut data).map(|_| ()))
     };
     read.map_err(|e| Die::Fatal(msg::could_not_open(name, &crate::global::strerror(&e))))?;
-    rgit_pathspec::parse_pathspec_file(&data, nul).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_pathspec::parse_pathspec_file(&data, nul).map_err(|e| Die::from_error(&e))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -402,7 +402,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         implicit_base: rgit_pathspec::ImplicitBase::Top,
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::from_error(&e))?;
     // A pathspec whose literal leading directories pass a symbolic link.
     for item in pathspec.items() {
         let literal = &item.pattern()[..item.nowildcard_len()];
@@ -486,7 +486,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let write_empty_blob = || {
         repo.odb()
             .write(ObjectKind::Blob, b"")
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     };
 
     // Paths outside the sparse checkout are left alone without --sparse;
@@ -1095,7 +1095,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 eprintln!("error: {}", msg::unable_to_add(&lossy(&p)));
                 return Err(Die::Fatal(msg::ADDING_FAILED.to_string()));
             }
-            Err(err) => return Err(Die::Fatal(err.to_string())),
+            Err(err) => return Err(Die::from_error(&err)),
         }
     }
 
@@ -1158,13 +1158,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, &index)?;
         crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     } else {
         // git takes the index lock even when nothing changes, and gives it
         // back without writing.
         let path = repo.setup.cwd.join(repo.index_path());
         let lock = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         lock.rollback();
     }
     Ok(code)
@@ -1238,7 +1238,7 @@ fn refresh(
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, index)?;
         crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     }
     Ok(0)
 }

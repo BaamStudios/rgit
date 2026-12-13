@@ -422,7 +422,7 @@ pub fn verify(repo: &Repo<'_>, id: &ObjectId) -> Result<Option<bool>, Die> {
     match odb.read_unreplaced(id) {
         Ok(Some(raw)) => {
             let actual = rgit_hash::hash_object(odb.hash_kind(), raw.kind.name(), &raw.data)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             Ok(Some(actual == *id))
         }
         Ok(None) => Ok(None),

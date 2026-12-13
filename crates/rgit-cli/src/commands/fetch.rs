@@ -579,7 +579,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         // Refspecs one per line after those on the command line.
         let mut lines = Vec::new();
         for line in std::io::stdin().lock().lines() {
-            let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+            let line = line.map_err(|e| Die::from_error(&e))?;
             if !line.is_empty() {
                 lines.push(line);
             }
@@ -635,7 +635,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         for name in &configured {
             let r = remotes
                 .get(name.as_bytes(), None)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if !r.skip_fetch_all {
                 list.push(name.clone());
             }
@@ -673,7 +673,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         }
     }
 
-    let mut repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
     let hooks = crate::hooks::for_repo(ctx, &setup, &repo.config)?;
     repo.transaction_hook = Some(Box::new(move |state, updates| {
         let mut input = Vec::new();
@@ -722,7 +722,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     };
     let remote = remotes
         .get(&name, Some(&repo.git_dir))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     if defaulted && !remote.is_configured() {
         // No remote to fall back to: like git, there is nothing to fetch
         // (`FETCH_HEAD` ends up empty, which `pull` relies on).
@@ -901,7 +901,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         fetch_bundle_uri_once(&repo, &connect)?;
     }
     let mut result =
-        rgit_fetch::fetch(&repo, &remote, &opts, &connect, &mut crate::callbacks::remote_progress()).map_err(|e| Die::Fatal(e.to_string()))?;
+        rgit_fetch::fetch(&repo, &remote, &opts, &connect, &mut crate::callbacks::remote_progress()).map_err(|e| Die::from_error(&e))?;
     let new_tips: Vec<rgit_hash::ObjectId> = result
         .lines
         .iter()
@@ -1133,7 +1133,7 @@ fn negotiate_only(
         cancel: None,
         credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
-    let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
+    let fatal = |e: rgit_fetch::Error| Die::from_error(&e);
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;
     let mut session = rgit_fetch::Session::connect(&url, &connect, "fetch").map_err(fatal)?;
     let server_options: Vec<String> = if args.server_options.is_empty() {
@@ -1337,5 +1337,5 @@ fn config_set(
     };
     rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared), &req)
         .map(|_| ())
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }

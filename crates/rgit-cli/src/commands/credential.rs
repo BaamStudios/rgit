@@ -63,11 +63,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 }
 
 fn fatal(e: rgit_transport::Error) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 fn io_die(e: io::Error) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// The full configuration (system, global, repository if there is one,

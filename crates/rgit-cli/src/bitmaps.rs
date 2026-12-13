@@ -92,7 +92,7 @@ pub fn write_for_pack(
     progress: bool,
 ) -> Result<(), Die> {
     let hash = setup.format.object_format;
-    let pack = Pack::open(idx, hash).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pack = Pack::open(idx, hash).map_err(|e| Die::from_error(&e))?;
     let preferred = preferred_tips(setup, config);
     let opts = options(config);
     let previous = idx
@@ -114,7 +114,7 @@ pub fn write_for_pack(
             eprintln!("warning: {}", msg::no_full_closure(&id.to_hex()));
             return Err(Die::Fatal(msg::FAILED_TO_WRITE.into()));
         }
-        Err(e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) => return Err(Die::from_error(&e)),
     };
     if progress {
         let n = written.selected as u64;
@@ -630,9 +630,7 @@ pub fn write_for_midx(
                 .cloned()
                 .flatten()
                 .ok_or_else(|| Die::Fatal(format!("could not load pack {pid}")))?;
-            let (kind, _) = pack
-                .object_info(off)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+            let (kind, _) = pack.object_info(off).map_err(|e| Die::from_error(&e))?;
             if li == last && kind == rgit_object::ObjectKind::Commit {
                 commits_in.insert(id);
             }
@@ -717,7 +715,7 @@ pub fn write_for_midx(
             let _ = std::fs::remove_file(rgit_pack::bitmap::midx_rev_path(out_dir, &midx_sum));
             return Err(Die::Error(msg::MIDX_WRITE_FAILED.into(), 255));
         }
-        Err(e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) => return Err(Die::from_error(&e)),
     };
     if opts.lookup_table {
         let _r = rgit_trace::trace2::region("pack-bitmap-write", "writing_lookup_table", true);

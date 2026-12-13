@@ -31,7 +31,7 @@ pub enum ConfigError {
         line: usize,
     },
     /// A value of the wrong type (for example `bad boolean config value`).
-    #[error(transparent)]
+    #[error("{0}")]
     Value(#[from] ValueError),
     /// A value outside the accepted set
     /// (`unknown value for config 'protocol.allow': x`).

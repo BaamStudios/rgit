@@ -57,7 +57,7 @@ pub fn remotes_mapping(
     git_dir: &Path,
     full: &str,
 ) -> Result<Vec<(String, String)>> {
-    let remotes = Remotes::from_config(config).map_err(|e| Error::fatal(e.to_string()))?;
+    let remotes = Remotes::from_config(config).map_err(|e| Error::from_source(&e))?;
     let names: Vec<String> = remotes
         .names()
         .map(|n| n.to_str_lossy().into_owned())
@@ -106,7 +106,7 @@ fn config_edit(
             Some(err @ EditError::MultipleValues { .. }) => {
                 Ok(Some(Diagnostic::warning(err.to_string())))
             }
-            _ => Err(Error::fatal(e.to_string())),
+            _ => Err(Error::from_source(&e)),
         },
     }
 }
@@ -166,7 +166,7 @@ pub fn unset_upstream(path: &Path, shared: SharedRepository, branch: &str) -> Re
         match config_write::set_in_file(path, &LockOptions::new(shared), &req) {
             Ok(()) => {}
             Err(e) if e.exit_code() == 5 => {}
-            Err(e) => return Err(Error::fatal(e.to_string())),
+            Err(e) => return Err(Error::from_source(&e)),
         }
     }
     Ok(())
@@ -277,7 +277,7 @@ impl<O: ObjectInfo + ?Sized> Context<'_, O> {
         let mut tx = Transaction::new(self.store);
         tx.push(update)
             .and_then(|()| tx.commit(hooks))
-            .map_err(|e| Error::fatal(e.to_string()))
+            .map_err(|e| Error::from_source(&e))
     }
 }
 
@@ -399,7 +399,7 @@ pub fn create<O: ObjectInfo + ?Sized>(
         .map(|id| c.objects.peel_tag(&id).unwrap_or(id));
     let dwim = resolver
         .dwim_ref(&lookup)
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     let plan = crate::tracking::plan(
         c.config,
         &c.setup.git_dir,
@@ -804,11 +804,11 @@ where
             if is_copy {
                 if old != new {
                     logs.copy(&old_ref, &new_ref)
-                        .map_err(|e| Error::fatal(e.to_string()))?;
+                        .map_err(|e| Error::from_source(&e))?;
                 }
             } else {
                 logs.rename(&old_ref, &new_ref)
-                    .map_err(|e| Error::fatal(e.to_string()))?;
+                    .map_err(|e| Error::from_source(&e))?;
             }
         }
         if !is_copy && old != new {
@@ -891,7 +891,7 @@ where
         };
         if let Err(e) = r {
             if !matches!(e.edit_error(), Some(EditError::NoSuchSection(_))) {
-                return Err(Error::fatal(e.to_string()).into());
+                return Err(Error::from_source(&e).into());
             }
         }
     }

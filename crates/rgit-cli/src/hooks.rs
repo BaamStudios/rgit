@@ -49,7 +49,7 @@ pub fn with_context(hc: &HookContext, setup: &Setup, config: &ConfigSet) -> Resu
     let env = SystemEnv::default();
     let custom = config
         .path("core.hookspath", &env)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let dir = match custom {
         Some(p) if rgit_fs::path::is_absolute(&p) => HookDir {
             shown: p.clone(),

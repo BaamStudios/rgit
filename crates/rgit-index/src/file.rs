@@ -106,7 +106,7 @@ impl std::fmt::Debug for IndexHooks<'_> {
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
     /// `index.lock` could not be taken.
-    #[error(transparent)]
+    #[error("{0}")]
     Lock(#[from] LockError),
     /// Writing or renaming the lock file failed.
     #[error("unable to write new index file")]

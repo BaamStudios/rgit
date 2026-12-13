@@ -364,7 +364,7 @@ fn show_page(ctx: &mut Context, name: &str, format: i32, exclude_guides: bool) -
                 other => return Err(Die::Fatal(msg::unrecognized_help_format(other))),
             },
             Ok(None) => FORMAT_MAN,
-            Err(e) => return Err(Die::Fatal(e.to_string())),
+            Err(e) => return Err(Die::from_error(&e)),
         },
         f => f,
     };

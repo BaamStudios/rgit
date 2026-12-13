@@ -362,7 +362,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let specs = filters.borrow();
         let mut parsed = Vec::new();
         for spec in specs.iter() {
-            parsed.push(pw::ObjectFilter::parse(spec).map_err(|e| Die::Fatal(e.to_string()))?);
+            parsed.push(pw::ObjectFilter::parse(spec).map_err(|e| Die::from_error(&e))?);
         }
         match parsed.len() {
             0 => None,
@@ -588,7 +588,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         haves = tips.iter().filter(|t| t.exclude).map(|t| t.id).collect();
         wants = tips.iter().filter(|t| !t.exclude).map(|t| t.id).collect();
         let (mut listed, bases) = pw::enumerate_with(&source, hash, &tips, &walk)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         // `--missing=allow-*`: the missing objects allowed are left out.
         if missing_action != Missing::Error {
             listed.retain(|o| odb.contains(&o.id) || !allow_missing(&o.id));
@@ -607,7 +607,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             inner: repo.source,
         };
         let mut listed =
-            pw::describe(&source, hash, &ids).map_err(|e| Die::Fatal(e.to_string()))?;
+            pw::describe(&source, hash, &ids).map_err(|e| Die::from_error(&e))?;
         for (o, (_, name_hash, _)) in listed.iter_mut().zip(&list) {
             o.name_hash = *name_hash;
         }
@@ -633,7 +633,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 .collect();
         extra.sort();
         listed.extend(
-            pw::describe(&repo.source, hash, &extra).map_err(|e| Die::Fatal(e.to_string()))?,
+            pw::describe(&repo.source, hash, &extra).map_err(|e| Die::from_error(&e))?,
         );
     }
     let skip = Skip {
@@ -814,19 +814,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let summaries = if stdout.get() {
         let mut out = BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
         for line in &uri_lines {
-            writeln!(out, "{line}").map_err(|e| Die::Fatal(e.to_string()))?;
+            writeln!(out, "{line}").map_err(|e| Die::from_error(&e))?;
         }
         let (summary, mut out) =
             pw::write_thin_pack(out, hash, &ordered, &bases, &repo.source, &packs, &opts)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-        out.flush().map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
+        out.flush().map_err(|e| Die::from_error(&e))?;
         vec![summary]
     } else {
         // At least 1 MiB, as git-pack-objects(1) says.
         let limit = match max_pack_size.get() {
             u64::MAX => config
                 .int64("pack.packsizelimit")
-                .map_err(|e| Die::Fatal(e.to_string()))?
+                .map_err(|e| Die::from_error(&e))?
                 .filter(|&v| v > 0)
                 .map(|v| v as u64),
             0 => None,
@@ -1014,7 +1014,7 @@ pub(crate) fn path_groups<S: pw::ObjectSource + ?Sized>(
     }
     let _walk = trace2::region("path-walk", "path-walk", true);
     let groups =
-        pw::path_groups(source, hash, listed, bases).map_err(|e| Die::Fatal(e.to_string()))?;
+        pw::path_groups(source, hash, listed, bases).map_err(|e| Die::from_error(&e))?;
     trace2::data_int("path-walk", "paths", groups.paths as i64, true);
     Ok(std::sync::Arc::new(groups))
 }
@@ -1259,7 +1259,7 @@ impl PackFiles<'_> {
     ) -> Result<Vec<pw::PackSummary>, Die> {
         let dir = self.dir();
         let mut temps = TempFiles(Vec::new());
-        let fatal = |e: pw::WriteError| Die::Fatal(e.to_string());
+        let fatal = |e: pw::WriteError| Die::from_error(&e);
         let mut written: Vec<(pw::PackSummary, PathBuf)> = Vec::new();
         match self.max_pack_size {
             None => {
@@ -1306,7 +1306,7 @@ impl PackFiles<'_> {
             let indexed = summary.indexed(self.hash);
             let mut files = vec![(tmp_pack, "pack")];
             if self.rev {
-                let bytes = indexed.rev_bytes().map_err(|e| Die::Fatal(e.to_string()))?;
+                let bytes = indexed.rev_bytes().map_err(|e| Die::from_error(&e))?;
                 let tmp = dir.join(format!("tmp_rev_{}_{n}", std::process::id()));
                 temps.0.push((tmp.clone(), "rev"));
                 std::fs::write(&tmp, bytes).map_err(|e| write_error(&tmp, &e))?;
@@ -1327,7 +1327,7 @@ impl PackFiles<'_> {
             }
             let bytes = indexed
                 .index_bytes(self.index_version)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             let tmp = dir.join(format!("tmp_idx_{}_{n}", std::process::id()));
             temps.0.push((tmp.clone(), "idx"));
             std::fs::write(&tmp, bytes).map_err(|e| write_error(&tmp, &e))?;
@@ -1369,7 +1369,7 @@ fn read_line(input: &mut dyn BufRead) -> Result<Option<String>, Die> {
     match input.read_until(b'\n', &mut buf) {
         Ok(0) => Ok(None),
         Ok(_) => Ok(Some(String::from_utf8_lossy(&buf).into_owned())),
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }
 

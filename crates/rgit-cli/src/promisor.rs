@@ -311,7 +311,7 @@ pub fn parse_filters(
     specs: &[String],
 ) -> Result<Option<(rgit_pack::write::ObjectFilter, String)>, crate::Die> {
     use rgit_pack::write::ObjectFilter;
-    let parse = |s: &str| ObjectFilter::parse(s).map_err(|e| crate::Die::Fatal(e.to_string()));
+    let parse = |s: &str| ObjectFilter::parse(s).map_err(|e| crate::Die::from_error(&e));
     match specs {
         [] => Ok(None),
         [one] => {
@@ -373,7 +373,7 @@ fn set_config(
         &req,
     )
     .map(|_| ())
-    .map_err(|e| crate::Die::Fatal(e.to_string()))
+    .map_err(|e| crate::Die::from_error(&e))
 }
 
 /// Register `remote` as a promisor remote using `filter` (the spec as
@@ -435,7 +435,7 @@ pub fn fetch_filter(
         Some(s) if s == AUTO => Some(s),
         Some(s) => Some(
             rgit_pack::write::ObjectFilter::parse(&s)
-                .map_err(|e| crate::Die::Fatal(e.to_string()))?
+                .map_err(|e| crate::Die::from_error(&e))?
                 .to_spec(),
         ),
         None => None,

@@ -152,7 +152,7 @@ pub enum TrackingError {
         remote: BString,
     },
     /// The remote configuration is broken.
-    #[error(transparent)]
+    #[error("{0}")]
     Remote(#[from] RemoteError),
 }
 

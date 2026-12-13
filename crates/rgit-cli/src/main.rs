@@ -24,7 +24,6 @@ macro_rules! eprintln {
     ($($arg:tt)*) => {{
         let mut line = ::std::format!($($arg)*);
         line.push('\n');
-        let line = $crate::argv::permission_notes(line);
         $crate::write_stderr(&$crate::argv::message_line(&line))
     }};
 }
@@ -184,6 +183,14 @@ pub enum Die {
     Output(rgit_options::Exit),
     /// Exit silently with this code (the message was already printed).
     Exit(i32),
+    /// An error preceded by `error: cannot fix permission bits on <path>`
+    /// for each lock whose permission bits could not be fixed.
+    Noted {
+        /// The lock files.
+        notes: Vec<std::path::PathBuf>,
+        /// What is reported after the notes.
+        inner: Box<Die>,
+    },
 }
 
 impl From<rgit_options::Exit> for Die {
@@ -197,19 +204,44 @@ impl Die {
     pub fn emit(self) -> i32 {
         match self {
             Die::Fatal(m) => {
-                let m = argv::permission_notes(m);
                 rgit_trace::trace2::error(&m);
                 argv::errln(&prefixed(Level::Fatal, &argv::without_controls(&m)));
                 rgit_messages::EXIT_FATAL
             }
             Die::Error(m, code) => {
-                let m = argv::permission_notes(m);
                 rgit_trace::trace2::error(&m);
                 argv::errln(&prefixed(Level::Error, &argv::without_controls(&m)));
                 code
             }
             Die::Output(e) => e.emit(),
             Die::Exit(code) => code,
+            Die::Noted { notes, inner } => match *inner {
+                Die::Fatal(m) => Die::Fatal(argv::permission_notes(&notes, m)).emit(),
+                Die::Error(m, code) => Die::Error(argv::permission_notes(&notes, m), code).emit(),
+                other => {
+                    argv::permission_notes(&notes, String::new());
+                    other.emit()
+                }
+            },
+        }
+    }
+
+    /// `fatal: <error>`, with the notes of the locks in the chain of `err`
+    /// whose permission bits could not be fixed.
+    pub fn from_error(err: &(dyn std::error::Error + 'static)) -> Die {
+        Die::Fatal(err.to_string()).noted_by(err)
+    }
+
+    /// This, preceded by the notes `err` carries.
+    pub fn noted_by(self, err: &(dyn std::error::Error + 'static)) -> Die {
+        let notes = rgit_fs::permission_failures(err);
+        if notes.is_empty() {
+            self
+        } else {
+            Die::Noted {
+                notes,
+                inner: Box::new(self),
+            }
         }
     }
 }
@@ -1160,9 +1192,6 @@ fn run_command_line(args: Vec<String>) -> i32 {
         Ok(code) => code,
         Err(die) => die.emit(),
     };
-    // Locks that failed to fix their permission bits without an error
-    // that says so (git prints the line when it happens).
-    let _ = argv::permission_notes(String::new());
     convert::hand_over();
     if code == 0 && global::failure_at_end() {
         return 1;

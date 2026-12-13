@@ -151,7 +151,7 @@ impl Out {
                 command,
             } => {
                 drop(stdin);
-                let status = child.wait().map_err(|e| Die::Fatal(e.to_string()))?;
+                let status = child.wait().map_err(|e| Die::from_error(&e))?;
                 if status.success() {
                     Ok(())
                 } else {

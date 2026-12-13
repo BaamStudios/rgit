@@ -1991,7 +1991,7 @@ impl<'c> Importer<'c> {
                 .push(update.message("fast-import"))
                 .and_then(|()| tx.commit(&mut hooks))
             {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                 self.failed = true;
             }
         }
@@ -2002,7 +2002,7 @@ impl<'c> Importer<'c> {
                 .push(RefUpdate::update(full.as_str(), oid, None).message("fast-import"))
                 .and_then(|()| tx.commit(&mut hooks))
             {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                 self.failed = true;
             }
         }

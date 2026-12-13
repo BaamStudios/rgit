@@ -92,7 +92,7 @@ impl State<'_> {
             let _ = std::fs::create_dir_all(&base);
         }
         if let Err(e) = rgit_unpack::create_leading_dirs(&base, &rel, self.force) {
-            return Err(Die::Fatal(e.to_string()));
+            return Err(Die::from_error(&e));
         }
         let streamed = rgit_unpack::stream_entry(self.repo.odb(), &self.conv, &base, &rel, entry);
         if let Some(res) = streamed {
@@ -106,10 +106,10 @@ impl State<'_> {
                     }
                 }
                 Err(e @ CheckoutError::LeadingDirectory { .. }) => {
-                    return Err(Die::Fatal(e.to_string()));
+                    return Err(Die::from_error(&e));
                 }
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                     self.errors = true;
                 }
             }
@@ -143,9 +143,9 @@ impl State<'_> {
                 }
             }
             Ok(None) => {}
-            Err(e @ CheckoutError::LeadingDirectory { .. }) => return Err(Die::Fatal(e.to_string())),
+            Err(e @ CheckoutError::LeadingDirectory { .. }) => return Err(Die::from_error(&e)),
             Err(e) => {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                 self.errors = true;
             }
         }

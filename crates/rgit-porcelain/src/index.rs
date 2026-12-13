@@ -24,7 +24,7 @@ use crate::messages as msg;
 const DEFAULT_VERSION: u32 = 3;
 
 fn config_err(e: rgit_config::ValueError) -> Error {
-    Error::fatal(e.to_string())
+    Error::from_source(&e)
 }
 
 fn bool_config(config: &ConfigSet, key: &str) -> Result<Option<bool>> {
@@ -295,7 +295,7 @@ pub fn reset_entries(
     if intent_to_add && !gone.is_empty() {
         cx.odb
             .write(ObjectKind::Blob, b"")
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::from_source(&e))?;
     }
     for (path, mode, ita) in gone {
         if intent_to_add {
@@ -313,7 +313,7 @@ pub fn reset_entries(
                         ..AddOptions::default()
                     },
                 )
-                .map_err(|e| Error::fatal(e.to_string()))?;
+                .map_err(|e| Error::from_source(&e))?;
         } else {
             index.remove_path(&path);
         }
@@ -355,7 +355,7 @@ pub fn reset_entries(
                     Error::fatal(msg::make_cache_entry_failed(&p))
                         .with_diagnostics(vec![Diagnostic::error(msg::invalid_path(&p))])
                 }
-                e => Error::fatal(e.to_string()),
+                e => Error::from_source(&e),
             })?;
     }
     Ok(())

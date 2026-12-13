@@ -49,7 +49,7 @@ fn base_commit(repo: &Repo) -> Result<ObjectId, Die> {
         encoding: None,
         message: b"",
     };
-    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::from_error(&e))
 }
 
 fn commit_message(repo: &Repo, id: &ObjectId) -> Vec<u8> {
@@ -91,7 +91,7 @@ fn chain_commit(
         encoding: None,
         message,
     };
-    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::from_error(&e))
 }
 
 pub(crate) fn export(ctx: &mut Context, args: &[String]) -> CmdResult {
@@ -159,7 +159,7 @@ pub(crate) fn export(ctx: &mut Context, args: &[String]) -> CmdResult {
                 let mut tx = Transaction::new(&store);
                 tx.push(RefUpdate::update(name, tip, None))
                     .and_then(|()| tx.commit(&mut hooks))
-                    .map_err(|e| Die::Error(e.to_string(), 128))?;
+                    .map_err(|e| Die::Error(e.to_string(), 128).noted_by(&e))?;
             }
         }
         None => println!("{tip}"),

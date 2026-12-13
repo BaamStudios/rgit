@@ -203,7 +203,7 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     let only = if stdin_packs.get() != 0 {
         let mut set = BTreeSet::new();
         for line in std::io::stdin().lock().lines() {
-            let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+            let line = line.map_err(|e| Die::from_error(&e))?;
             if !line.is_empty() {
                 set.insert(line);
             }
@@ -455,7 +455,7 @@ fn compact(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     }
     .map_err(map_write_error)?;
     let sum = ObjectId::from_bytes(target.kind, &bytes[bytes.len() - target.kind.byte_len()..])
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let dir = pack_dir.join(midx::CHAIN_DIR);
     let hashes = if with_bitmap {
         crate::bitmaps::existing_name_hashes(&pack_dir, target.kind)

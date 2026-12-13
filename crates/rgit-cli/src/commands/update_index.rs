@@ -579,7 +579,7 @@ impl State<'_> {
             globals: repository::pathspec_globals(ctx),
             ..Default::default()
         };
-        let ps = Pathspec::parse(args, &opts).map_err(|e| fatal(e.to_string()))?;
+        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))?;
         let prefix = self.repo.prefix();
         let paths: Vec<Vec<u8>> = self
             .index
@@ -711,9 +711,9 @@ impl State<'_> {
                 if let Some(w) = e.warning() {
                     eprintln!("warning: {w}");
                 }
-                Err(fatal(e.to_string()))
+                Err(Stop::Die(Die::from_error(&e)))
             }
-            Err(e) => Err(fatal(e.to_string())),
+            Err(e) => Err(Stop::Die(Die::from_error(&e))),
         }
     }
 }

@@ -68,7 +68,7 @@ fn dump(input: &mut dyn Read, out: &mut dyn Write, hash: HashKind) -> Result<(),
         1
     };
     let n = be32(&fanout[255 * 4..]);
-    let w = |e: std::io::Error| Die::Fatal(e.to_string());
+    let w = |e: std::io::Error| Die::from_error(&e);
 
     if version == 1 {
         let mut entry = vec![0u8; 4 + raw];

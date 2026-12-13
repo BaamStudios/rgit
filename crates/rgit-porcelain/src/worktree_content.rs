@@ -391,7 +391,7 @@ where
         index: Option<I>,
         order: Order,
     ) -> Result<Self> {
-        let cfg = conversion_config(config).map_err(|e| Error::fatal(e.to_string()))?;
+        let cfg = conversion_config(config).map_err(|e| Error::from_source(&e))?;
         let mut drivers = HashMap::new();
         for name in config.subsections("filter") {
             if let Some(d) = filter_driver(config, &name) {

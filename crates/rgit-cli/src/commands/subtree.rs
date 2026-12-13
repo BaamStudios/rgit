@@ -152,7 +152,7 @@ impl Subtree {
         let status = self
             .command(args)
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -162,7 +162,7 @@ impl Subtree {
             .command(args)
             .stdout(Stdio::from(std::io::stderr()))
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -173,7 +173,7 @@ impl Subtree {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -195,7 +195,7 @@ impl Subtree {
         } else {
             Stdio::inherit()
         });
-        let mut child = cmd.spawn().map_err(|e| Die::Fatal(e.to_string()))?;
+        let mut child = cmd.spawn().map_err(|e| Die::from_error(&e))?;
         if let Some(data) = input {
             use std::io::Write as _;
             if let Some(mut stdin) = child.stdin.take() {
@@ -204,7 +204,7 @@ impl Subtree {
         }
         let out = child
             .wait_with_output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok((out.status.code().unwrap_or(128), out.stdout))
     }
 
@@ -852,7 +852,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Some(p) if !p.is_empty() => p.trim_end_matches('/').to_string(),
         _ => return Err(die(msg::NO_PREFIX)),
     };
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let st = Subtree {
         opts,
         dir,

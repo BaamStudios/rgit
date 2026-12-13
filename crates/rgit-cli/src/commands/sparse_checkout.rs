@@ -133,7 +133,7 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
     }
     let root = root(repo)?;
     let lock = LockFile::acquire(&index_path, &repo.index_lock_options())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     // Sparse directories that stay outside the checkout stay as they are.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let si = crate::sparse_index::test_env()
@@ -224,7 +224,7 @@ fn lock_file(repo: &Repo) -> Result<LockFile, Die> {
     if let Some(dir) = path.parent() {
         let _ = rgit_fs::create_dir_all_shared(dir, repo.shared());
     }
-    LockFile::acquire(&path, &repo.index_lock_options()).map_err(|e| Die::Fatal(e.to_string()))
+    LockFile::acquire(&path, &repo.index_lock_options()).map_err(|e| Die::from_error(&e))
 }
 
 /// Updates the work tree for `data` and writes it as the new
@@ -238,8 +238,8 @@ fn write_patterns(
     let mut lock = lock_file(repo)?;
     let sparse = shared::parse(data, cone, shared::ignore_case(&repo.config));
     update_worktree(repo, &sparse, sparse_index)?;
-    lock.write_all(data).map_err(|e| Die::Fatal(e.to_string()))?;
-    lock.commit().map_err(|e| Die::Fatal(e.to_string()))?;
+    lock.write_all(data).map_err(|e| Die::from_error(&e))?;
+    lock.commit().map_err(|e| Die::from_error(&e))?;
     Ok(())
 }
 
@@ -249,8 +249,8 @@ pub fn init_for_clone(repo: &Repo) -> Result<Sparse, Die> {
     write_config(repo, true, true, None)?;
     let data = porcelain::DEFAULT_PATTERNS;
     let mut lock = lock_file(repo)?;
-    lock.write_all(data).map_err(|e| Die::Fatal(e.to_string()))?;
-    lock.commit().map_err(|e| Die::Fatal(e.to_string()))?;
+    lock.write_all(data).map_err(|e| Die::from_error(&e))?;
+    lock.commit().map_err(|e| Die::from_error(&e))?;
     Ok(shared::parse(data, true, shared::ignore_case(&repo.config)))
 }
 
@@ -428,7 +428,7 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
             &repo.config,
             repo.shared(),
         );
-        Die::Fatal(e.to_string())
+        Die::from_error(&e)
     })?;
     drop(index);
     if !add {

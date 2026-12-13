@@ -255,9 +255,9 @@ fn write_index(repo: &Repo, index: &Index) -> Result<(), Die> {
             if let Some(w) = e.warning() {
                 eprintln!("warning: {w}");
             }
-            Err(Die::Fatal(e.to_string()))
+            Err(Die::from_error(&e))
         }
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }
 
@@ -433,7 +433,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
             })?
         };
         let items = rgit_pathspec::parse_pathspec_file(&data, file_nul.get())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         split.paths = items
             .into_iter()
             .map(|p| String::from_utf8_lossy(&p).into_owned())
@@ -537,7 +537,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
                 ..Default::default()
             };
             let ps =
-                Pathspec::parse(&split.paths, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+                Pathspec::parse(&split.paths, &opts).map_err(|e| Die::from_error(&e))?;
             Some(ps.strip_gitlink_slashes(|p| {
                 index
                     .entries()
@@ -609,7 +609,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
         let mut tx = Transaction::new(&store);
         tx.push(update)
             .and_then(|()| tx.commit(&mut hooks))
-            .map_err(|e| Die::Error(e.to_string(), 1))?;
+            .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e))?;
     }
     // A reflog action in the environment (a script that calls reset) is
     // named in the message instead of the target.
@@ -624,7 +624,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
     let mut tx = Transaction::new(&store);
     tx.push(update)
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Error(e.to_string(), 1))?;
+        .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e))?;
     remove_branch_state(&repo.setup.git_dir, repo.hash);
     save_merge_autostash(ctx, &repo.setup.git_dir)?;
     if mode == HARD && !quiet {

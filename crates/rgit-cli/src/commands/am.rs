@@ -677,11 +677,11 @@ impl Host for Cli<'_> {
             None,
         )?);
         let result = rgit_merge::merge_trees(repo.odb(), base, head_tree, theirs, &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if result.tree == ObjectId::empty_tree(repo.hash) {
             repo.odb()
                 .write(ObjectKind::Tree, b"")
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         if let Err(f) = seq::two_way(&repo, *head_tree, result.tree, Some(&result), true) {
             return failed(f);

@@ -117,7 +117,7 @@ struct Child {
 
 impl Child {
     fn in_repo(ctx: &Context, repo: &Repo) -> Result<Child, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
         env.push(("GIT_DIR".into(), repo.setup.absolute_git_dir().into()));
@@ -129,7 +129,7 @@ impl Child {
     }
 
     fn in_worktree(ctx: &Context, admin: &Path, wt: &Path) -> Result<Child, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
         env.push(("GIT_DIR".into(), admin.into()));
@@ -162,7 +162,7 @@ impl Child {
         if quiet {
             c.stdout(Stdio::null());
         }
-        let status = c.status().map_err(|e| fatal(e.to_string()))?;
+        let status = c.status().map_err(|e| Die::from_error(&e))?;
         if status.success() {
             Ok(())
         } else {
@@ -737,7 +737,7 @@ fn copy_sparse_checkout(repo: &Repo, admin: &Path) -> Result<(), Die> {
     worktrees::copy_sparse_checkout(enabled, &crate::sparse::file_path(repo), admin).map_err(
         |(path, e)| {
             if path.ends_with("info") {
-                Die::Fatal(e.to_string())
+                Die::from_error(&e)
             } else {
                 fatal(format!("could not write '{}': {}", path.display(), strerror(&e)))
             }
@@ -929,7 +929,7 @@ fn parse_expire(v: Option<&str>) -> Result<Option<u64>, Die> {
     let Some(v) = v else { return Ok(None) };
     rgit_date::parse_expiry_date(v, &rgit_date::DateContext::from_env())
         .map(Some)
-        .map_err(|e| fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 // ------------------------------------------------------- lock / unlock

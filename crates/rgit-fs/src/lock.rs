@@ -161,36 +161,27 @@ impl LockHolder {
     }
 }
 
-static PERMISSION_FAILURES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
-static PERMISSION_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(unix)]
-fn record_permission_failure(lock_path: &Path) {
-    if let Ok(mut list) = PERMISSION_FAILURES.lock() {
-        list.push(lock_path.to_path_buf());
-        PERMISSION_FAILED.store(true, std::sync::atomic::Ordering::Release);
-    }
-}
-
 /// The lock files (as named when they were taken) whose
-/// `core.sharedRepository` permission bits could not be fixed since the
-/// last call. git says `error: cannot fix permission bits on <absolute
-/// lock path>` for each, before the message that reports the failure; the
-/// library cannot print, and the error that follows has often become text
-/// by then, so the command line asks for the failures when it prints an
-/// error. (A lock error also tells it itself: [`LockError::Io`] has
-/// `permission_fix_failed`.)
-pub fn take_permission_failures() -> Vec<PathBuf> {
-    if !PERMISSION_FAILED.load(std::sync::atomic::Ordering::Acquire) {
-        return Vec::new();
-    }
-    match PERMISSION_FAILURES.lock() {
-        Ok(mut list) => {
-            PERMISSION_FAILED.store(false, std::sync::atomic::Ordering::Release);
-            std::mem::take(&mut *list)
+/// `core.sharedRepository` permission bits could not be fixed, among the
+/// lock errors in the chain of `err` and its sources. git says `error:
+/// cannot fix permission bits on <absolute lock path>` for each, before
+/// the message that reports the failure; the library cannot print, so the
+/// command line asks the error it reports.
+pub fn permission_failures(err: &(dyn std::error::Error + 'static)) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(LockError::Io {
+            lock_path,
+            permission_fix_failed: true,
+            ..
+        }) = e.downcast_ref::<LockError>()
+        {
+            found.push(lock_path.clone());
         }
-        Err(_) => Vec::new(),
+        current = e.source();
     }
+    found
 }
 
 /// Failure to take a lock.
@@ -225,9 +216,8 @@ pub enum LockError {
         source: io::Error,
         /// The file was created but its `core.sharedRepository`
         /// permissions could not be set (it is removed again).
-        /// The failure was also recorded
-        /// ([`take_permission_failures`]) for the command line to print
-        /// git's `error: cannot fix permission bits on <lock path>` line.
+        /// Whether the permission bits could not be fixed
+        /// ([`permission_failures`]).
         permission_fix_failed: bool,
     },
 }
@@ -522,7 +512,6 @@ fn try_create(
             Ok(())
         };
         if let Err(e) = adjust() {
-            record_permission_failure(lock_path);
             drop(file);
             let _ = std::fs::remove_file(lock_path);
             registry::unregister(reg);

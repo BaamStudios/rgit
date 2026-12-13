@@ -450,6 +450,9 @@ pub struct Pruned {
     /// The lock of the reference could not be taken (what git prints after
     /// `error: cannot lock ref '<name>': `); nothing was pruned.
     pub lock_error: Option<String>,
+    /// With `lock_error`: the lock files whose permission bits could not
+    /// be fixed (`core.sharedRepository`).
+    pub lock_notes: Vec<std::path::PathBuf>,
     /// Entries that went (or would go, with `dry_run`).
     pub pruned: usize,
     /// Entries that stay.
@@ -507,6 +510,7 @@ pub fn prune(
             Ok(lock) => Some(lock),
             Err(e) => {
                 result.lock_error = Some(e.to_string());
+                result.lock_notes = rgit_fs::permission_failures(&e);
                 return result;
             }
         }

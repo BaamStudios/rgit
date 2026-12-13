@@ -238,7 +238,7 @@ impl Store {
 
     /// Write `oid` of the open pack as a loose object.
     fn write_loose(&self, repo: &Repo, oid: &ObjectId) -> Result<(), Die> {
-        let fatal = |e: rgit_odb::Error| Die::Fatal(e.to_string());
+        let fatal = |e: rgit_odb::Error| Die::from_error(&e);
         let Some(Known::Open {
             offset,
             len,
@@ -572,7 +572,7 @@ impl Store {
         let indexed = IndexedPack::from_parts(self.hash, open.entries, checksum, pack_len);
         let idx = indexed
             .index_bytes(IndexVersion::default())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let hex = checksum.to_hex();
         let pack_path = self.pack_dir.join(format!("pack-{hex}.pack"));
         let idx_path = self.pack_dir.join(format!("pack-{hex}.idx"));

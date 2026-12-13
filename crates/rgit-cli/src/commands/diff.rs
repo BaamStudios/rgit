@@ -258,7 +258,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         match repo.resolve("HEAD").and_then(|h| repo.peel_to(h, ObjectKind::Tree)) {
             Some(t) => t,
             None => rgit_hash::hash_object(repo.hash, "tree", b"")
-                .map_err(|e| Die::Fatal(e.to_string()))?,
+                .map_err(|e| Die::from_error(&e))?,
         }
     } else {
         ObjectId::null(repo.hash)
@@ -315,7 +315,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                         .any(|e| e.path() == &p.path[..] && e.flags.intent_to_add);
                     if ita && p.old.is_none() {
                         let empty = rgit_hash::hash_object(repo.hash, "blob", b"")
-                            .map_err(|e| Die::Fatal(e.to_string()))?;
+                            .map_err(|e| Die::from_error(&e))?;
                         let mode = p.new.as_ref().map_or(0o100644, |s| s.mode);
                         p.old = Some(collect::Side {
                             mode,
@@ -483,15 +483,11 @@ fn auto_refresh_index(repo: &Repo, known: &[Vec<u8>]) {
             Some(meta) => checker.check_stat(e, meta),
             None => checker.check(e),
         };
-        match status {
-            Ok(Status::StatOnly) => {
-                if let (Ok(Some(meta)), Some(entry)) = (checker.lstat(e.path()), index.entry_mut(pos)) {
-                    checker.refresh(entry, &meta);
-                    changed = true;
-                }
+        if let Ok(Status::StatOnly) = status {
+            if let (Ok(Some(meta)), Some(entry)) = (checker.lstat(e.path()), index.entry_mut(pos)) {
+                checker.refresh(entry, &meta);
+                changed = true;
             }
-            Ok(Status::Unchanged) if checker.is_racy(e) => changed = true,
-            _ => {}
         }
     }
     if !changed {
@@ -693,7 +689,7 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
             return Err(usage_exit(msg::NO_INDEX_USAGE.to_string()));
         }
         let parsed = rgit_pathspec::Pathspec::parse(specs, &rgit_pathspec::ParseOptions::default())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Some(parsed)
     };
     // Standard input and named pipes can be read only once.
@@ -703,7 +699,7 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
         match k {
             NoIndexKind::Stdin => {
                 std::io::Read::read_to_end(&mut std::io::stdin(), &mut data)
-                    .map_err(|e| Die::Fatal(e.to_string()))?;
+                    .map_err(|e| Die::from_error(&e))?;
             }
             NoIndexKind::Pipe => {
                 data = std::fs::read(p)
@@ -903,7 +899,7 @@ impl NoIndexWalk<'_> {
         };
         if let Ok(d) = data {
             s.oid = rgit_hash::hash_object(self.hash, "blob", &d)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         Ok(Some(s))
     }

@@ -313,7 +313,7 @@ impl Hasher<'_> {
                 Die::Fatal(msg::unable_to_add_to_database(source))
             }),
             _ => rgit_hash::hash_object(self.hash, self.kind.name(), data)
-                .map_err(|e| Die::Fatal(e.to_string())),
+                .map_err(|e| Die::from_error(&e)),
         }
     }
 }

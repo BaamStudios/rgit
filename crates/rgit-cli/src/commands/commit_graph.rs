@@ -269,7 +269,7 @@ fn run_write(ctx: &mut Context, argv: &[String], object_dir: Option<String>) -> 
     } else if stdin_packs.get() {
         let mut names = Vec::new();
         for line in std::io::stdin().lock().lines() {
-            let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+            let line = line.map_err(|e| Die::from_error(&e))?;
             names.push(line);
         }
         pack_commits(&odb, &dir, &names, show)?
@@ -297,7 +297,7 @@ fn run_write(ctx: &mut Context, argv: &[String], object_dir: Option<String>) -> 
             }
             Err(Die::Fatal(format!("unable to parse commit {hex}")))
         }
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }
 
@@ -309,7 +309,7 @@ fn read_stdin_commits(odb: &rgit_odb::ObjectDatabase, show: bool) -> Result<Vec<
     let mut p = show.then(|| rgit_progress::Progress::start_delayed(msg::COLLECTING_INPUT, 0, &crate::callbacks::meters(true)));
     let mut n = 0u64;
     for line in std::io::stdin().lock().lines() {
-        let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+        let line = line.map_err(|e| Die::from_error(&e))?;
         let text = line.trim_end_matches('\r');
         let id = match ObjectId::from_hex(hash, text.as_bytes()) {
             Ok(id) if text.len() == hash.hex_len() => id,

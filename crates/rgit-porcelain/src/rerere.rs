@@ -53,7 +53,7 @@ impl Rerere {
         let enabled = match repo.config.bool("rerere.enabled") {
             Ok(Some(b)) => b,
             Ok(None) => root.is_dir(),
-            Err(e) => return Err(Error::fatal(e.to_string())),
+            Err(e) => return Err(Error::from_source(&e)),
         };
         if !enabled {
             return Ok(None);

@@ -387,7 +387,7 @@ impl Plan {
             }
             Kind::Inherit(from) => {
                 let b = BranchConfig::from_config(config, &rgit_bstr::to_bytes(from))
-                    .map_err(|e| Error::fatal(e.to_string()))?;
+                    .map_err(|e| Error::from_source(&e))?;
                 let Some(remote) = b.remote else {
                     out.diagnostics
                         .push(Diagnostic::warning(msg::inherit_no_remote(from)));

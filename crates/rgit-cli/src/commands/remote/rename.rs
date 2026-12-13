@@ -302,7 +302,7 @@ fn delete_refs(repo: &Repo, remotes: &Remotes, remote: &Remote) -> Result<Vec<St
         }
         result
             .and_then(|()| tx.commit(&mut hooks))
-            .map_err(|e| Die::Error(e.to_string(), 1))?;
+            .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e))?;
     }
     Ok(kept)
 }

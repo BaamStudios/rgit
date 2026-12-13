@@ -106,7 +106,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The index must be writable (git's dry-run `add` takes its lock).
     match rgit_fs::LockFile::acquire(sup.repo.index_path(), &sup.repo.index_lock_options()) {
         Ok(lock) => lock.rollback(),
-        Err(e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) => return Err(Die::from_error(&e)),
     }
 
     // Ignored paths: ask `add`.
@@ -125,7 +125,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .git(&dry)?
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     if !out.status.success() {
         use std::io::Write as _;
         let _ = std::io::stderr().write_all(&out.stderr);

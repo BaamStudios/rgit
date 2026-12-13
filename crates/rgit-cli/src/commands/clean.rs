@@ -614,7 +614,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let require_force = repo
         .config
         .bool("clean.requireforce")
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .unwrap_or(true);
     if require_force && force.get() == 0 && !dry_run.get() && !interactive.get() {
         return Err(Die::Fatal(msg::REQUIRE_FORCE.to_string()));
@@ -637,7 +637,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         vec![".".to_string()]
     };
     let pathspec =
-        Pathspec::parse(&spec_args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        Pathspec::parse(&spec_args, &opts).map_err(|e| Die::from_error(&e))?;
 
     let mut ex = if no_ignore.get() {
         let mut ex = Excludes::new(work_tree.clone());

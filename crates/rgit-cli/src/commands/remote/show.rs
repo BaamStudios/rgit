@@ -33,7 +33,7 @@ pub fn show(ctx: &mut Context, argv: &[String], verbose: bool) -> CmdResult {
     let repo = Repo::open(ctx)?;
     let remotes = repo.remotes()?;
     let local = crate::odb_env::local_repo(&repo.setup, repo.config.clone(), crate::callbacks::stderr_sink())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let revs = Revs::new(ctx, &repo.setup)?;
     for name in &args {
         let remote = repo.remote(&remotes, name)?;
@@ -335,7 +335,7 @@ fn push_status(
         upstream: None,
     };
     let specs = if remote.push.items.is_empty() {
-        RefspecSet::parse([":"], Direction::Push).map_err(|e| Die::Fatal(e.to_string()))?
+        RefspecSet::parse([":"], Direction::Push).map_err(|e| Die::from_error(&e))?
     } else {
         remote.push.clone()
     };
@@ -388,7 +388,7 @@ pub fn prune(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let repo = Repo::open(ctx)?;
     let remotes = repo.remotes()?;
     let local = crate::odb_env::local_repo(&repo.setup, repo.config.clone(), crate::callbacks::stderr_sink())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     for name in &args {
         let remote = repo.remote(&remotes, name)?;
         let refs = repo.query(ctx, &remote)?;

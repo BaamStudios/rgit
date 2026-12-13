@@ -150,7 +150,7 @@ fn read_patches(
     paths: &[String],
     opts: &Options,
 ) -> Result<Vec<Patch>, Die> {
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut args: Vec<String> = [
         "log",
         "--no-color",
@@ -182,7 +182,7 @@ fn read_patches(
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let parsed = if out.status.success() {
         patches::parse(&out.stdout)
     } else {

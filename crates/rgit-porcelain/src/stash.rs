@@ -932,14 +932,10 @@ pub fn keep_new(
             .filter(|e| e.mode.0 == mode && e.id == id)
             .cloned();
         let entry = keep.unwrap_or_else(|| Entry::new(path, Stage::MERGED, Mode(mode), id));
-        index
-            .add(entry, opts)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+        index.add(entry, opts).map_err(|e| Error::from_source(&e))?;
     }
     for e in added {
-        index
-            .add(e, opts)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+        index.add(e, opts).map_err(|e| Error::from_source(&e))?;
     }
     index.set_cache_tree(None);
     Ok(index)

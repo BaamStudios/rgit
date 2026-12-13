@@ -968,7 +968,7 @@ impl Options {
                         o.encoding = Some(v.to_string());
                     } else if let Some(v) = a.strip_prefix("--date=") {
                         o.date_mode = rgit_date::parse_date_mode(v, false)
-                            .map_err(|e| Die::Fatal(e.to_string()))?;
+                            .map_err(|e| Die::from_error(&e))?;
                         o.date_given = true;
                     } else if let Some(v) = a.strip_prefix("--decorate=") {
                         o.decorate = Some(match v {
@@ -1258,7 +1258,7 @@ impl Options {
             && let Ok(Some(v)) = config.string("log.date")
         {
             self.date_mode = rgit_date::parse_date_mode(&v.to_string(), false)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         Ok(())
     }

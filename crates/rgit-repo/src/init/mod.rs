@@ -96,16 +96,16 @@ pub struct Outcome {
 #[derive(Debug, thiserror::Error)]
 pub enum InitError {
     /// A repository or setup problem.
-    #[error(transparent)]
+    #[error("{0}")]
     Repo(#[from] Error),
     /// Reading configuration failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Config(#[from] rgit_config::Error),
     /// Writing the configuration file failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Write(#[from] rgit_config::WriteError),
     /// `core.sharedRepository` is invalid.
-    #[error(transparent)]
+    #[error("{0}")]
     Shared(#[from] SharedRepositoryError),
     /// Anything else: `fatal: <message>`.
     #[error("{0}")]

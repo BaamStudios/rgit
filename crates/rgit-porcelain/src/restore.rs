@@ -184,7 +184,7 @@ fn add_entry(index: &mut Index, e: Entry, paths: PathOptions) -> Result<(), Erro
                 ..Default::default()
             },
         )
-        .map_err(|err| Error::fatal(err.to_string()))
+        .map_err(|err| Error::from_source(&err))
 }
 
 fn is_unlink_old(e: &rgit_unpack::CheckoutError) -> bool {

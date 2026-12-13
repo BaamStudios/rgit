@@ -265,7 +265,7 @@ impl PackOptions {
         }
         if let Some(v) = config
             .ulong("core.bigfilethreshold")
-            .map_err(|e| Error::fatal(e.to_string()))?
+            .map_err(|e| Error::from_source(&e))?
         {
             write.big_file_threshold = v;
         }
@@ -347,7 +347,7 @@ pub fn write_cruft_packs(
     for checksum in &names {
         let base = pack_dir.join(format!("pack-{}", checksum.to_hex()));
         let index = rgit_pack::PackIndex::open(base.with_extension("idx"), hash)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::from_source(&e))?;
         // The index lists the objects sorted, as `.mtimes` wants them.
         let times: Vec<u32> = (0..index.len())
             .map(|pos| {
@@ -468,7 +468,7 @@ fn write_packs_any(
                 let out = std::io::BufWriter::with_capacity(1 << 16, tmp.file_mut());
                 let (summary, mut out) =
                     pw::write_pack(out, hash, objects, odb, &packs, &opts.write)
-                        .map_err(|e| Error::fatal(e.to_string()))?;
+                        .map_err(|e| Error::from_source(&e))?;
                 out.flush().map_err(|e| io_fatal(&tmp_path, e))?;
                 summaries.push(summary);
             }
@@ -483,7 +483,7 @@ fn write_packs_any(
             };
             let written =
                 pw::write_pack_files(&mut open, hash, objects, odb, &packs, &opts.write, limit)
-                    .map_err(|e| Error::fatal(e.to_string()))?;
+                    .map_err(|e| Error::from_source(&e))?;
             for (summary, file) in written {
                 file.sync_all().map_err(|e| io_fatal(pack_dir, e))?;
                 summaries.push(summary);
@@ -517,9 +517,7 @@ fn install_pack(
         // missing `.rev` is added (`pack.writeReverseIndex`).
         drop(tmp);
         if opts.rev && !with("rev").exists() {
-            let bytes = indexed
-                .rev_bytes()
-                .map_err(|e| Error::fatal(e.to_string()))?;
+            let bytes = indexed.rev_bytes().map_err(|e| Error::from_source(&e))?;
             write_file(&with("rev"), "tmp_rev_", &bytes, opts.shared)?;
         }
         return Ok(checksum);
@@ -527,14 +525,12 @@ fn install_pack(
     tmp.persist(with("pack"))
         .map_err(|e| io_fatal(&with("pack"), e))?;
     if opts.rev {
-        let bytes = indexed
-            .rev_bytes()
-            .map_err(|e| Error::fatal(e.to_string()))?;
+        let bytes = indexed.rev_bytes().map_err(|e| Error::from_source(&e))?;
         write_file(&with("rev"), "tmp_rev_", &bytes, opts.shared)?;
     }
     let bytes = indexed
         .index_bytes(opts.idx_version)
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     write_file(&with("idx"), "tmp_idx_", &bytes, opts.shared)?;
     Ok(checksum)
 }
@@ -570,20 +566,20 @@ pub fn loosen(odb: &ObjectDatabase, id: &ObjectId, mtime: u64) -> Result<(), Err
         // Large objects are copied as a stream.
         let mut r = odb
             .stream(id)
-            .map_err(|e| Error::fatal(e.to_string()))?
+            .map_err(|e| Error::from_source(&e))?
             .ok_or_else(|| Error::fatal(msg::unable_to_read(&id.to_hex())))?;
         let (kind, size) = (r.kind(), r.size());
         loose
             .write_stream(kind, size, &mut r)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::from_source(&e))?;
     } else {
         let o = odb
             .read(id)
-            .map_err(|e| Error::fatal(e.to_string()))?
+            .map_err(|e| Error::from_source(&e))?
             .ok_or_else(|| Error::fatal(msg::unable_to_read(&id.to_hex())))?;
         loose
             .write(o.kind, &o.data)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::from_source(&e))?;
     }
     let path = loose.path_of(id);
     let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime);

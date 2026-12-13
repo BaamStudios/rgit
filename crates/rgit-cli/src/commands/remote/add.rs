@@ -134,7 +134,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             )
             .and_then(|()| tx.commit(&mut hooks));
         if let Err(e) = r {
-            return Err(Die::Error(e.to_string(), 1));
+            return Err(Die::Error(e.to_string(), 1).noted_by(&e));
         }
     }
     Ok(0)

@@ -33,11 +33,11 @@ use rgit_porcelain::ls_remote::Entry;
 /// value for ...` before the fatal line).
 pub(crate) fn remote_config_die(e: rgit_remote::RemoteError) -> Die {
     let rgit_remote::RemoteError::Config(c) = &e else {
-        return Die::Fatal(e.to_string());
+        return Die::from_error(&e);
     };
     let mut lines = c.report();
     let Some((_, last)) = lines.pop() else {
-        return Die::Fatal(e.to_string());
+        return Die::from_error(&e);
     };
     for (level, line) in lines {
         eprintln!("{} {line}", level.prefix());
@@ -141,7 +141,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         (None, Some(dir)) => current_branch(dir)
             .map(|b| BranchConfig::from_config(&config, &b))
             .transpose()
-            .map_err(|e| Die::Fatal(e.to_string()))?
+            .map_err(|e| Die::from_error(&e))?
             .and_then(|b| b.remote),
         _ => None,
     };
@@ -153,7 +153,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let remote = remotes
         .get(&name, git_dir.as_deref())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     if setup.is_none() {
         // Keys are in reverse command-line order; git names the first
         // offending one as given.

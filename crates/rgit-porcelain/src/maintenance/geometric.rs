@@ -183,8 +183,8 @@ impl Geometric {
                     }
                 }
             }
-            let described = rgit_pack::write::describe(odb, kind, &ids)
-                .map_err(|e| Error::fatal(e.to_string()))?;
+            let described =
+                rgit_pack::write::describe(odb, kind, &ids).map_err(|e| Error::from_source(&e))?;
             let ordered = rgit_pack::write::pack_order(
                 &described,
                 &rgit_pack::write::tag_targets(odb, &described),

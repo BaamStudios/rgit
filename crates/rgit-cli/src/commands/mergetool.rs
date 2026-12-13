@@ -266,7 +266,7 @@ impl Mergetool<'_> {
         let out = cmd
             .stderr(std::process::Stdio::inherit())
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         Ok(text.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect())
     }
@@ -654,7 +654,7 @@ impl TempNames {
         let name = |kind: &str| format!("{stem}_{kind}_{pid}{ext}");
         let backup = format!("./{dir}{}", name("BACKUP"));
         if to_temp {
-            let d = tools::make_temp_dir("git-mergetool-").map_err(|e| Die::Fatal(e.to_string()))?;
+            let d = tools::make_temp_dir("git-mergetool-").map_err(|e| Die::from_error(&e))?;
             let at = |kind: &str| rgit_fs::path::join(&d, name(kind)).to_string_lossy().into_owned();
             return Ok(TempNames {
                 merged: path.to_owned(),

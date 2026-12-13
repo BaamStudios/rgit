@@ -201,7 +201,7 @@ impl Super {
             {
                 Ok(())
             }
-            Err(e) => Err(Die::Fatal(e.to_string())),
+            Err(e) => Err(Die::from_error(&e)),
         }
     }
 
@@ -255,7 +255,7 @@ impl Super {
             globals: repository::pathspec_globals(&self.ctx),
             ..Default::default()
         };
-        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))?;
         Ok(crate::diff::without_index_gitlink_slashes(&self.repo, ps))
     }
 
@@ -414,7 +414,7 @@ impl Super {
         let chosen = match chosen {
             Some(c) => c,
             None => rgit_hash::hash_object(self.hash(), "blob", name.as_bytes())
-                .map_err(|e| Die::Fatal(e.to_string()))?
+                .map_err(|e| Die::from_error(&e))?
                 .to_string(),
         };
         let value = self.relative_module_dir(&chosen);
@@ -460,7 +460,7 @@ impl Super {
 
     /// A child process of this binary running in the superproject.
     pub fn git(&self, args: &[&str]) -> Result<Command, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut cmd = Command::new(exe);
         let mut env = self.ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
@@ -475,7 +475,7 @@ impl Super {
     /// A child process of this binary running in the submodule work tree
     /// `dir` (absolute, or relative to the top of the superproject).
     pub fn sub_git(&self, dir: &Path, args: &[&str]) -> Result<Command, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut cmd = Command::new(exe);
         self.sub_env(&mut cmd);
         cmd.raw_args(args).current_dir(self.work_tree.join_git(dir));
@@ -567,7 +567,7 @@ pub fn sub_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
 pub fn run_status(cmd: &mut Command) -> Result<i32, Die> {
     use std::io::Write as _;
     let _ = rgit_fs::stdio::stdout().flush();
-    let status = cmd.status().map_err(|e| Die::Fatal(e.to_string()))?;
+    let status = cmd.status().map_err(|e| Die::from_error(&e))?;
     // A child killed by SIGPIPE: our output goes to the same closed pipe;
     // end quietly with the same status.
     #[cfg(unix)]

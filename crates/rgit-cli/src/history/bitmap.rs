@@ -572,7 +572,7 @@ pub fn test_bitmap(
             &mut none,
             &mut bit_of,
         )
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let total = walked.count() as u64;
     let show =
         crate::callbacks::stderr_is_terminal() || std::env::var_os("GIT_PROGRESS_DELAY").is_some();

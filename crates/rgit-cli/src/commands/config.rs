@@ -334,12 +334,14 @@ fn wrong_args(n: usize, min: usize, max: usize) -> Result<(), Die> {
     Ok(())
 }
 
-fn print_report(lines: &[(Level, String)]) {
+fn print_report(lines: &[(Level, String)], notes: &[std::path::PathBuf]) {
     let mut err = crate::argv::stderr();
+    let mut notes = notes.to_vec();
     for (level, m) in lines {
         // A lock whose permission bits could not be fixed: git says so
         // (with the absolute path) before the line.
-        let m = crate::argv::permission_notes(m.clone());
+        let m = crate::argv::permission_notes(&notes, m.clone());
+        notes.clear();
         let _ = writeln!(err, "{} {m}", level.prefix());
     }
 }
@@ -839,7 +841,7 @@ fn current_branch(git_dir: &Path) -> Option<BString> {
 
 /// A `--blob` that cannot be read: git's two lines, exit 128.
 fn blob_error(m: String) -> Die {
-    print_report(&[(Level::Error, m), (Level::Fatal, msg::ERROR_PROCESSING.into())]);
+    print_report(&[(Level::Error, m), (Level::Fatal, msg::ERROR_PROCESSING.into())], &[]);
     Die::Exit(128)
 }
 
@@ -1112,8 +1114,8 @@ impl<'o> Cmd<'o> {
                         .map(|(l, m)| (if l == Level::Fatal { Level::Error } else { l }, m))
                         .collect();
                     lines.push((Level::Fatal, msg::ERROR_PROCESSING.into()));
-                    print_report(&lines);
-                    return Err(Die::Exit(128));
+                    print_report(&lines, &[]);
+                return Err(Die::Exit(128));
                 }
                 Ok(())
             }
@@ -1153,7 +1155,7 @@ impl<'o> Cmd<'o> {
                 if strict && !bad_command_line {
                     self.print_entries(set.entries());
                 }
-                print_report(&report);
+                print_report(&report, &[]);
                 Err(Die::Exit(128))
             }
         }
@@ -1251,7 +1253,7 @@ impl<'o> Cmd<'o> {
         } else {
             let key = match rgit_config::key::canonicalize(rgit_bstr::to_bytes(name)) {
                 Ok(k) => k,
-                Err(e) => return Err(Die::Error(e.to_string(), 1)),
+                Err(e) => return Err(Die::Error(e.to_string(), 1).noted_by(&e)),
             };
             Box::new(move |n: &BStr| n == key.as_bstr())
         };
@@ -1717,15 +1719,15 @@ fn value_error(e: &Entry, err: Bad) -> Die {
         }
     };
     if err.kind == rgit_config::ValueErrorKind::Missing {
-        eprintln!("error: {err}");
+        eprintln!("error: {}", crate::argv::noted(&err, err.to_string()));
         return Die::Fatal(msg::bad_config_line(e.line, &e.source.origin.describe()));
     }
-    Die::Fatal(err.to_string())
+    Die::from_error(&err)
 }
 
 
 fn report_write_error(e: &WriteError, lines: Vec<(Level, String)>) -> Die {
-    print_report(&lines);
+    print_report(&lines, &rgit_fs::permission_failures(e));
     let code = if lines.last().is_some_and(|(l, _)| *l == Level::Fatal) {
         128
     } else {

@@ -439,7 +439,7 @@ fn check_gitmodules(
 ) -> Result<(), Die> {
     let idx = indexed.index_bytes(IndexVersion::default()).map_err(fail)?;
     let data = std::fs::read(pack_file).map_err(|e| Die::Fatal(m::cannot_create(pack_file, &e)))?;
-    let pack = rgit_pack::Pack::from_bytes(idx, data, pack_file, hash).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pack = rgit_pack::Pack::from_bytes(idx, data, pack_file, hash).map_err(|e| Die::from_error(&e))?;
     let mut cache = rgit_pack::DeltaBaseCache::default();
     let mut failed = false;
     for id in ids.iter().filter(|id| !checks.settings.skip.contains(id)) {
@@ -482,7 +482,7 @@ fn fail(e: ip::Error) -> Die {
     for line in e.errors_before() {
         eprintln!("error: {line}");
     }
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// `x.pack` -> `x.<ext>`; `None` if `name` does not end in `.pack`.
@@ -630,7 +630,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let cannot = || Die::Fatal(m::cannot_open_index(Path::new(name)));
         let data = std::fs::read(name).map_err(|_| cannot())?;
         if let Err(e) = rgit_pack::PackIndex::from_bytes(data.clone(), name, hash) {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
             return Err(cannot());
         }
         if args.index_version.is_none() {
@@ -674,7 +674,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.compression_level = compression;
     opts.big_file_threshold = cfg
         .ulong("core.bigfilethreshold")
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .unwrap_or(rgit_odb::DEFAULT_BIG_FILE_THRESHOLD);
     // Data after the pack on a pipe belongs to the caller and is passed
     // on to stdout; in a regular file it is junk.
@@ -881,7 +881,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// `--verify-stat[-only]`: the object list (with `list`) and the
 /// histogram of delta chain lengths, in pack order like git.
 fn print_stats(pack: &Path, hash: HashKind, indexed: &IndexedPack, list: bool) -> Result<(), Die> {
-    let data = rgit_pack::PackData::open(pack, hash).map_err(|e| Die::Fatal(e.to_string()))?;
+    let data = rgit_pack::PackData::open(pack, hash).map_err(|e| Die::from_error(&e))?;
     let objects = indexed.objects();
     let by_offset: HashMap<u64, usize> = objects.iter().enumerate().map(|(i, o)| (o.offset, i)).collect();
     let by_id: HashMap<ObjectId, usize> = objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
@@ -889,7 +889,7 @@ fn print_stats(pack: &Path, hash: HashKind, indexed: &IndexedPack, list: bool) -
     let mut size = Vec::with_capacity(objects.len());
     let mut base: Vec<Option<usize>> = Vec::with_capacity(objects.len());
     for o in objects {
-        let h = data.entry_header(o.offset).map_err(|e| Die::Fatal(e.to_string()))?;
+        let h = data.entry_header(o.offset).map_err(|e| Die::from_error(&e))?;
         size.push(h.size);
         base.push(match h.kind {
             rgit_pack::EntryKind::Base(_) => None,

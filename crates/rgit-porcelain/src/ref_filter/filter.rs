@@ -447,7 +447,7 @@ impl<'a, O: RefObjects + ?Sized> Select<'a, O> {
             prefix: String::new(),
             include_root_refs: selection.include_root_refs,
         };
-        let refs = store.refs(&opts).map_err(|e| Error::fatal(e.to_string()))?;
+        let refs = store.refs(&opts).map_err(|e| Error::from_source(&e))?;
         Ok(Select {
             refs,
             selection,
@@ -470,7 +470,7 @@ impl<O: RefObjects + ?Sized> Iterator for Select<'_, O> {
         loop {
             let entry = match self.refs.next()? {
                 Ok(e) => e,
-                Err(e) => return Some(Err(Error::fatal(e.to_string()))),
+                Err(e) => return Some(Err(Error::from_source(&e))),
             };
             let r = match entry {
                 rgit_refs::IterItem::Ref(r) => r,

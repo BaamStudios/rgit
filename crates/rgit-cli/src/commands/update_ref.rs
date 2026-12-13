@@ -123,7 +123,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .push(update)
             .and_then(|()| tx.commit(&mut hooks))
             .map(|()| 0)
-            .map_err(|e| Die::Error(e.to_string(), 1));
+            .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e));
     }
     let new = revs.resolve(&args[1])
         .ok_or_else(|| Die::Fatal(msg::not_valid_sha1(&args[1])))?;
@@ -143,7 +143,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     tx.push(update)
         .and_then(|()| tx.commit(&mut hooks))
         .map(|()| 0)
-        .map_err(|e| Die::Fatal(msg::update_ref_failed(name, &e.to_string())))
+        .map_err(|e| Die::Fatal(msg::update_ref_failed(name, &e.to_string())).noted_by(&e))
 }
 
 /// The session's report on standard output and standard error.

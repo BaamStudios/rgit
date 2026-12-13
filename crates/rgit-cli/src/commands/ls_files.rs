@@ -796,7 +796,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         globals: repository::pathspec_globals(ctx),
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::from_error(&e))?;
     let pathspec = pathspec.strip_gitlink_slashes(|p| {
         entries
             .iter()
@@ -894,7 +894,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let implicit_spec;
         let spec = if lister.implicit {
             implicit_spec =
-                Pathspec::parse(["."], &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+                Pathspec::parse(["."], &opts).map_err(|e| Die::from_error(&e))?;
             Some(&implicit_spec)
         } else if lister.pathspec.is_empty() {
             None
@@ -1018,7 +1018,7 @@ fn with_submodules(ctx: &Context, repo: &Repo, entries: Vec<Entry>) -> Result<Ve
         // The submodule's configuration is read for real (as git does).
         sub.config
             .bool("index.sparse")
-            .map_err(|err| Die::Fatal(err.to_string()))?;
+            .map_err(|err| Die::from_error(&err))?;
         let (sub_index, _) = sub.read_index()?;
         let nested = with_submodules(ctx, &sub, sub_index.entries().to_vec())?;
         for n in nested {

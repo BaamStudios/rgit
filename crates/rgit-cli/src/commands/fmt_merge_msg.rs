@@ -76,7 +76,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let mut v = Vec::new();
             std::io::stdin()
                 .read_to_end(&mut v)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             v
         }
     };

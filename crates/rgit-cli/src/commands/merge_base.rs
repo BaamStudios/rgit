@@ -58,7 +58,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     revs.use_commit_graph(&setup);
     if mode == FORK_POINT {
         let (full, commit) = revs.with_resolver(|r| {
-            let dwim = r.dwim_ref(&args[0]).map_err(|e| Die::Fatal(e.to_string()))?;
+            let dwim = r.dwim_ref(&args[0]).map_err(|e| Die::from_error(&e))?;
             if dwim.count == 0 {
                 return Err(Die::Fatal(msg::no_such_ref(&args[0])));
             }
@@ -84,7 +84,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         for a in &args {
             commits.push(commit_arg(r, a)?);
         }
-        let lookup = |e: RevError| Die::Fatal(e.to_string());
+        let lookup = |e: RevError| Die::from_error(&e);
         let (found, print_all) = match mode {
             IS_ANCESTOR => {
                 let yes = r.is_ancestor(&commits[0], &commits[1]).map_err(lookup)?;
@@ -140,7 +140,7 @@ fn commit_arg(r: &Resolver<'_>, name: &str) -> Result<ObjectId, Die> {
         }
         Err(e) => {
             print_diags(r);
-            return Err(Die::Fatal(e.to_string()));
+            return Err(Die::from_error(&e));
         }
     };
     print_diags(r);
@@ -150,6 +150,6 @@ fn commit_arg(r: &Resolver<'_>, name: &str) -> Result<ObjectId, Die> {
             print_diags(r);
             Err(Die::Fatal(msg::not_a_valid_commit(name)))
         }
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }

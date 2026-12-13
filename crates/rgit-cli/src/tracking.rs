@@ -111,7 +111,7 @@ pub fn auto_setup(config: &ConfigSet) -> Result<AutoSetup, Die> {
     use rgit_porcelain::tracking::AutoSetupError;
     match AutoSetup::from_config(config) {
         Ok(a) => Ok(a),
-        Err(AutoSetupError::Merge(err)) => Err(Die::Fatal(err.to_string())),
+        Err(AutoSetupError::Merge(err)) => Err(Die::from_error(&err)),
         Err(AutoSetupError::Rebase(e)) => {
             match e.string() {
                 Ok(_) => eprintln!("error: {}", msg::malformed_auto_setup_rebase()),
@@ -142,7 +142,7 @@ impl Repo<'_> {
     }
 
     fn remotes(&self) -> Result<Remotes, Die> {
-        Remotes::from_config(self.config).map_err(|e| Die::Fatal(e.to_string()))
+        Remotes::from_config(self.config).map_err(|e| Die::from_error(&e))
     }
 
     fn ref_exists(&self, full: &str) -> bool {
@@ -192,9 +192,9 @@ pub fn die(e: rgit_porcelain::tracking::TrackingError, config: &ConfigSet) -> Di
             crate::repo_objects::print_diagnostics(&warnings);
             Die::Fatal(crate::messages::branch::not_valid_object_name(&start))
         }
-        E::Transaction(e) => Die::Fatal(e.to_string()),
+        E::Transaction(e) => Die::from_error(&e),
         E::Other(e) => crate::repo_objects::die(e),
-        _ => Die::Fatal(e.to_string()),
+        _ => Die::from_error(&e),
     }
 }
 
@@ -214,7 +214,7 @@ pub fn plan(
     let dwim = repo
         .revs
         .with_resolver(|r| r.dwim_ref(start))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     rgit_porcelain::tracking::plan(
         repo.config,
         &repo.setup.git_dir,

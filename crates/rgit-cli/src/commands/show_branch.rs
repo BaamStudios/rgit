@@ -430,7 +430,7 @@ impl Env<'_, '_> {
                 prefix: "refs/".to_owned(),
                 include_root_refs: false,
             })
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(items
             .into_iter()
             .filter_map(|i| match i {
@@ -471,7 +471,7 @@ fn show_branch(env: &Env<'_, '_>, opts: &Options, args: &[String]) -> CmdResult 
             let dwim = env
                 .r
                 .dwim_ref(a)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if dwim.count == 0 {
                 return Err(Die::Fatal(msg::no_such_ref(a)));
             }

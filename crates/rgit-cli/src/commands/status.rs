@@ -409,7 +409,7 @@ const F_SHORT: i32 = 2;
 const F_PORCELAIN: i32 = 3;
 
 fn config_bool(repo: &Repo, key: &str) -> Result<Option<bool>, Die> {
-    repo.config.bool(key).map_err(|e| Die::Fatal(e.to_string()))
+    repo.config.bool(key).map_err(|e| Die::from_error(&e))
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -603,7 +603,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         implicit_base: rgit_pathspec::ImplicitBase::Top,
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::from_error(&e))?;
     let pathspec = crate::diff::without_index_gitlink_slashes(&repo, pathspec);
     let attr_tree = crate::attributes::PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
     let stash_count = if show_stash { stash_entries(&mut repo) } else { 0 };
@@ -1206,7 +1206,7 @@ fn worktree_renames(
             }
         };
         let oid = rgit_hash::hash_object(repo.hash, "blob", &data)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(Some((oid, data)))
     };
     rgit_porcelain::status::renames::worktree(changes, core, |id| blob_data(repo, id), read)

@@ -336,20 +336,17 @@ impl<'c> Sequencer<'c> {
         let head = head_commit(&mut repo);
         // The directory keeps what the umask gives; `head` and `todo` in it
         // get the shared permissions (as in git).
-        std::fs::create_dir_all(self.dir()).map_err(|e| Die::Fatal(e.to_string()))?;
+        std::fs::create_dir_all(self.dir()).map_err(|e| Die::from_error(&e))?;
         if let Some(h) = head {
             let hex = format!("{}\n", h.to_hex());
             let path = self.dir().join("head");
-            std::fs::write(&path, &hex).map_err(|e| Die::Fatal(e.to_string()))?;
-            self.shared
-                .apply(&path)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+            std::fs::write(&path, &hex).map_err(|e| Die::from_error(&e))?;
+            self.shared.apply(&path).map_err(|e| Die::from_error(&e))?;
         }
         self.write_todo(&items)?;
         let opts_file = self.opts.to_file();
         if opts_file.lines().count() > 1 {
-            std::fs::write(self.dir().join("opts"), opts_file)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+            std::fs::write(self.dir().join("opts"), opts_file).map_err(|e| Die::from_error(&e))?;
         }
         self.write_abort_safety(head)?;
         self.run_todo(items)
@@ -376,12 +373,11 @@ impl<'c> Sequencer<'c> {
     }
 
     fn write_todo(&self, items: &[Item]) -> Result<(), Die> {
-        engine::write_pick_todo(&self.dir(), items, self.shared)
-            .map_err(|e| Die::Fatal(e.to_string()))
+        engine::write_pick_todo(&self.dir(), items, self.shared).map_err(|e| Die::from_error(&e))
     }
 
     fn write_abort_safety(&self, head: Option<ObjectId>) -> Result<(), Die> {
-        engine::write_abort_safety(&self.dir(), head).map_err(|e| Die::Fatal(e.to_string()))
+        engine::write_abort_safety(&self.dir(), head).map_err(|e| Die::from_error(&e))
     }
 
     /// Applies the items one after the other through the shared loop
@@ -436,14 +432,14 @@ impl<'c> Sequencer<'c> {
     /// Runs `git commit` with `args`.
     fn run_commit(&self, args: &[String], env: &[(String, String)]) -> Result<i32, Fail> {
         let _ = rgit_fs::stdio::stdout().flush();
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Fail::Die(Die::from_error(&e)))?;
         let status = std::process::Command::new(exe)
             .raw_arg("commit")
             .raw_args(args)
             .envs(self.ctx.child_env())
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .status()
-            .map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
+            .map_err(|e| Fail::Die(Die::from_error(&e)))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -999,7 +995,7 @@ impl pick::PickHost for PickCli<'_, '_> {
             return Ok(Some(message));
         }
         let editmsg = self.seq.path("COMMIT_EDITMSG");
-        std::fs::write(&editmsg, &message).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
+        std::fs::write(&editmsg, &message).map_err(|e| Fail::Die(Die::from_error(&e)))?;
         let shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
         let shown = shown.to_string_lossy().into_owned();
         let mut o = RunOptions::with_args([shown.as_str(), "message"]);
@@ -1010,7 +1006,7 @@ impl pick::PickHost for PickCli<'_, '_> {
             return Ok(None);
         }
         Ok(Some(
-            std::fs::read(&editmsg).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?,
+            std::fs::read(&editmsg).map_err(|e| Fail::Die(Die::from_error(&e)))?,
         ))
     }
 
@@ -1204,7 +1200,7 @@ pub(crate) fn merge_with(
         for line in e.collect_errors().into_iter().flatten() {
             eprintln!("error: {line}");
         }
-        Fail::Die(Die::Fatal(e.to_string()))
+        Fail::Die(Die::from_error(&e))
     })
 }
 
@@ -1241,6 +1237,14 @@ pub(crate) fn print_die(e: Die) {
             o.emit();
         }
         Die::Exit(_) => {}
+        Die::Noted { notes, inner } => match *inner {
+            Die::Fatal(m) => print_die(Die::Fatal(crate::argv::permission_notes(&notes, m))),
+            Die::Error(m, c) => print_die(Die::Error(crate::argv::permission_notes(&notes, m), c)),
+            other => {
+                crate::argv::permission_notes(&notes, String::new());
+                print_die(other);
+            }
+        },
     }
 }
 
@@ -1356,7 +1360,7 @@ pub(crate) fn update_head(
     let mut tx = Transaction::new(&store);
     tx.push(update.message(message.to_owned()))
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// Moves the index and work tree from the tree `old` to `new` (a two-way

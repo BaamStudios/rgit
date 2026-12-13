@@ -220,7 +220,7 @@ fn merge(
         opts.path_merge = Some(pm);
     }
     rgit_merge::merge_trees(repo.odb(), &base, &ours, &theirs, &opts)
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// The command line's side of [`rgit_porcelain::stash::apply`].
@@ -401,7 +401,7 @@ fn checkout_result(
     if !result.clean {
         let entries = result
             .index_entries(repo.odb())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         for c in &result.conflicts {
             index.remove_path(&c.path);
         }
@@ -417,7 +417,7 @@ fn checkout_result(
                             ..Default::default()
                         },
                     )
-                    .map_err(|e| Die::Fatal(e.to_string()))?;
+                    .map_err(|e| Die::from_error(&e))?;
             }
         }
     }
@@ -455,7 +455,7 @@ fn restore_untracked(repo: &Repo, u: ObjectId) -> Result<bool, Die> {
                         ..Default::default()
                     },
                 )
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         let conv = crate::convert::Converter::checkout(repo, &index)?;
         let symlinks = repo.config.bool("core.symlinks").ok().flatten().unwrap_or(true);

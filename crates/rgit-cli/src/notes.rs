@@ -63,7 +63,7 @@ pub fn load(repo: &mut Repo, name: &str, writable: bool) -> Result<Loaded, Die> 
     };
     let tree = id.and_then(|id| notes_tree(repo.odb(), &id));
     let commit = id.filter(|id| matches!(repo.object_kind(id), Some(ObjectKind::Commit)));
-    let notes = Notes::load(repo.odb(), tree.as_ref()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let notes = Notes::load(repo.odb(), tree.as_ref()).map_err(|e| Die::from_error(&e))?;
     Ok(Loaded {
         refname: name.to_owned(),
         commit,
@@ -136,7 +136,7 @@ pub fn update_ref(
     let mut tx = Transaction::new(&store);
     tx.push(update)
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Fatal(format!("update_ref failed for ref '{refname}': {e}")))
+        .map_err(|e| Die::Fatal(format!("update_ref failed for ref '{refname}': {e}")).noted_by(&e))
 }
 
 impl Loaded {

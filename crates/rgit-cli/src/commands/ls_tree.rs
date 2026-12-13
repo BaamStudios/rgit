@@ -334,7 +334,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ..Default::default()
     };
     let mut patterns: Vec<Vec<u8>> = if args.len() > 1 {
-        let ps = Pathspec::parse(&args[1..], &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        let ps = Pathspec::parse(&args[1..], &opts).map_err(|e| Die::from_error(&e))?;
         ps.items().iter().map(|i| i.pattern().to_vec()).collect()
     } else {
         Vec::new()

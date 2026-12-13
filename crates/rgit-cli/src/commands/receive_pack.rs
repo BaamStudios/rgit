@@ -194,7 +194,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             e,
         )));
     }
-    let mut settings = Settings::from_config(&config).map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut settings = Settings::from_config(&config).map_err(|e| Die::from_error(&e))?;
     // `receive.fsck.<msg-id>`: unknown ids are skipped with a warning,
     // unknown severities are fatal.
     let mut msgs = Vec::new();

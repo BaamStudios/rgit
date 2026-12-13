@@ -145,11 +145,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let ps_opts = ParseOptions {
         prefix: prefix.clone(),
         root,
-        globals: GlobalFlags::from_env().map_err(|e| Die::Fatal(e.to_string()))?,
+        globals: GlobalFlags::from_env().map_err(|e| Die::from_error(&e))?,
         allowed_magic: Magic::ALL,
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(&paths, &ps_opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&paths, &ps_opts).map_err(|e| Die::from_error(&e))?;
 
     let commit_tree = |repo: &Repo, id: &ObjectId| -> Option<ObjectId> {
         let data = repo.odb.read(id).ok().flatten()?;

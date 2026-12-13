@@ -76,7 +76,7 @@ pub fn select(
         match input.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {}
-            Err(e) => return Err(Die::Fatal(e.to_string())),
+            Err(e) => return Err(Die::from_error(&e)),
         }
         let text = line.trim_end_matches(['\n', '\r']);
         if text.is_empty() {
@@ -169,8 +169,7 @@ pub fn select(
         }
     }
 
-    let described =
-        pw::describe(odb, odb.hash_kind(), &chosen).map_err(|e| Die::Fatal(e.to_string()))?;
+    let described = pw::describe(odb, odb.hash_kind(), &chosen).map_err(|e| Die::from_error(&e))?;
     Ok(pw::pack_order(
         &described,
         &pw::tag_targets(odb, &described),

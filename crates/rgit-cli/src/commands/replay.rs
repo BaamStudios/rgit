@@ -294,7 +294,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     for line in e.collect_errors().into_iter().flatten() {
                         eprintln!("error: {line}");
                     }
-                    Die::Fatal(e.to_string())
+                    Die::from_error(&e)
                 })?;
         if !result.clean {
             return Ok(1);
@@ -327,7 +327,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let new = repo
             .odb()
             .write(ObjectKind::Commit, &commit.serialize())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         mapped.insert(*id, new);
         last = new;
     }
@@ -413,10 +413,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             RefUpdate::update(&name, new, Some(old))
         };
         tx.push(update.message(reflog.clone()))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     }
     tx.commit(&mut hooks)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(0)
 }
 

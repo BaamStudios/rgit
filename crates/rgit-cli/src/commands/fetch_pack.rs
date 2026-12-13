@@ -145,7 +145,7 @@ fn parse(argv: &[String]) -> Result<Args, Die> {
 /// `--diag-url`: the URL as a native transport splits it.
 fn diag(url: &str) -> CmdResult {
     let c = rgit_remote::url::parse_connect_url(url.as_bytes())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let mut out = rgit_fs::stdio::stdout().lock();
     let mut s = format!("Diag: url={url}\nDiag: protocol={}\n", c.protocol.name());
     if c.protocol == rgit_remote::Protocol::Ssh {
@@ -189,8 +189,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return diag(&args.url);
     }
     let config = repo::config(ctx, &setup);
-    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
-    let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
+    let fatal = |e: rgit_fetch::Error| Die::from_error(&e);
 
     // The refs asked for, duplicates dropped.
     let mut sought: Vec<String> = Vec::new();
@@ -205,7 +205,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if args.stdin {
         let stdin = std::io::stdin();
         for line in stdin.lock().split(b'\n') {
-            let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+            let line = line.map_err(|e| Die::from_error(&e))?;
             add(line.trim().to_str_lossy().as_ref());
         }
     }

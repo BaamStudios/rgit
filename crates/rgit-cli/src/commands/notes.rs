@@ -340,7 +340,7 @@ impl Cmd<'_> {
         let mut block = b"\n".to_vec();
         block.extend_from_slice(&shown);
         text.extend_from_slice(&rgit_commit::message::comment_lines(&block, &comment));
-        std::fs::write(&path, &text).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&path, &text).map_err(|e| Die::from_error(&e))?;
         let env = rgit_config::SystemEnv::default();
         let editor = rgit_ident::editor::editor(config, &env).map_err(|p| {
             eprint!("{}", p.stderr_text());
@@ -356,7 +356,7 @@ impl Cmd<'_> {
             eprint!("{}", e.stderr_text());
             return Err(fatal(msg::SUPPLY_CONTENTS));
         }
-        let data = std::fs::read(&path).map_err(|e| fatal(e.to_string()))?;
+        let data = std::fs::read(&path).map_err(|e| Die::from_error(&e))?;
         let _ = std::fs::remove_file(&path);
         Ok(if strip {
             rgit_commit::message::stripspace(&data, Some(&comment))
@@ -398,7 +398,7 @@ impl Cmd<'_> {
         self.repo
             .odb()
             .write(ObjectKind::Blob, data)
-            .map_err(|e| fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 
     fn add(&mut self, args: &[String]) -> CmdResult {

@@ -183,7 +183,7 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn io_die(e: std::io::Error) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 fn fail_die(f: Fail) -> Die {
@@ -299,7 +299,7 @@ fn commits_of(repo: &Repo) -> rgit_merge::ObjectCommits<'_> {
 
 fn merge_bases(repo: &Repo, a: &ObjectId, b: &ObjectId) -> Result<Vec<ObjectId>, Die> {
     let commits = commits_of(repo);
-    rgit_merge::merge_bases(&commits, a, b).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_merge::merge_bases(&commits, a, b).map_err(|e| Die::from_error(&e))
 }
 
 fn is_ancestor(repo: &Repo, a: &ObjectId, b: &ObjectId) -> Result<bool, Die> {
@@ -419,7 +419,7 @@ fn ref_tx(ctx: &Context, repo: &Repo, update: RefUpdate, symbolic_head: bool) ->
     let mut tx = Transaction::new(&store);
     tx.push(update)
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// Detaches `HEAD` at `new`.
@@ -1472,7 +1472,7 @@ fn squash_onto_commit(repo: &Repo) -> Result<ObjectId, Die> {
         encoding: None,
         message: b"",
     };
-    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::from_error(&e))
 }
 
 /// The commits to replay, oldest first.
@@ -2373,7 +2373,7 @@ impl steps::StepHost for Rebase<'_> {
         }
         let commits = commits_of(repo);
         rgit_merge::merge_commits(repo.odb(), &commits, head, target, &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 
     fn merge_messages(&mut self, result: &rgit_merge::MergeResult, show: bool) -> Result<(), Die> {
@@ -2513,8 +2513,8 @@ impl steps::StepHost for Rebase<'_> {
             None,
         )
         .map_err(|e| match e {
-            RecordError::Write(e) => Die::Fatal(e.to_string()),
-            RecordError::Ref(e) => Die::Fatal(e.to_string()),
+            RecordError::Write(e) => Die::from_error(&e),
+            RecordError::Ref(e) => Die::from_error(&e),
             RecordError::Sign(never) => match never {},
         })
     }

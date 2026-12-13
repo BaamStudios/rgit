@@ -345,6 +345,39 @@ pub struct PidLock {
     path: PathBuf,
 }
 
+/// Why `gc.pid` could not be taken.
+#[derive(Debug)]
+pub enum PidError {
+    /// `gc.pid.lock` could not be created.
+    Lock(rgit_fs::LockError),
+    /// Writing it failed.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for PidError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PidError::Lock(e) => e.fmt(f),
+            PidError::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PidError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            PidError::Lock(e) => Some(e),
+            PidError::Io(e) => Some(e),
+        }
+    }
+}
+
+impl From<std::io::Error> for PidError {
+    fn from(e: std::io::Error) -> Self {
+        PidError::Io(e)
+    }
+}
+
 /// Another gc holds `gc.pid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Running {
@@ -366,7 +399,7 @@ impl PidLock {
         common: &Path,
         force: bool,
         shared: rgit_fs::SharedRepository,
-    ) -> std::io::Result<Result<PidLock, Running>> {
+    ) -> Result<Result<PidLock, Running>, PidError> {
         let path = common.join("gc.pid");
         let host = rgit_ident::system::hostname();
         if !force && let Ok(meta) = std::fs::metadata(&path) {
@@ -394,7 +427,7 @@ impl PidLock {
         // `gc.pid.lock` is a lock file like any other (git takes it with
         // `core.sharedRepository` applied).
         let mut lock = rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::new(shared))
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+            .map_err(PidError::Lock)?;
         std::io::Write::write_all(
             lock.file_mut(),
             format!("{} {host}", std::process::id()).as_bytes(),

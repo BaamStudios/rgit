@@ -144,7 +144,7 @@ fn list(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let names = Refs::new(&setup)
         .logs()
         .list()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let mut out = rgit_fs::stdio::stdout().lock();
     for n in names {
         let _ = writeln!(out, "{n}");
@@ -404,7 +404,7 @@ fn drop(ctx: &mut Context, argv: &[String]) -> CmdResult {
         match log_name(&files, &git_dir, &common, a) {
             Some(full) => {
                 if let Err(e) = files.delete(&full) {
-                    eprintln!("error: {e}");
+                    eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
                     status = 255;
                 }
             }
@@ -735,7 +735,7 @@ pub(crate) fn walk_source(
 
     let entries = logs
         .read(&full)
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .unwrap_or_default();
     let date_ctx = DateContext::from_env();
     let mut start = 0;
@@ -755,7 +755,7 @@ pub(crate) fn walk_source(
                     let _ = writeln!(err, "warning: {w}");
                 }
             }
-            Err(e) => return Err(Die::Fatal(e.to_string())),
+            Err(e) => return Err(Die::from_error(&e)),
         }
         // The walk reads a plain number as a count, anything else as a date.
         if spec.bytes().all(|b| b.is_ascii_digit()) {

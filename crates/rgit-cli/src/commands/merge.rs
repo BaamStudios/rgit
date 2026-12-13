@@ -608,10 +608,10 @@ impl Session<'_> {
         }
         let config = &self.repo.config;
         let b = rgit_remote::BranchConfig::from_config(config, &rgit_bstr::to_bytes(&branch))
-            .map_err(|e| fatal(e.to_string()))?;
-        let remotes = rgit_remote::Remotes::from_config(config).map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
+        let remotes = rgit_remote::Remotes::from_config(config).map_err(|e| Die::from_error(&e))?;
         let full = rgit_remote::upstream_ref(&remotes, Some(&self.repo.setup.git_dir), Some(&b))
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let full = rgit_bstr::from_vec(full.into());
         let short = ["refs/heads/", "refs/tags/", "refs/remotes/"]
             .iter()
@@ -719,14 +719,14 @@ impl Session<'_> {
         };
         let config = &self.repo.config;
         let b = rgit_remote::BranchConfig::from_config(config, &rgit_bstr::to_bytes(branch))
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let Some(remote) = &b.remote else {
             return Err(fatal(msg::NO_REMOTE));
         };
         let Some(merge) = b.merge.first() else {
             return Err(fatal(msg::NO_DEFAULT_UPSTREAM));
         };
-        let remotes = rgit_remote::Remotes::from_config(config).map_err(|e| fatal(e.to_string()))?;
+        let remotes = rgit_remote::Remotes::from_config(config).map_err(|e| Die::from_error(&e))?;
         match rgit_remote::upstream_ref(&remotes, Some(&self.repo.setup.git_dir), Some(&b)) {
             Ok(r) => Ok(rgit_bstr::from_vec(r.into())),
             Err(_) => Err(fatal(msg::no_remote_tracking_branch(
@@ -857,6 +857,18 @@ impl session::Host for Session<'_> {
 
     fn fatal(&mut self, message: String) -> Die {
         Die::Fatal(message)
+    }
+
+    fn fatal_noted(&mut self, message: String, notes: Vec<std::path::PathBuf>) -> Die {
+        let d = Die::Fatal(message);
+        if notes.is_empty() {
+            d
+        } else {
+            Die::Noted {
+                notes,
+                inner: Box::new(d),
+            }
+        }
     }
 
     fn unpack_error(&mut self, error: rgit_unpack::Error) -> Die {
@@ -1150,7 +1162,7 @@ impl session::Host for Session<'_> {
             format!("{}\n", tree.to_hex()).as_bytes(),
             repo.shared(),
         )
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if dirty.is_empty() {
             return Ok(());
         }
@@ -1162,7 +1174,7 @@ impl session::Host for Session<'_> {
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, &index)?;
         crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
-            .map_err(|e| fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 
     fn conflict_style(&mut self) -> Result<rgit_diff::merge::ConflictStyle, Die> {
@@ -1265,7 +1277,7 @@ impl session::Host for Session<'_> {
             use std::io::Read as _;
             std::io::stdin()
                 .read_to_end(&mut m)
-                .map_err(|e| fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         } else {
             let path = Path::new(f);
             let path = if rgit_fs::path::is_absolute(path) {
@@ -1479,5 +1491,5 @@ fn check_strategies(ctx: &Context, names: &[String]) -> Result<(), Die> {
 /// Replaces the result's conflicted paths in `index` by their stages.
 pub(crate) fn add_conflicts(index: &mut Index, result: &MergeResult) -> Result<(), Die> {
     rgit_porcelain::merge::add_conflicts(index, result, crate::index_config::path_options())
-        .map_err(|e| fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }

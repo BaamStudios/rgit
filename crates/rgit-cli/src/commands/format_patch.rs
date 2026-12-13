@@ -150,7 +150,7 @@ impl CoverMode {
 }
 
 fn config_err(e: rgit_config::ValueError) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 fn config_string(config: &ConfigSet, key: &str) -> Result<Option<String>, Die> {
@@ -877,10 +877,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         let commit =
             crate::history::recode::for_output(&commit, &encoding, repo.hash).unwrap_or(commit);
-        let tree = commit.tree().map_err(|e| Die::Fatal(e.to_string()))?;
+        let tree = commit.tree().map_err(|e| Die::from_error(&e))?;
         let parent_tree = match first_parent(&id, &commit).as_ref() {
             Some(p) => match repo.read_object(p) {
-                Some(Object::Commit(pc)) => Some(pc.tree().map_err(|e| Die::Fatal(e.to_string()))?),
+                Some(Object::Commit(pc)) => Some(pc.tree().map_err(|e| Die::from_error(&e))?),
                 _ => {
                     return Err(Die::Fatal(crate::messages::rev_list::bad_object(
                         &p.to_hex(),
@@ -930,7 +930,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             ..Formats::default()
         };
         let key_of = |c: &Commit, id: &ObjectId| -> Result<Option<Vec<u8>>, Die> {
-            let tree = c.tree().map_err(|e| Die::Fatal(e.to_string()))?;
+            let tree = c.tree().map_err(|e| Die::from_error(&e))?;
             let parent_tree = match first_parent(id, c) {
                 Some(p) => match repo.read_object(&p) {
                     Some(Object::Commit(pc)) => pc.tree().ok(),
@@ -1009,7 +1009,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let tip_tree = patches[count - 1]
         .commit
         .tree()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let interdiff = match &interdiff_base {
         Some(prev) => {
             let diff = diff_between(
@@ -1038,10 +1038,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if parents.len() > 1 {
             return Ok(None);
         }
-        let tree = c.tree().map_err(|e| Die::Fatal(e.to_string()))?;
+        let tree = c.tree().map_err(|e| Die::from_error(&e))?;
         let parent_tree = match parents.first() {
             Some(p) => match repo.read_object(p) {
-                Some(Object::Commit(pc)) => Some(pc.tree().map_err(|e| Die::Fatal(e.to_string()))?),
+                Some(Object::Commit(pc)) => Some(pc.tree().map_err(|e| Die::from_error(&e))?),
                 _ => return Ok(None),
             },
             None => None,
@@ -1813,7 +1813,7 @@ impl Writer {
             return Ok(());
         }
         if let Some(f) = &mut self.single {
-            return f.write_all(mail).map_err(|e| Die::Fatal(e.to_string()));
+            return f.write_all(mail).map_err(|e| Die::from_error(&e));
         }
         let (shown, path) = match &self.dir {
             Some((given, dir)) => {

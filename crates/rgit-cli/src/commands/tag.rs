@@ -507,7 +507,7 @@ impl List<'_> {
         let listed = self
             .store
             .iter(&iter)
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let mut items = Vec::new();
         for entry in listed {
             let IterItem::Ref(r) = entry else { continue };
@@ -722,9 +722,16 @@ fn delete(
     let mut hooks = UpdateHooks::new(setup, config, objects);
     match rgit_porcelain::tag::delete(store, &mut hooks, repo.hash, &found) {
         Ok(()) => {}
-        Err(DeleteError::Name(e)) => return Err(fatal(e.to_string())),
+        Err(DeleteError::Name(e)) => return Err(Die::from_error(&e)),
         Err(DeleteError::Failed(e)) => {
-            crate::argv::errln(&format!("error: {e}"));
+            // git words a failure to lock as `could not delete reference`.
+            let text = match &e {
+                rgit_refs::TransactionError::CannotLock { name, .. } => {
+                    format!("error: could not delete reference {name}: {e}")
+                }
+                _ => format!("error: {e}"),
+            };
+            crate::argv::errln(&crate::argv::noted(&e, text));
             return Ok(1);
         }
         Err(_) => return Ok(1),
@@ -838,11 +845,11 @@ impl Create<'_> {
             .map_err(|e| {
                 let text = e.to_string();
                 if !(self.annotate || self.sign) {
-                    return fatal(text);
+                    return Die::from_error(&e);
                 }
                 // git points at the message it keeps in TAG_EDITMSG, after
                 // the note about locks and before the fatal line.
-                let text = crate::argv::permission_notes(text);
+                let text = crate::argv::permission_notes(&rgit_fs::permission_failures(&e), text);
                 crate::argv::errln(&msg::message_left_in(&editmsg_shown(repo)));
                 fatal(text)
             })?;
@@ -890,7 +897,7 @@ impl Create<'_> {
             if !message_given && !reused {
                 rgit_porcelain::tag::append_template(&mut message, self.name, &comment, cleanup);
             }
-            std::fs::write(editmsg, &message).map_err(|e| fatal(e.to_string()))?;
+            std::fs::write(editmsg, &message).map_err(|e| Die::from_error(&e))?;
             let env = SystemEnv::default();
             let editor = rgit_ident::editor::editor(config, &env).map_err(|p| {
                 eprint!("{}", p.stderr_text());
@@ -909,7 +916,7 @@ impl Create<'_> {
                 crate::argv::errln(msg::SUPPLY_MESSAGE);
                 return Err(Die::Exit(1));
             }
-            message = std::fs::read(editmsg).map_err(|e| fatal(e.to_string()))?;
+            message = std::fs::read(editmsg).map_err(|e| Die::from_error(&e))?;
         }
         let cleaned = rgit_porcelain::tag::cleanup(&message, cleanup, &comment);
         if use_editor && !message_given && cleaned.is_empty() {

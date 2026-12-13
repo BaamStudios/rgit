@@ -355,5 +355,5 @@ fn lock_error_text_has_no_control_characters() {
     assert!(!err.to_string().chars().any(|c| c.is_control() && c != '\n'));
     drop(held);
     // Nothing failed to fix its permission bits.
-    assert!(rgit_fs::take_permission_failures().is_empty());
+    assert!(rgit_fs::permission_failures(&err).is_empty());
 }

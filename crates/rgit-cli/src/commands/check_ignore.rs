@@ -97,7 +97,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 crate::sparse_index::ensure_full();
                 Some(i)
             }
-            Err(e) => return Err(Die::Fatal(e.to_string())),
+            Err(e) => return Err(Die::from_error(&e)),
         }
     };
 
@@ -146,7 +146,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             line.clear();
             let n = input
                 .read_until(term, &mut line)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if n == 0 {
                 break;
             }
@@ -201,7 +201,7 @@ impl<W: Write> Check<'_, W> {
             allowed_magic: Magic::TOP,
             ..ParseOptions::default()
         };
-        let spec = Pathspec::parse([arg], &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        let spec = Pathspec::parse([arg], &opts).map_err(|e| Die::from_error(&e))?;
         let spec = match self.index {
             Some(index) => spec.strip_gitlink_slashes(|p| {
                 index
@@ -300,7 +300,7 @@ impl<W: Write> Check<'_, W> {
         rec.push(if self.nul { b'\0' } else { b'\n' });
         self.out
             .write_all(&rec)
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 
     /// Appends a path field, C-quoted unless `-z` is given.

@@ -44,7 +44,7 @@ pub const MAX_SECTION_LINE: usize = 512 * 1024 - 1;
 pub enum EditError {
     /// The variable name is invalid (exit code 1, or 2 for a missing
     /// section or variable name, see [`EditError::exit_code`]).
-    #[error(transparent)]
+    #[error("{0}")]
     Key(#[from] KeyError),
     /// The file does not parse. git reports `bad config line N in file X`.
     #[error("bad config line {line}")]

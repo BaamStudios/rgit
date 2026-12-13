@@ -54,7 +54,11 @@ pub fn prune(
     let _ = out.flush();
     drop(out);
     if let Some(e) = &pruned.lock_error {
-        eprintln!("error: cannot lock ref '{}': {e}", log.name);
+        let line = format!("error: cannot lock ref '{}': {e}", log.name);
+        eprintln!(
+            "{}",
+            crate::argv::permission_notes(&pruned.lock_notes, line)
+        );
         return Ok(false);
     }
     if let Some(new) = pruned.update_ref {

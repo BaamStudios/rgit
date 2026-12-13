@@ -16,7 +16,7 @@ use crate::Die;
 use crate::messages::index_files as msg;
 
 fn config_err(e: rgit_config::ValueError) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 fn bool_config(config: &ConfigSet, key: &str) -> Result<Option<bool>, Die> {
@@ -185,7 +185,7 @@ pub fn write_options(config: &ConfigSet, index: &Index) -> Result<WriteOptions, 
     for w in &warnings {
         eprintln!("{w}");
     }
-    opts.map_err(|e| Die::Fatal(e.to_string()))
+    opts.map_err(|e| Die::from_error(&e))
 }
 
 /// `core.splitIndex` (and `GIT_TEST_SPLIT_INDEX`): `Some(true)` to split,

@@ -116,7 +116,7 @@ pub fn initial_checkout(
         ..Options::default()
     };
     let plan = rgit_unpack::plan(target.odb, &old, &Merge::OneWay(tree), Some(&wt), &mut opts)
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     let converter = Converter::new(
         target.config,
         target.attr_options,
@@ -157,7 +157,7 @@ pub fn initial_checkout(
             &rgit_fs::LockOptions::new(target.config.shared_repository()),
             &rgit_index::WriteOptions::default(),
         )
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     Ok(applied.errors)
 }
 
@@ -412,7 +412,7 @@ pub fn map_initial_refs(
     let mut errors = Vec::new();
     let mut mapped: Vec<(String, ObjectId)> =
         rgit_fetch::refmap::map_refspecs(specs, refs, hash, &mut errors)
-            .map_err(|e| Error::fatal(e.to_string()))?
+            .map_err(|e| Error::from_source(&e))?
             .into_iter()
             .filter_map(|e| Some((rgit_bstr::from_bytes(&e.local?).into_owned(), e.oid)))
             .collect();
@@ -713,7 +713,7 @@ pub fn dissociate(
     match std::fs::remove_file(alternates_file) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::fatal(e.to_string())),
+        Err(e) => Err(Error::from_source(&e)),
     }
 }
 
@@ -807,10 +807,10 @@ pub fn write_packed_refs(
     }
     let packed = rgit_refs::packed::PackedRefs::from_refs(refs.to_vec());
     let mut lock = rgit_fs::LockFile::acquire(path, &rgit_fs::LockOptions::new(shared))
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     lock.write_all(&packed.serialize())
         .and_then(|()| lock.commit())
-        .map_err(|e| Error::fatal(e.to_string()))
+        .map_err(|e| Error::from_source(&e))
 }
 
 /// Whether `path` is a directory without entries.

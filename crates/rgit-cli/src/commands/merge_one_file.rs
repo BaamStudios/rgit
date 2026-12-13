@@ -220,7 +220,7 @@ fn content_merge(
     } else {
         read(orig)?
     };
-    let io = |e: std::io::Error| Die::Fatal(e.to_string());
+    let io = |e: std::io::Error| Die::from_error(&e);
     let t_ours = crate::commands::unpack_file::temp_file(&git.root, &our_data).map_err(io)?;
     let t_base = crate::commands::unpack_file::temp_file(&git.root, &base_data).map_err(io)?;
     let t_theirs = crate::commands::unpack_file::temp_file(&git.root, &their_data).map_err(io)?;
@@ -309,7 +309,7 @@ impl Plumbing {
         let status = self
             .command(args)
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -324,7 +324,7 @@ impl Plumbing {
             .command(args)
             .stderr(std::process::Stdio::inherit())
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok((out.status.code().unwrap_or(128), out.stdout))
     }
 
@@ -338,7 +338,7 @@ impl Plumbing {
             .command(args)
             .stderr(std::process::Stdio::null())
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok((out.status.code().unwrap_or(128), out.stdout))
     }
 }

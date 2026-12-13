@@ -99,10 +99,10 @@ impl Remote {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RemoteError {
     /// A bad configuration value.
-    #[error(transparent)]
+    #[error("{0}")]
     Config(#[from] ConfigError),
     /// A configured refspec is invalid.
-    #[error(transparent)]
+    #[error("{0}")]
     Refspec(#[from] InvalidRefspec),
 }
 

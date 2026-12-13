@@ -481,7 +481,7 @@ impl Repository {
                 pm::pack_refs::PackRefsError::Compact(m) => {
                     format!("unable to compact stack: {m}")
                 }
-                pm::pack_refs::PackRefsError::Pack(m) => m,
+                pm::pack_refs::PackRefsError::Pack { message: m, .. } => m,
             };
             Error::Maintenance {
                 message,
@@ -1670,7 +1670,12 @@ impl Repository {
             Ok(Ok(lock)) => lock,
             Ok(Err(_)) if options.auto => return Ok(GcReport::default()),
             Ok(Err(r)) => return Err(maintenance(gc_running(&r.host, r.pid))),
-            Err(e) => return Err(Error::io(self.setup.common_dir.join("gc.pid"), e)),
+            Err(e) => {
+                return Err(Error::io(
+                    self.setup.common_dir.join("gc.pid"),
+                    std::io::Error::other(e.to_string()),
+                ));
+            }
         };
         let mut report = GcReport {
             ran: true,

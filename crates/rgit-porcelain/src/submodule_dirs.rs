@@ -142,7 +142,7 @@ fn move_dot_git(
     if let Some(parent) = target.parent() {
         // `modules/` itself gets the `core.sharedRepository` permissions;
         // the git directory moved there keeps its own.
-        rgit_fs::create_dir_all_shared(parent, shared).map_err(|e| Error::fatal(e.to_string()))?;
+        rgit_fs::create_dir_all_shared(parent, shared).map_err(|e| Error::from_source(&e))?;
     }
     std::fs::rename(&dot_git, target).map_err(|e| {
         Error::fatal(crate::messages::submodule::could_not_migrate(
@@ -155,7 +155,7 @@ fn move_dot_git(
     let target = rgit_repo::path::normalize(target);
     let rel = rgit_fs::path::relative(&target, &dir);
     std::fs::write(&dot_git, format!("gitdir: {}\n", rel.display()))
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     let wt = rgit_fs::path::relative(&dir, &target)
         .to_string_lossy()
         .into_owned();
@@ -171,7 +171,7 @@ fn move_dot_git(
         &rgit_fs::LockOptions::outside_repository(),
         &req,
     )
-    .map_err(|e| Error::fatal(e.to_string()))
+    .map_err(|e| Error::from_source(&e))
 }
 
 /// Remove `[submodule "<name>"]` from the `.gitmodules` of the work tree
@@ -200,10 +200,10 @@ pub fn remove_section(root: &Path, name: &[u8]) -> bool {
 /// The file cannot be read or the blob cannot be written.
 pub fn gitmodules_entry(odb: &rgit_odb::ObjectDatabase, root: &Path) -> Result<Entry> {
     let file = root.join_git(rgit_submodule::GITMODULES);
-    let data = std::fs::read(&file).map_err(|e| Error::fatal(e.to_string()))?;
+    let data = std::fs::read(&file).map_err(|e| Error::from_source(&e))?;
     let id = odb
         .write(rgit_object::ObjectKind::Blob, &data)
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     let mut e = Entry::new(b".gitmodules".to_vec(), Stage::MERGED, EntryMode::FILE, id);
     if let Ok(m) = std::fs::symlink_metadata(&file) {
         e.stat = rgit_worktree::stat::stat_from_metadata(&m);
@@ -276,6 +276,6 @@ pub fn moved(root: &Path, src: &[u8], dst: &[u8], warn: &mut dyn FnMut(String)) 
         comment: None,
     };
     set_in_file(&file, &rgit_fs::LockOptions::outside_repository(), &req)
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     Ok(true)
 }

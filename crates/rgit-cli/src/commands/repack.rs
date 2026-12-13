@@ -239,7 +239,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::load_config(ctx, &setup)?;
-    let int_config = |key: &str| config.int(key).map_err(|e| Die::Fatal(e.to_string()));
+    let int_config = |key: &str| config.int(key).map_err(|e| Die::from_error(&e));
     let midx_split_factor = int_config("repack.midxsplitfactor")?.unwrap_or(2);
     if midx_split_factor < 2 {
         return Err(Die::Fatal(msg::midx_bad_split_factor(midx_split_factor)));
@@ -320,7 +320,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let size_limit = match max_pack_size.get() {
         u64::MAX => config
             .int64("pack.packsizelimit")
-            .map_err(|e| Die::Fatal(e.to_string()))?
+            .map_err(|e| Die::from_error(&e))?
             .filter(|&v| v > 0)
             .map(|v| v as u64),
         0 => None,
@@ -914,7 +914,7 @@ impl LayerPlan {
             }
             let bytes = mw::compact_bytes(kind, &layers[g.clone()]).map_err(map_err)?;
             let sum = ObjectId::from_bytes(kind, &bytes[bytes.len() - kind.byte_len()..])
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             mw::write_file(
                 &rgit_pack::midx::layer_path(pack_dir, &sum),
                 &bytes,

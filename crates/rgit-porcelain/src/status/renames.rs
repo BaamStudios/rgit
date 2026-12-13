@@ -33,7 +33,7 @@ pub fn options(
             let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
             match v.to_ascii_lowercase().as_str() {
                 "copies" | "copy" => Detect::Copies,
-                _ if e.bool().map_err(|e| Error::fatal(e.to_string()))? => Detect::Renames,
+                _ if e.bool().map_err(|e| Error::from_source(&e))? => Detect::Renames,
                 _ => Detect::Off,
             }
         }
@@ -44,7 +44,7 @@ pub fn options(
     if let Some(e) = limit {
         let n = e
             .int(rgit_config::IntWidth::I32)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::from_source(&e))?;
         core.rename_limit = usize::try_from(n.max(0)).unwrap_or(0);
     }
     match no_renames {

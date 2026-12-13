@@ -976,8 +976,7 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
     objects.set_large_object_options(
-        rgit_odb::LargeObjectOptions::from_config(&config)
-            .map_err(|e| Die::Fatal(e.to_string()))?,
+        rgit_odb::LargeObjectOptions::from_config(&config).map_err(|e| Die::from_error(&e))?,
     );
     objects.use_commit_graph(&config, &setup);
     let cfg = Config(&config);
@@ -1378,8 +1377,7 @@ fn walk_args(
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
     objects.set_large_object_options(
-        rgit_odb::LargeObjectOptions::from_config(&config)
-            .map_err(|e| Die::Fatal(e.to_string()))?,
+        rgit_odb::LargeObjectOptions::from_config(&config).map_err(|e| Die::from_error(&e))?,
     );
     objects.use_commit_graph(&config, &setup);
     let cfg = Config(&config);
@@ -1548,8 +1546,7 @@ pub fn walk_formatted(
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
     objects.set_large_object_options(
-        rgit_odb::LargeObjectOptions::from_config(&config)
-            .map_err(|e| Die::Fatal(e.to_string()))?,
+        rgit_odb::LargeObjectOptions::from_config(&config).map_err(|e| Die::from_error(&e))?,
     );
     objects.use_commit_graph(&config, &setup);
     let cfg = Config(&config);
@@ -2483,7 +2480,7 @@ impl Printer<'_, '_> {
                 .map(|p| [b":(top,literal)".as_slice(), p].concat())
                 .collect();
             let ps = rgit_pathspec::Pathspec::parse(items, &rgit_pathspec::ParseOptions::default())
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             *self.line_paths.borrow_mut() = Some(ps);
             let r = self.render_diff(d, parents.first().copied(), tree, other, &walk_error);
             *self.line_paths.borrow_mut() = None;
@@ -2686,7 +2683,7 @@ impl Printer<'_, '_> {
                 );
                 let ps =
                     rgit_pathspec::Pathspec::parse(items, &rgit_pathspec::ParseOptions::default())
-                        .map_err(|e| Die::Fatal(e.to_string()))?;
+                        .map_err(|e| Die::from_error(&e))?;
                 let mut opts = d.opts.clone();
                 if source.is_some() {
                     // Even with `--no-renames`.

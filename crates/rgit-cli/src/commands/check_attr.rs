@@ -134,7 +134,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             line.clear();
             let n = input
                 .read_until(term, &mut line)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if n == 0 {
                 break;
             }
@@ -217,7 +217,7 @@ impl<W: Write> Checker<'_, W> {
         }
         self.out
             .write_all(&rec)
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 
     fn record(&self, rec: &mut Vec<u8>, path: &[u8], name: &[u8], value: &[u8]) {
