@@ -571,18 +571,28 @@ fn packed_git_limit_bounds_resident_memory() {
         &["pack-objects", "--all", "--stdout", "--revs"][..],
         &["fsck"],
     ] {
-        let mut args = vec![
+        let measure = |cfg: &[&str]| {
+            let mut args: Vec<&str> = cfg.to_vec();
+            args.extend(cmd);
+            let mut c = r.cmd(&args);
+            c.stdin(Stdio::null());
+            let (s, kib) = run_measured(c);
+            assert!(s.success());
+            kib
+        };
+        let free = measure(&[]);
+        let kib = measure(&[
             "-c",
             "core.packedGitLimit=1m",
             "-c",
             "core.packedGitWindowSize=512k",
-        ];
-        args.extend(cmd);
-        let mut c = r.cmd(&args);
-        c.stdin(Stdio::null());
-        let (s, kib) = run_measured(c);
-        assert!(s.success());
-        assert!(kib < 30 << 10, "{cmd:?}: {kib} KiB");
+        ]);
+        // Relative, like above: CI runners differ by a few MiB in the
+        // binary's own footprint (32 MiB bounded seen on a runner).
+        assert!(
+            kib + (8 << 10) < free,
+            "{cmd:?}: {kib} KiB (unbounded {free})"
+        );
     }
     // verify-pack (index-pack --verify underneath) honours them too.
     let idx = r.files("pack", ".idx").remove(0);
