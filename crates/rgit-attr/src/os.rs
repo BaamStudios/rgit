@@ -39,7 +39,7 @@ pub(crate) fn open_read(path: &Path, nofollow: bool) -> io::Result<std::fs::File
     }
     #[cfg(not(unix))]
     if nofollow && std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(io::Error::other("Too many levels of symbolic links"));
+        return Err(io::Error::other(rgit_fs::messages::too_many_links()));
     }
     opts.open(path)
 }
