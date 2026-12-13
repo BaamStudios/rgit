@@ -131,18 +131,20 @@ pub fn store_pack(
 ) -> Result<StoredPack, Error> {
     let dir = params.objects_dir.join("pack");
     let _ = std::fs::create_dir_all(&dir);
-    let mut tmp = TempFile::with_mode(&dir, rgit_fs::PACK_PREFIX, 0o444).map_err(|e| {
-        Error::Create {
+    let mut tmp =
+        TempFile::with_mode(&dir, rgit_fs::PACK_PREFIX, 0o444).map_err(|e| Error::Create {
             path: dir.join("tmp_pack_XXXXXX"),
             source: e,
-        }
-    })?;
+        })?;
     let mut file = tmp.file_mut().try_clone().map_err(|e| Error::Create {
         path: tmp.path().to_path_buf(),
         source: e,
     })?;
     let tmp_path = tmp.path().to_path_buf();
-    let mut guarded = CancelReader { inner: reader, cancel };
+    let mut guarded = CancelReader {
+        inner: reader,
+        cancel,
+    };
     let hook: Option<&dyn ObjectHook> = params
         .checks
         .filter(|c| c.is_active())
@@ -167,7 +169,9 @@ pub fn store_pack(
         checks.check_links(&indexed, Some(params.odb), params.self_contained)?;
     }
 
-    let index = indexed.index_bytes(params.index_version).map_err(Error::Pack)?;
+    let index = indexed
+        .index_bytes(params.index_version)
+        .map_err(Error::Pack)?;
     let checksum = indexed.checksum();
     let hex = checksum.to_hex();
     let rev = if params.write_rev {
@@ -198,7 +202,10 @@ pub fn store_pack(
         path: pack_path.clone(),
         source: e,
     })?;
-    let idx = params.index_path.map(Path::to_path_buf).unwrap_or_else(|| with("idx"));
+    let idx = params
+        .index_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| with("idx"));
     if let Some(rev) = &rev {
         let rev_path = match params.index_path {
             Some(i) => PathBuf::from(rev_name(&i.to_string_lossy())),

@@ -89,6 +89,32 @@ pub fn check_connected(
     Ok(())
 }
 
+/// The commits reachable from `tips` but not from `known`
+/// (`rev-list <tips> --not <known>`), newest first. Tags are followed to
+/// their commits; a value that is no commit is left out.
+///
+/// # Errors
+/// [`Disconnected`] with a commit that is missing or damaged.
+pub fn unreached(
+    odb: &ObjectDatabase,
+    tips: &[ObjectId],
+    known: &[ObjectId],
+    shallow: &HashSet<ObjectId>,
+) -> Result<Vec<ObjectId>, Disconnected> {
+    let mut walk = Walk::new(Commits { odb, shallow }, WalkOptions::default());
+    for tip in tips {
+        if let Some((id, ObjectKind::Commit)) = peel(odb, tip, true)? {
+            walk.push(&id, false)?;
+        }
+    }
+    for k in known {
+        if let Ok(Some((id, ObjectKind::Commit))) = peel(odb, k, false) {
+            walk.push(&id, true)?;
+        }
+    }
+    walk.collect_all()
+}
+
 /// Follows tags from `id`. `Ok(None)` for a value that is not there (only
 /// when `strict` is false); with `strict` a missing object is an error.
 fn peel(
@@ -120,7 +146,10 @@ fn commit_tree(odb: &ObjectDatabase, hash: HashKind, id: &ObjectId) -> Option<Ob
     if raw.kind != ObjectKind::Commit {
         return None;
     }
-    rgit_object::Commit::parse(hash, &raw.data).ok()?.tree().ok()
+    rgit_object::Commit::parse(hash, &raw.data)
+        .ok()?
+        .tree()
+        .ok()
 }
 
 struct Commits<'a> {

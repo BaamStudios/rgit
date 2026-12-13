@@ -28,9 +28,10 @@
 //! 7. Send the status report, run `post-receive` and `post-update`, then
 //!    the automatic maintenance and `update-server-info` if configured.
 
+pub mod ingest;
+mod library;
 pub mod messages;
 mod proc_receive;
-pub mod ingest;
 pub mod refs;
 pub mod settings;
 
@@ -43,6 +44,10 @@ use rgit_protocol::pktline::{self, Packet, Reader, Writer};
 use rgit_protocol::sideband::{self, SidebandMode};
 use rgit_refs::name::{RefNameFlags, check_refname_format};
 
+pub use library::{
+    AcceptAll, HookContext, HookUpdate, HookVerdict, LibraryBackend, LibraryConfig, ReceiveHooks,
+    RefHooksFactory,
+};
 use messages as m;
 pub use proc_receive::ProcReceive;
 pub use settings::{Deny, Settings};

@@ -27,7 +27,7 @@ mod unpack;
 
 pub use checks::{CheckError, Checks};
 pub use config::PackSettings;
-pub use connectivity::{Disconnected, check_connected};
+pub use connectivity::{Disconnected, check_connected, unreached};
 pub use quarantine::{Quarantine, migrate};
 pub use report::{Discard, Level, Report};
 pub use settings::{FsckSettings, read_skiplist};

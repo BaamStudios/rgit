@@ -24,4 +24,6 @@ rgit-submodule = { path = "../rgit-submodule" }
 thiserror = "2"
 
 [dev-dependencies]
+rgit-object = { path = "../rgit-object" }
+rgit-progress = { path = "../rgit-progress" }
 tempfile = "3"

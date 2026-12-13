@@ -167,16 +167,21 @@ impl ObjectHook for Receiver<'_> {
         }
         if self.p.strict {
             if self.p.settings.skip.contains(id) {
-                self.held
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push((*id, kind, data.to_vec()));
+                self.held.lock().unwrap_or_else(|p| p.into_inner()).push((
+                    *id,
+                    kind,
+                    data.to_vec(),
+                ));
                 return Ok(());
             }
             let mut failed = false;
             let mut lines: Vec<(Level, String)> = Vec::new();
-            fsck::check_object(kind, self.hash, data, &fsck::Options::default(), &mut |f| {
-                match self.severity(f.id) {
+            fsck::check_object(
+                kind,
+                self.hash,
+                data,
+                &fsck::Options::default(),
+                &mut |f| match self.severity(f.id) {
                     Severity::Ignore => Control::Continue,
                     Severity::Warn | Severity::Info => {
                         lines.push((Level::Warning, m::fsck_finding(id, &f)));
@@ -190,8 +195,8 @@ impl ObjectHook for Receiver<'_> {
                         failed = true;
                         Control::Stop
                     }
-                }
-            });
+                },
+            );
             if !lines.is_empty() {
                 self.p.report.lines(&lines);
             }
@@ -218,10 +223,12 @@ impl ObjectHook for Receiver<'_> {
         data_offset: u64,
     ) -> Result<(), String> {
         if !self.p.dry_run && !self.p.odb.contains(id) {
-            self.large
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push((*id, kind, size, data_offset));
+            self.large.lock().unwrap_or_else(|p| p.into_inner()).push((
+                *id,
+                kind,
+                size,
+                data_offset,
+            ));
         }
         Ok(())
     }

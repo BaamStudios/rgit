@@ -21,7 +21,8 @@ pub struct SinkReport<'a>(pub &'a dyn Sink);
 
 impl Report for SinkReport<'_> {
     fn line(&self, level: Level, text: &str) {
-        self.0.write(format!("{}{text}\n", level.prefix()).as_bytes());
+        self.0
+            .write(format!("{}{text}\n", level.prefix()).as_bytes());
     }
 }
 

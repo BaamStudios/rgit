@@ -28,5 +28,6 @@ rgit-trace = { path = "../rgit-trace" }
 thiserror = "2"
 
 [dev-dependencies]
+rgit-ingest = { path = "../rgit-ingest" }
 rgit-difftest = { path = "../rgit-difftest" }
 tempfile = "3"

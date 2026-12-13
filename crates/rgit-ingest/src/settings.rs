@@ -11,6 +11,9 @@ use rgit_object::fsck::{MsgId, Severity};
 
 use crate::messages;
 
+/// Reads the skip list `path`.
+pub type SkipListReader<'a> = dyn FnMut(HashKind, &str) -> Result<HashSet<ObjectId>, String> + 'a;
+
 /// Severities per message id and the objects to leave unchecked.
 #[derive(Default, Debug, Clone)]
 pub struct FsckSettings {
@@ -28,10 +31,7 @@ impl FsckSettings {
     ///
     /// # Errors
     /// The first bad item or unreadable skip list, as git words it.
-    pub fn from_pairs(
-        hash: HashKind,
-        pairs: &[(String, String)],
-    ) -> Result<FsckSettings, String> {
+    pub fn from_pairs(hash: HashKind, pairs: &[(String, String)]) -> Result<FsckSettings, String> {
         let mut s = FsckSettings::default();
         if !pairs.is_empty() {
             s.lists.push(
@@ -62,7 +62,7 @@ impl FsckSettings {
     pub fn resolve_with(
         &mut self,
         hash: HashKind,
-        read: &mut dyn FnMut(HashKind, &str) -> Result<HashSet<ObjectId>, String>,
+        read: &mut SkipListReader<'_>,
     ) -> Result<(), String> {
         for list in std::mem::take(&mut self.lists) {
             for item in rgit_object::fsck::split_settings(&list) {
@@ -100,8 +100,8 @@ impl FsckSettings {
 /// # Errors
 /// The file cannot be read or has a bad line.
 pub fn read_skiplist(hash: HashKind, path: &str) -> Result<HashSet<ObjectId>, String> {
-    let data = std::fs::read(Path::new(path))
-        .map_err(|_| messages::could_not_open_skiplist(path))?;
+    let data =
+        std::fs::read(Path::new(path)).map_err(|_| messages::could_not_open_skiplist(path))?;
     let ids = rgit_object::fsck::parse_skiplist(hash, &data)?;
     Ok(ids.into_iter().collect())
 }

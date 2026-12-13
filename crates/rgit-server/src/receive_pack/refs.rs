@@ -28,7 +28,10 @@ impl RefsView<'_> {
     /// All references below `prefix` with their ids, sorted by name;
     /// dangling symbolic references are left out.
     pub fn list(&self, prefix: &str) -> Vec<(String, ObjectId)> {
-        let items = self.0.iter(&IterOptions::prefix(prefix)).unwrap_or_default();
+        let items = self
+            .0
+            .iter(&IterOptions::prefix(prefix))
+            .unwrap_or_default();
         items
             .into_iter()
             .filter_map(|item| match item {
@@ -165,7 +168,9 @@ pub fn update_refs(
     for c in changes {
         let current = refs.resolve(&c.name);
         let reason = match (c.old, current) {
-            (Some(o), Some(_)) if o.is_null() && !c.new.is_null() => Some(LockReason::AlreadyExists),
+            (Some(o), Some(_)) if o.is_null() && !c.new.is_null() => {
+                Some(LockReason::AlreadyExists)
+            }
             (Some(o), None) if !o.is_null() => Some(LockReason::Unresolvable(c.name.clone())),
             (Some(o), Some(cur)) if !o.is_null() && o != cur => Some(LockReason::IsAt {
                 actual: cur.to_hex(),
@@ -200,12 +205,11 @@ pub fn update_refs(
         }
         debug_assert_eq!(&good[k], c);
         k += 1;
-        results[i] = update_one(store, hash, make_hooks, std::slice::from_ref(c)).map_err(|e| {
-            RefFailure {
+        results[i] =
+            update_one(store, hash, make_hooks, std::slice::from_ref(c)).map_err(|e| RefFailure {
                 reason: failure_reason(&e).to_string(),
                 message: e.to_string(),
-            }
-        });
+            });
     }
     Ok(results)
 }

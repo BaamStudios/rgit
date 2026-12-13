@@ -83,7 +83,13 @@ impl<'a> Checks<'a> {
         self.settings.severity(id)
     }
 
-    fn collect_links(&self, id: &ObjectId, kind: ObjectKind, data: &[u8], out: &Mutex<Vec<ObjectId>>) {
+    fn collect_links(
+        &self,
+        id: &ObjectId,
+        kind: ObjectKind,
+        data: &[u8],
+        out: &Mutex<Vec<ObjectId>>,
+    ) {
         let mut found = Vec::new();
         match kind {
             ObjectKind::Tree => {
@@ -247,8 +253,9 @@ impl ObjectHook for Checks<'_> {
                 if e.mode_bits & 0o170000 != 0o100000 {
                     continue;
                 }
-                if let Some(f @ (fsck::SpecialFile::Gitmodules | fsck::SpecialFile::Gitattributes)) =
-                    fsck::special_file(e.name)
+                if let Some(
+                    f @ (fsck::SpecialFile::Gitmodules | fsck::SpecialFile::Gitattributes),
+                ) = fsck::special_file(e.name)
                 {
                     found.push((e.oid, f));
                 }
@@ -262,29 +269,23 @@ impl ObjectHook for Checks<'_> {
         }
         let mut failed = false;
         let mut lines: Vec<(Level, String)> = Vec::new();
-        fsck::check_object(
-            kind,
-            self.hash,
-            data,
-            &fsck::Options::default(),
-            &mut |f| {
-                match self.severity(f.id) {
-                    Severity::Ignore => {}
-                    Severity::Warn | Severity::Info => {
-                        lines.push((Level::Warning, m::fsck_finding(id, &f)));
-                    }
-                    Severity::Error | Severity::Fatal => {
-                        if let Some(c) = &f.cause {
-                            lines.push((Level::Error, c.to_string()));
-                        }
-                        lines.push((Level::Error, m::fsck_finding(id, &f)));
-                        failed = true;
-                        return Control::Stop;
-                    }
+        fsck::check_object(kind, self.hash, data, &fsck::Options::default(), &mut |f| {
+            match self.severity(f.id) {
+                Severity::Ignore => {}
+                Severity::Warn | Severity::Info => {
+                    lines.push((Level::Warning, m::fsck_finding(id, &f)));
                 }
-                Control::Continue
-            },
-        );
+                Severity::Error | Severity::Fatal => {
+                    if let Some(c) = &f.cause {
+                        lines.push((Level::Error, c.to_string()));
+                    }
+                    lines.push((Level::Error, m::fsck_finding(id, &f)));
+                    failed = true;
+                    return Control::Stop;
+                }
+            }
+            Control::Continue
+        });
         if !lines.is_empty() {
             self.report.lines(&lines);
         }
@@ -295,4 +296,3 @@ impl ObjectHook for Checks<'_> {
         }
     }
 }
-
