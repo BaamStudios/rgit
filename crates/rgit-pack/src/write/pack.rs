@@ -1334,15 +1334,57 @@ fn compress_whole<S: ObjectSource + ?Sized>(
     };
     check_id(id, object.kind, &object.data)?;
     push_entry_header(buf, object.kind.pack_type(), object.data.len() as u64);
-    let mut z = ZlibEncoder::new(std::mem::take(buf), level);
-    z.write_all(&object.data)?;
-    *buf = z.finish()?;
+    deflate_once(&object.data, level, buf)?;
     Ok(())
+}
+
+/// Deflate `data` onto `out` in one call, as git does for an object it
+/// holds in memory: all the input at once, the end asked for at the first
+/// call, room for the longest output zlib can give. The compressed bytes
+/// are not the same when the input is given in pieces.
+pub(crate) fn deflate_once(
+    data: &[u8],
+    level: Compression,
+    out: &mut Vec<u8>,
+) -> Result<(), WriteError> {
+    use flate2::{Compress, FlushCompress, Status};
+    let bound = data.len() + (data.len() >> 12) + (data.len() >> 14) + (data.len() >> 25) + 13;
+    out.reserve(bound);
+    let mut z = Compress::new(level, true);
+    loop {
+        let done = z.total_in() as usize;
+        match z
+            .compress_vec(&data[done..], out, FlushCompress::Finish)
+            .map_err(std::io::Error::other)?
+        {
+            Status::StreamEnd => return Ok(()),
+            _ => out.reserve(bound.max(4096)),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::limit_chains;
+    use super::{deflate_once, limit_chains};
+    use flate2::Compression;
+    use std::io::Read;
+
+    #[test]
+    fn deflate_once_round_trips() {
+        let data: Vec<u8> = (0..300_000u32)
+            .map(|i| (i % 251) as u8 ^ (i >> 9) as u8)
+            .collect();
+        for input in [&data[..], &data[..0], &data[..1]] {
+            let mut out = vec![1, 2, 3];
+            deflate_once(input, Compression::default(), &mut out).unwrap();
+            let mut back = Vec::new();
+            flate2::read::ZlibDecoder::new(&out[3..])
+                .read_to_end(&mut back)
+                .unwrap();
+            assert_eq!(back, input);
+            assert_eq!(out[..3], [1, 2, 3]);
+        }
+    }
 
     #[test]
     fn chains_without_problems_stay() {

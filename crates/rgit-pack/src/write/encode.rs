@@ -13,9 +13,9 @@
 
 /// Block length for the base table and the rolling hash.
 const BLOCK: usize = 16;
-/// Positions kept per hash value; repetitive bases would otherwise make
-/// the scan quadratic.
-const MAX_PER_HASH: usize = 64;
+/// Blocks kept of a run of equal blocks (git: of a bucket); repetitive bases would otherwise
+/// make the scan quadratic.
+const MAX_PER_BUCKET: usize = 64;
 /// A match this long ends the search among the candidates of a block.
 const GOOD_MATCH: usize = 4096;
 /// Longest copy written as one instruction. The format allows three size
@@ -100,9 +100,7 @@ impl DeltaIndex {
         } else {
             base.len().saturating_sub(1) / BLOCK
         };
-        // About two blocks to a bucket: which bucket a block is in does not
-        // change what is found.
-        let bits = (usize::BITS - (blocks / 2).max(1).leading_zeros()).clamp(1, 28);
+        let bits = bucket_bits(blocks);
         let buckets = 1usize << bits;
         // Of a run of equal blocks (a repeated byte, say) only the first
         // is kept: a match found there runs on through the others.
@@ -141,15 +139,18 @@ impl DeltaIndex {
             entries[*s as usize] = *e;
         }
         drop(hashes);
-        // Keep at most MAX_PER_HASH of a run of equal hashes, compacting in
-        // place (the table is the largest transient of a search).
+        // Order each bucket by hash, stably (its blocks are in offset
+        // order here), and cull the runs of equal hashes: git culls a
+        // bucket of more than 64 blocks, and such a bucket is in practice
+        // a run of one block repeated. The table is compacted in place
+        // (it is the largest transient of a search).
         let mut kept = 0usize;
         let mut from = 0usize;
         for b in 0..buckets {
             let to = starts[b + 1] as usize;
             starts[b] = kept as u32;
-            if to - from > 1 {
-                let bucket = &mut entries[from..to];
+            let bucket = &mut entries[from..to];
+            if bucket.len() > 1 {
                 if bucket.len() <= 16 {
                     for i in 1..bucket.len() {
                         let mut j = i;
@@ -162,20 +163,17 @@ impl DeltaIndex {
                     bucket.sort_by_key(|e| e.0);
                 }
             }
-            let mut run = 0usize;
-            let mut prev_hash = 0u32;
-            for i in from..to {
-                let e = entries[i];
-                run = if i > from && prev_hash == e.0 {
-                    run + 1
-                } else {
-                    0
-                };
-                prev_hash = e.0;
-                if run < MAX_PER_HASH {
-                    entries[kept] = e;
-                    kept += 1;
+            let mut r = from;
+            while r < to {
+                let mut e = r + 1;
+                while e < to && entries[e].0 == entries[r].0 {
+                    e += 1;
                 }
+                cull(e - r, |i| {
+                    entries[kept] = entries[r + i];
+                    kept += 1;
+                });
+                r = e;
             }
             from = to;
         }
@@ -216,6 +214,33 @@ impl DeltaIndex {
             .iter()
             .filter(move |e| e.0 == h)
             .map(|e| e.1 as usize)
+    }
+}
+
+/// The bucket count is git's (the smallest power of two that is at least
+/// a quarter of the blocks, and 16 at least).
+fn bucket_bits(blocks: usize) -> u32 {
+    (usize::BITS - (blocks / 4).max(1).saturating_sub(1).leading_zeros()).clamp(4, 28)
+}
+
+/// Positions kept of a bucket of `count` blocks, taken from the list in
+/// its order: `kept` is given the index of each. At most [`MAX_PER_BUCKET`]
+/// remain, spread over the list.
+fn cull(count: usize, mut kept: impl FnMut(usize)) {
+    if count <= MAX_PER_BUCKET {
+        (0..count).for_each(kept);
+        return;
+    }
+    let mut at = 0usize;
+    let mut acc = 0i64;
+    while at < count {
+        kept(at);
+        at += 1;
+        acc += (count - MAX_PER_BUCKET) as i64;
+        while acc > 0 && at < count {
+            at += 1;
+            acc -= MAX_PER_BUCKET as i64;
+        }
     }
 }
 
@@ -298,35 +323,42 @@ fn push_copies(out: &mut Vec<u8>, mut offset: usize, mut len: usize) {
 const MIN_MATCH: usize = 4;
 
 /// The best match for the window that ends at target position `d`
-/// (inclusive, hash `h`): the base position lined up with `d` and the
-/// length of the run from there. The window must equal an indexed base
-/// block and the run must reach [`MIN_MATCH`] bytes; the longest wins.
+/// (inclusive, hash `h`) that is longer than `floor` (the match carried on
+/// from before, or 0): the base position lined up with `d` and the length
+/// of the run from there. The window must equal an indexed base block and
+/// the run must reach [`MIN_MATCH`] bytes; the first of the longest wins.
+/// The candidates of the bucket are given up on as soon as what is left of
+/// the target cannot beat the best so far.
 fn best_match(
     base: &[u8],
     index: &DeltaIndex,
     target: &[u8],
     d: usize,
     h: u32,
+    floor: usize,
 ) -> Option<(usize, usize)> {
     if !index.may_have(h) {
         return None;
     }
     let window = &target[d + 1 - BLOCK..=d];
+    let left = target.len() - d;
     let mut best: Option<(usize, usize)> = None;
+    let mut best_len = floor.max(MIN_MATCH - 1);
     for at in index.candidates(h) {
+        if left <= best_len {
+            break;
+        }
         if base[at..at + BLOCK] != *window {
             continue;
         }
         let src = at + BLOCK - 1;
         let len = common_prefix(&base[src..], &target[d..]);
-        if len < MIN_MATCH {
-            continue;
-        }
-        if best.is_none_or(|b| len > b.1) {
+        if len > best_len {
             best = Some((src, len));
+            best_len = len;
             // A match of this length is good enough: the other candidates
-            // of the bucket are not looked at (observed with git).
-            if len >= GOOD_MATCH || d + len == target.len() {
+            // of the bucket are not looked at.
+            if len >= GOOD_MATCH {
                 break;
             }
         }
@@ -374,15 +406,28 @@ pub(crate) fn create_delta(
     let mut d = BLOCK;
     let mut h = 0u32;
     let mut hashed = false;
+    // A match that goes on after a copy of the longest size: the base
+    // position lined up with `d` and what is left of it.
+    let mut carried: Option<(usize, usize)> = None;
     while d < n {
-        if !hashed {
-            h = block_hash(&target[d + 1 - BLOCK..=d]);
-            hashed = true;
+        let floor = carried.map_or(0, |c| c.1);
+        let mut found = carried;
+        if floor < GOOD_MATCH {
+            if !hashed {
+                h = block_hash(&target[d + 1 - BLOCK..=d]);
+                hashed = true;
+            }
+            if let Some(m) = best_match(base, index, target, d, h, floor) {
+                found = Some(m);
+            }
         }
-        let Some((src, len)) = best_match(base, index, target, d, h) else {
+        let Some((src, len)) = found.filter(|m| m.1 >= MIN_MATCH) else {
+            carried = None;
             d += 1;
             if d < n {
-                h = roll(h, target[d - BLOCK], target[d]);
+                if hashed {
+                    h = roll(h, target[d - BLOCK], target[d]);
+                }
             }
             if strict && (d - literal_from) % 256 == 0 && over(&out, d - literal_from) {
                 return None;
@@ -398,15 +443,19 @@ pub(crate) fn create_delta(
         }
         // Full insert instructions are written already.
         let pending = d - literal_from;
-        let floor = literal_from + pending / MAX_INSERT * MAX_INSERT;
+        let floor_at = literal_from + pending / MAX_INSERT * MAX_INSERT;
         let mut back = 0;
-        while d - back > floor && src > back && target[d - back - 1] == base[src - back - 1] {
+        while d - back > floor_at && src > back && target[d - back - 1] == base[src - back - 1] {
             back += 1;
         }
         push_inserts(&mut out, &target[literal_from..d - back]);
-        push_copies(&mut out, src - back, back + len);
-        literal_from = d + len;
+        // One copy at most; what is more of the match is carried on.
+        let total = back + len;
+        let chunk = total.min(MAX_COPY);
+        push_copies(&mut out, src - back, chunk);
+        literal_from = d - back + chunk;
         d = literal_from;
+        carried = (total > chunk).then(|| (src - back + chunk, total - chunk));
         hashed = false;
         if over(&out, 0) {
             return None;
@@ -512,12 +561,13 @@ mod tests {
         }
     }
 
-    /// The table as it was built by sorting all the blocks.
+    /// The table built the plain way: the blocks of each bucket as lists
+    /// in offset order, culled, then ordered by hash.
     fn sorted_table(base: &[u8]) -> (Vec<u32>, Vec<(u32, u32)>) {
         let blocks = base.len().saturating_sub(1) / BLOCK;
-        let bits = (usize::BITS - (blocks / 2).max(1).leading_zeros()).clamp(1, 28);
+        let bits = bucket_bits(blocks);
         let buckets = 1usize << bits;
-        let mut hashes: Vec<(u32, u32)> = Vec::new();
+        let mut lists: Vec<Vec<(u32, u32)>> = vec![Vec::new(); buckets];
         let mut prev: Option<&[u8]> = None;
         for i in 0..blocks {
             let at = i * BLOCK + 1;
@@ -526,32 +576,46 @@ mod tests {
                 continue;
             }
             prev = Some(block);
-            hashes.push((block_hash(block), at as u32));
+            let h = block_hash(block);
+            lists[bucket(h, bits)].push((h, at as u32));
         }
-        hashes.sort_unstable_by_key(|e| (bucket(e.0, bits), e.0, e.1));
-        let mut run = 0usize;
-        let mut kept = 0usize;
-        for i in 0..hashes.len() {
-            let e = hashes[i];
-            if i > 0 && hashes[i - 1].0 == e.0 {
-                run += 1;
-            } else {
-                run = 0;
-            }
-            if run < MAX_PER_HASH {
-                hashes[kept] = e;
-                kept += 1;
-            }
-        }
-        hashes.truncate(kept);
         let mut starts = vec![0u32; buckets + 1];
-        for e in &hashes {
-            starts[bucket(e.0, bits) + 1] += 1;
+        let mut entries = Vec::new();
+        for (b, list) in lists.iter().enumerate() {
+            let mut keep = Vec::new();
+            let mut sorted = list.clone();
+            sorted.sort_by_key(|e| e.0);
+            let mut r = 0;
+            while r < sorted.len() {
+                let run: Vec<_> = sorted[r..]
+                    .iter()
+                    .take_while(|e| e.0 == sorted[r].0)
+                    .copied()
+                    .collect();
+                r += run.len();
+                if run.len() <= MAX_PER_BUCKET {
+                    keep.extend(run);
+                } else {
+                    // 64 are kept, evenly spread over the run.
+                    let count = run.len();
+                    let mut at = 0usize;
+                    let mut acc = 0i64;
+                    while at < count {
+                        keep.push(run[at]);
+                        at += 1;
+                        acc += (count - MAX_PER_BUCKET) as i64;
+                        while acc > 0 && at < count {
+                            at += 1;
+                            acc -= MAX_PER_BUCKET as i64;
+                        }
+                    }
+                }
+            }
+            keep.sort_by_key(|e| e.0);
+            entries.extend(keep);
+            starts[b + 1] = entries.len() as u32;
         }
-        for b in 0..buckets {
-            starts[b + 1] += starts[b];
-        }
-        (starts, hashes)
+        (starts, entries)
     }
 
     #[test]

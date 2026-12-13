@@ -17,11 +17,9 @@
 //! independently, so the result depends on the thread count.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 
 use flate2::Compression;
-use flate2::write::ZlibEncoder;
 use rgit_hash::ObjectId;
 use rgit_progress::Progress;
 
@@ -463,14 +461,15 @@ fn search_piece<S: ObjectSource + ?Sized>(
                     cand.pos as usize,
                     roots.end(window[slot].cand.root as usize),
                 );
-                let mut z = ZlibEncoder::new(Vec::with_capacity(delta.len() / 2 + 16), opts.level);
-                z.write_all(&delta)?;
+                let mut compressed = Vec::new();
+                super::pack::deflate_once(&delta, opts.level, &mut compressed)?;
+                compressed.shrink_to_fit();
                 out.push((
                     cand.pos as usize,
                     Found {
                         base,
                         raw_len: delta.len() as u64,
-                        compressed: z.finish()?,
+                        compressed,
                     },
                 ));
             }
