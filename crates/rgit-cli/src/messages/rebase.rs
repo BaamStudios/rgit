@@ -433,7 +433,13 @@ pub fn execution_left_changes(cmd: &str) -> String {
 }
 
 pub fn cannot_run(cmd: &str, reason: &str) -> String {
-    format!("cannot run {cmd}: {reason}")
+    // Git for Windows starts the program itself: `cannot spawn`.
+    let verb = if cfg!(windows) {
+        "cannot spawn"
+    } else {
+        "cannot run"
+    };
+    format!("{verb} {cmd}: {reason}")
 }
 
 // The message of a squash/fixup chain.

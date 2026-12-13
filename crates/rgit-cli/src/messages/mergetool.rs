@@ -108,7 +108,13 @@ pub fn incompatible3(a: &str, b: &str, c: &str) -> String {
     format!("options '{a}', '{b}', and '{c}' cannot be used together")
 }
 pub fn cannot_run(cmd: &str, reason: &str) -> String {
-    format!("cannot run {cmd}: {reason}")
+    // Git for Windows starts the program itself: `cannot spawn`.
+    let verb = if cfg!(windows) {
+        "cannot spawn"
+    } else {
+        "cannot run"
+    };
+    format!("{verb} {cmd}: {reason}")
 }
 pub fn both_modified(wt: &str, tmp: &str) -> String {
     format!("both files modified: '{wt}' and '{tmp}'.")
