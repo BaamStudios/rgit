@@ -382,6 +382,25 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
             && !root_drive.is_empty()
             && !elt_drive.eq_ignore_ascii_case(root_drive)
         {
+            // Git for Windows resolves the directories first: on a drive
+            // or in a directory that is not there it names that.
+            if opts.resolve_absolute {
+                let rooted;
+                let rest = if rest.first() == Some(&b'/') {
+                    rest
+                } else {
+                    rooted = [&b"/"[..], rest].concat();
+                    &rooted
+                };
+                if let Err(PathspecError::InvalidPath { path, reason }) =
+                    realpath_parent(elt_drive, rest)
+                {
+                    return Err(PathspecError::InvalidPath {
+                        path: [elt_drive, &path].concat(),
+                        reason,
+                    });
+                }
+            }
             return Err(outside());
         }
         // A path without a drive is on the drive of the work tree.
@@ -399,7 +418,17 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
         };
         let real;
         let abs = if opts.resolve_absolute {
-            real = realpath_parent(drive_text, rest)?;
+            real = realpath_parent(drive_text, rest).map_err(|e| match e {
+                // Git for Windows names the directory with the drive that
+                // was typed.
+                PathspecError::InvalidPath { path, reason } if !elt_drive.is_empty() => {
+                    PathspecError::InvalidPath {
+                        path: [elt_drive, &path].concat(),
+                        reason,
+                    }
+                }
+                e => e,
+            })?;
             &real
         } else {
             rest

@@ -315,7 +315,7 @@ fn create_leading_dirs_from(
                     });
                 }
                 forget_known_dir();
-                fs::remove_file(&full).map_err(|e| fail(&e))?;
+                rgit_fs::remove_file(&full).map_err(|e| fail(&e))?;
             }
             Err(_) => {}
         }
@@ -393,7 +393,7 @@ pub fn write_entry(
         match fs::symlink_metadata(&full) {
             Ok(m) if m.is_dir() => {}
             Ok(_) => {
-                fs::remove_file(&full).map_err(|e| create_err(&e))?;
+                rgit_fs::remove_file(&full).map_err(|e| create_err(&e))?;
                 fs::create_dir(&full).map_err(|e| create_err(&e))?;
             }
             Err(_) => fs::create_dir(&full).map_err(|e| create_err(&e))?,

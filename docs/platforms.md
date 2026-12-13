@@ -98,9 +98,9 @@ done have their own issues:
 | Issue | Area |
 |---|---|
 | #679 | the test targets that fail on the Windows runner (`ci/platform/windows.txt`) |
-| #681 | path handling: drive letters, UNC paths, backslashes on the command line, `\\?\` prefixes, reserved device names |
+| #681 | path handling (done: drive letters, UNC paths, backslashes, `\\?\` prefixes, reserved device names, `core.longpaths`; the differential tests are `windows_paths.rs`, `windows_longpaths.rs`, `protect_paths.rs`) |
 | #682 | process handling (done, see below) |
-| #683 | file modes, symbolic links without the privilege to create them, stat data and time stamp resolution |
+| #683 | file modes, symbolic links, stat data (done; the symbolic link and hard link cases of the differential tests run on Windows when the process may create links, `rgit_difftest::symlinks_supported`) |
 | #684 | the conformance suite on macOS and Windows runners |
 
 Process handling on Windows follows Git for Windows:

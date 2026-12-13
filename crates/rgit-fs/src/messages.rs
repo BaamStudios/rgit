@@ -70,6 +70,17 @@ pub fn bad_boolean(value: &str, name: &str) -> String {
     format!("bad boolean config value '{value}' for '{name}'")
 }
 
+/// The text of `ELOOP`: Git for Windows (the MinGW C library) words it
+/// differently from glibc.
+#[must_use]
+pub fn too_many_links() -> &'static str {
+    if cfg!(windows) {
+        "too many symbolic link levels"
+    } else {
+        "Too many levels of symbolic links"
+    }
+}
+
 /// The C library's text for an I/O error (`strerror`), i.e. Rust's
 /// `Display` without the trailing ` (os error N)`.
 ///

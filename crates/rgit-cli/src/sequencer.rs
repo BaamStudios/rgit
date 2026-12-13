@@ -1563,7 +1563,9 @@ pub(crate) fn two_way(
             for m in r.porcelain_messages(Porcelain::Merge) {
                 eprintln!("error: {m}");
             }
-            eprintln!("{}", rgit_unpack::messages::ABORTING);
+            if r.aborts() {
+                eprintln!("{}", rgit_unpack::messages::ABORTING);
+            }
             return Err(Fail::Printed);
         }
         Err(e) => return Err(Fail::Die(unpack_failed(e))),

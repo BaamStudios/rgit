@@ -86,7 +86,13 @@ pub fn unable_to_start_editor(editor: &str) -> String {
 }
 
 pub fn cannot_run(program: &str, reason: &str) -> String {
-    format!("cannot run {program}: {reason}")
+    // Git for Windows starts the program itself: `cannot spawn`.
+    let verb = if cfg!(windows) {
+        "cannot spawn"
+    } else {
+        "cannot run"
+    };
+    format!("{verb} {program}: {reason}")
 }
 
 pub fn cannot_exec(program: &str, reason: &str) -> String {

@@ -66,7 +66,6 @@ fn branches() -> Fixture {
         .write("c/c", "c/c\n")
         .write("i", "B1 i\n")
         .write("l/l", "l/l\n");
-    #[cfg(unix)]
     let fx = fx.symlink("c", "d").symlink("c", "j");
     let fx = fx
         .git(["add", "."])
@@ -78,7 +77,6 @@ fn branches() -> Fixture {
         .write("d/d", "d/d\n")
         .write("i", "B2 i\n")
         .write("m/m", "m/m\n");
-    #[cfg(unix)]
     let fx = fx.symlink("b", "c").symlink("b", "j");
     fx.git(["add", "."])
         .git(["commit", "-q", "-m", "B2"])
@@ -167,7 +165,6 @@ fn force_replaces_dirty_paths() {
     run(fx(), "2", "0", &["checkout", "--force", "HEAD"]);
 }
 
-#[cfg(unix)]
 #[test]
 fn symlink_in_leading_dir() {
     // t2080 "parallel checkout checks for symlinks in leading dirs".

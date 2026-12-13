@@ -93,7 +93,7 @@ pub fn real_path(path: &Path, base: &Path) -> Result<PathBuf, InvalidPath> {
                 if links > MAX_SYMLINKS {
                     return Err(InvalidPath {
                         path: candidate,
-                        source: io::Error::other("Too many levels of symbolic links"),
+                        source: io::Error::other(rgit_fs::messages::too_many_links()),
                     });
                 }
                 let target = std::fs::read_link(&candidate).map_err(|e| InvalidPath {

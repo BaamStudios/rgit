@@ -24,9 +24,7 @@ fn files() -> Fixture {
         .write("b", "b\n")
         .write("d/x", "x\n")
         .write_executable("sc", "s\n");
-    #[cfg(unix)]
-    let fx = fx.symlink("a", "l");
-    fx
+    fx.symlink("a", "l")
 }
 
 fn commit(fx: Fixture) -> Fixture {
@@ -91,10 +89,12 @@ fn basics() {
 #[test]
 fn missing_and_modified_files() {
     let gone = || {
-        let fx = fixture().remove("a").remove("b").remove("d").remove("sc");
-        #[cfg(unix)]
-        let fx = fx.remove("l");
-        fx
+        fixture()
+            .remove("a")
+            .remove("b")
+            .remove("d")
+            .remove("sc")
+            .remove("l")
     };
     run(gone(), &["-a"]);
     run(gone(), &["-u", "-a"]);
@@ -138,7 +138,6 @@ fn stdin_and_subdirectories() {
     run(fixture(), &["../x"]);
 }
 
-#[cfg(unix)]
 #[test]
 fn symlinks_as_files() {
     let mut fx = fixture().remove("l");
@@ -194,7 +193,6 @@ fn conflicted() -> Fixture {
         .write("b", "base\n")
         .write("m", "m\n")
         .write_executable("sc", "s\n");
-    #[cfg(unix)]
     let fx = fx.symlink("m", "l");
     let fx = fx
         .git(["add", "."])

@@ -10,6 +10,25 @@ use std::path::{Path, PathBuf};
 
 use common::World;
 
+/// Creates a symbolic link; `false` where the process may not (Windows
+/// without the privilege).
+fn symlink(target: &str, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        let target = target.replace('/', "\\");
+        let dir = link.parent().is_some_and(|p| p.join(&target).is_dir());
+        if dir {
+            std::os::windows::fs::symlink_dir(&target, link).is_ok()
+        } else {
+            std::os::windows::fs::symlink_file(&target, link).is_ok()
+        }
+    }
+}
+
 struct Cases {
     w: World,
     n: usize,
@@ -109,9 +128,10 @@ fn gitfiles() {
         std::os::unix::fs::symlink("/dev/null", gf.join(".git")).unwrap();
         c.check("symlink to a device", &gf, &[]);
         std::fs::remove_file(gf.join(".git")).unwrap();
-        std::os::unix::fs::symlink("../repo/.git", gf.join(".git")).unwrap();
+    }
+    if symlink("../repo/.git", &gf.join(".git")) {
         c.check("symlink to a .git directory", &gf.join("s"), &[]);
-        std::fs::remove_file(gf.join(".git")).unwrap();
+        rgit_fs::remove_file(gf.join(".git")).unwrap();
     }
     c.check(
         "GIT_DIR is HEAD",
@@ -142,8 +162,7 @@ fn ceilings() {
     let sub = repo.join("sub/dir");
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::create_dir_all(repo.join("s/d")).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink("sub", repo.join("top")).unwrap();
+    symlink("sub", &repo.join("top"));
     let r = s(&repo).to_string();
     let parent = s(repo.parent().unwrap()).to_string();
     for ceil in [
@@ -394,16 +413,15 @@ fn head_validation() {
         &[("GIT_OBJECT_DIRECTORY", &away)],
     );
     std::fs::rename(git.join("objects.away"), git.join("objects")).unwrap();
-    #[cfg(unix)]
-    {
-        std::fs::remove_file(git.join("HEAD")).unwrap();
-        std::os::unix::fs::symlink("refs/heads/main", git.join("HEAD")).unwrap();
-        c.check("symlink HEAD", &repo, &[]);
-        std::fs::remove_file(git.join("HEAD")).unwrap();
-        std::os::unix::fs::symlink("../x", git.join("HEAD")).unwrap();
-        c.check("symlink HEAD outside refs", &repo, &[]);
-    }
     std::fs::remove_file(git.join("HEAD")).unwrap();
+    if symlink("refs/heads/main", &git.join("HEAD")) {
+        c.check("symlink HEAD", &repo, &[]);
+        rgit_fs::remove_file(git.join("HEAD")).unwrap();
+        if symlink("../x", &git.join("HEAD")) {
+            c.check("symlink HEAD outside refs", &repo, &[]);
+        }
+    }
+    let _ = rgit_fs::remove_file(git.join("HEAD"));
     std::fs::create_dir(git.join("HEAD")).unwrap();
     c.check("HEAD is a directory", &repo, &[]);
     c.finish();

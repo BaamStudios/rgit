@@ -267,3 +267,25 @@ fn names_windows_maps_to_other_files() {
     }
     assert!(diffs.is_empty(), "{diffs}");
 }
+
+#[test]
+fn paths_on_other_drives_are_resolved_before_they_are_outside() {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    for path in [
+        r"Z:\no\such\x",
+        "Z:/no/x",
+        r"z:\x",
+        r"Z:\x\",
+        // The drive of the system and of the work tree: the directory
+        // exists, the path is outside or inside.
+        r"C:\rgit-no-such-dir\x",
+        r"C:\Windows\x",
+    ] {
+        fx.compare(["add", "-n", "--", path])
+            .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+            .run();
+    }
+}
