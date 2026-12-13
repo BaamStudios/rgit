@@ -103,17 +103,22 @@ fn quoted(repo: &Repo, path: &[u8]) -> Vec<u8> {
 /// Writes `core.sparseCheckout`, `core.sparseCheckoutCone` and (when given)
 /// `index.sparse` to the worktree configuration.
 fn write_config(repo: &Repo, enabled: bool, cone: bool, sparse_index: Option<bool>) -> Result<(), Die> {
-    let cwd = &repo.setup.cwd;
     porcelain::write_config(
-        &cwd.join(&repo.setup.common_dir),
-        &cwd.join(&repo.setup.git_dir),
+        &repo.setup.common_dir,
+        &repo.setup.git_dir,
         &repo.config,
         repo.shared(),
         enabled,
         cone,
         sparse_index,
     )
-    .map_err(Die::Fatal)
+    .map_err(|e| {
+        crate::repo_objects::print_diagnostics(&e.diagnostics);
+        match e.fatal {
+            Some(m) => Die::Fatal(m),
+            None => Die::Exit(1),
+        }
+    })
 }
 
 /// The `--[no-]sparse-index` value (`-1` when not given).

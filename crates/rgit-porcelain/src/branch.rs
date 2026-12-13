@@ -281,6 +281,54 @@ impl<O: ObjectInfo + ?Sized> Context<'_, O> {
     }
 }
 
+/// git's report when the old branch cannot be deleted after the new one
+/// was made: the reason, then `unable to delete old <ref>`, then (the
+/// branch is put back) the failure to lock it again for the rollback and
+/// the fatal `branch rename failed`. Only when a lock failed to fix its
+/// permission bits do both lock attempts fail; otherwise the first error is
+/// what is reported.
+fn rename_rollback(
+    shared: rgit_fs::SharedRepository,
+    old_ref: &str,
+    first: Error,
+    failed: &str,
+) -> Error {
+    let Some(lock_path) = first.permission_failures().first().cloned() else {
+        return first;
+    };
+    let mut diagnostics = Vec::new();
+    let (kind, earlier) = first.clone_parts();
+    diagnostics.extend(earlier);
+    let text = match &kind {
+        crate::ErrorKind::Fatal(m) => m.clone(),
+        _ => return Error::new(kind).with_diagnostics(diagnostics),
+    };
+    // The notes of the first failure come before its text.
+    let mut notes = Vec::new();
+    notes.push(Diagnostic {
+        level: rgit_messages::Level::Error,
+        text: format!("cannot fix permission bits on {}", lock_path.display()),
+        permission_path: Some(lock_path.clone()),
+    });
+    notes.push(Diagnostic::error(text));
+    notes.push(Diagnostic::error(msg::unable_to_delete_old(old_ref)));
+    let target = lock_path
+        .to_str()
+        .and_then(|p| p.strip_suffix(rgit_fs::LOCK_SUFFIX))
+        .map(std::path::PathBuf::from);
+    if let Some(target) = target {
+        if let Err(e) = rgit_fs::LockFile::acquire(&target, &rgit_fs::LockOptions::new(shared)) {
+            notes.extend(Diagnostic::permission_notes(&e));
+            notes.push(Diagnostic::error(msg::unable_to_lock_for_rollback(
+                old_ref,
+                &e.to_string(),
+            )));
+        }
+    }
+    diagnostics.extend(notes);
+    Error::fatal(failed).with_diagnostics(diagnostics)
+}
+
 /// The commit `spec` names, quietly (`None` if it names nothing).
 fn resolve(r: &Resolver<'_>, spec: &str) -> Option<ObjectId> {
     let flags = Flags {
@@ -815,12 +863,14 @@ where
             // Deleting the old branch notes the change in HEAD's log when
             // HEAD is on it.
             let mut h = (c.hooks)();
-            c.run_tx(
+            if let Err(first) = c.run_tx(
                 RefUpdate::delete(old_ref.as_str(), hash, Some(oid))
                     .no_deref(true)
                     .message(message.as_str()),
                 &mut h,
-            )?;
+            ) {
+                return Err(rename_rollback(c.shared, &old_ref, first, failed()).into());
+            }
             // Its log was moved above; the delete must not take it along.
         }
         if old != new {

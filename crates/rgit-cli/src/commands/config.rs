@@ -1727,6 +1727,10 @@ fn value_error(e: &Entry, err: Bad) -> Die {
 
 
 fn report_write_error(e: &WriteError, lines: Vec<(Level, String)>) -> Die {
+    let lines: Vec<(Level, String)> = lines
+        .into_iter()
+        .map(|(l, m)| (l, crate::argv::absolute_chmod_path(e, m)))
+        .collect();
     print_report(&lines, &rgit_fs::permission_failures(e));
     let code = if lines.last().is_some_and(|(l, _)| *l == Level::Fatal) {
         128

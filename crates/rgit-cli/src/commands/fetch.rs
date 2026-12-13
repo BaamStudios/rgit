@@ -970,6 +970,9 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     if failed && remote.is_configured() {
         let _ = writeln!(err, "error: {}", msg::prune_advice(&remote.name.to_str_lossy()));
     }
+    for late in &result.late_errors {
+        let _ = writeln!(err, "error: {late}");
+    }
     let mut code = result.exit_code();
     drop(err);
     if let (Some(w), false) = (&result.head_warning, quiet_mode) {
@@ -984,7 +987,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         // are visible to it.
         code = code.max(crate::fetch_submodules::fetch(&cli_repo, &sub_opts, &old_tips, &new_tips));
     }
-    if code == 0 && args.auto_maintenance {
+    if (code == 0 || !result.late_errors.is_empty()) && args.auto_maintenance {
         // The automatic maintenance after fetching (a `maintenance run
         // --auto` child process), with the configuration as read after
         // the fetch.

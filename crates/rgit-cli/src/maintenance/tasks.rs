@@ -173,7 +173,9 @@ pub fn run(
         &repo.index_lock_options().pid_file(pid_file),
     ) {
         Ok(l) => l,
-        Err(_) => {
+        Err(e) => {
+            // A lock whose permission bits could not be fixed is said so.
+            crate::argv::noted(&e, String::new());
             if !opts.auto && !opts.quiet {
                 let shown = rgit_fs::path::join(&objects, "maintenance");
                 let shown = shown.strip_prefix(&repo.setup.cwd).unwrap_or(&shown);

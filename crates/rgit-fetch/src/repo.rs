@@ -50,6 +50,10 @@ pub struct LocalRepo {
     child_env: Option<rgit_fs::spawn::ChildEnv>,
     /// `core.sharedRepository`, read from [`LocalRepo::config`] on first use.
     shared: std::sync::OnceLock<rgit_fs::SharedRepository>,
+    /// Errors of the ref update that git reports after the table of
+    /// updated refs and ends the fetch with exit code 255 for (a lock
+    /// whose permission bits could not be fixed).
+    pub(crate) late_errors: std::sync::Mutex<Vec<String>>,
 }
 
 /// The `reference-transaction` hook: called with the state and the
@@ -120,6 +124,7 @@ impl LocalRepo {
             shallow_file: abs(&setup.common_dir).join("shallow"),
             child_env: None,
             shared: std::sync::OnceLock::new(),
+            late_errors: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -278,12 +283,10 @@ fn ref_store(setup: &rgit_repo::Setup, config: &ConfigSet) -> FilesStore {
     if let Ok(Some(ms)) = config.int("core.filesreflocktimeout") {
         options.ref_lock_timeout = rgit_fs::Timeout::from_millis(ms);
     }
-    FilesStore::with_options(
-        setup.common_dir.clone(),
-        setup.format.object_format,
-        options,
-    )
-    .with_worktree(setup.git_dir.clone())
+    // Absolute, as git names the lock files in its messages.
+    let abs = |p: &Path| std::path::absolute(setup.cwd.join(p)).unwrap_or(p.to_path_buf());
+    FilesStore::with_options(abs(&setup.common_dir), setup.format.object_format, options)
+        .with_worktree(abs(&setup.git_dir))
 }
 
 fn committer(config: &ConfigSet) -> Option<Committer> {

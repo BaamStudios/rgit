@@ -20,6 +20,7 @@ crates/rgit-diff/src/lines.rs:thread_local! SLOTS  #734 performance cache, no ob
 crates/rgit-fetch/src/promisor.rs:static ACCEPTED  #724 promisor remotes accepted during this process; needs a per-fetch result instead
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
+crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
 crates/rgit-fs/src/ask.rs:std::env::var_os  #683 GIT_ASK_YESNO names the program that answers 'Should I try again?' (Windows)
 crates/rgit-fs/src/ask.rs:std::io::stderr  #683 the terminal prompt 'Should I try again? (y/n)' of Git for Windows
 crates/rgit-fs/src/ask.rs:std::io::stderr  #683 the terminal prompt of Git for Windows (flush)

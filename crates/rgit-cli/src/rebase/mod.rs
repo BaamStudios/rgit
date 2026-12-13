@@ -369,11 +369,24 @@ fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
     let smudged = mtime.map_or(0, |t| {
         rgit_worktree::stat::smudge_racy_entries(&mut index, t, &checker).unwrap_or(0)
     });
+    let path = repo.setup.cwd.join(repo.index_path());
     if smudged > 0 || index.entries().iter().map(|e| e.stat).ne(before) {
         if let Ok(opts) = crate::index_config::write_options(&repo.config, &index) {
-            let path = repo.setup.cwd.join(repo.index_path());
-            let _ =
-                crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts);
+            // A failure to write is not reported, except that a lock whose
+            // permission bits could not be fixed says so.
+            if let Err(e) =
+                crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
+            {
+                crate::argv::noted(&e, String::new());
+            }
+        }
+    } else {
+        // git takes the lock for its refresh whether or not it writes.
+        match rgit_fs::LockFile::acquire(&path, &repo.index_lock_options()) {
+            Ok(lock) => lock.rollback(),
+            Err(e) => {
+                crate::argv::noted(&e, String::new());
+            }
         }
     }
     let staged = match head {
@@ -789,6 +802,9 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
                     }
                     crate::hooks::post_checkout(&repo, current, Some(orig_head), true)?;
                 }
+                if orig_head != onto {
+                    probe_replay_locks(&repo);
+                }
                 crate::maintenance::run_auto(ctx);
                 if !quiet {
                     crate::argv::outln(&msg::up_to_date(branch_short.as_deref(), false));
@@ -1007,7 +1023,8 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
     if !o.interactive {
         // The comments of the generated list stay in the backup only.
         todo.strip_comments(&comment);
-        write_adj(
+        write_todo(
+            &repo.setup.cwd,
             &state_dir(&repo).join("git-rebase-todo"),
             todo.text(),
             repo.shared(),
@@ -1617,6 +1634,34 @@ fn write_adj(
     shared.apply(path).map_err(io_die)
 }
 
+/// Writes the todo list through its lock file, as git does: a lock that
+/// cannot be taken (or fixed up for `core.sharedRepository`) is reported
+/// as `could not lock '<file>'` and `could not write '<file>'`, and the
+/// rebase stops with exit code 1 (what was written stays).
+fn write_todo(
+    cwd: &Path,
+    path: &Path,
+    data: impl AsRef<[u8]>,
+    shared: rgit_fs::SharedRepository,
+) -> Result<(), Die> {
+    let mut lock = match rgit_fs::LockFile::acquire(path, &rgit_fs::LockOptions::new(shared)) {
+        Ok(l) => l,
+        Err(e) => {
+            crate::argv::noted(&e, String::new());
+            let reason = match &e {
+                rgit_fs::LockError::Io { source, .. } => rgit_fs::messages::strerror(source),
+                other => other.to_string(),
+            };
+            let shown = path.strip_prefix(cwd).unwrap_or(path).display().to_string();
+            eprintln!("error: could not lock '{shown}': {reason}");
+            eprintln!("error: could not write '{shown}': {reason}");
+            return Err(Die::Exit(1));
+        }
+    };
+    std::io::Write::write_all(lock.file_mut(), &unescape(data.as_ref())).map_err(io_die)?;
+    lock.commit().map_err(io_die)
+}
+
 fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Die> {
     std::fs::write(path, unescape(data.as_ref())).map_err(io_die)
 }
@@ -1632,6 +1677,23 @@ pub(crate) fn unescape(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// ([`rgit_bstr::from_vec`]): the counterpart of [`write`].
 pub(crate) fn read_text(path: impl AsRef<Path>) -> std::io::Result<String> {
     std::fs::read(path).map(rgit_bstr::from_vec)
+}
+
+/// What git takes locks for while it replays commits that need no change
+/// (a fast-forward), after the index it wrote when refreshing:
+/// `REBASE_HEAD` and `AUTO_MERGE` (a failure is reported as an `error:`
+/// and goes on). The locks are given back at once.
+fn probe_replay_locks(repo: &Repo) {
+    for name in ["REBASE_HEAD", "AUTO_MERGE"] {
+        let path = rgit_fs::path::join(&repo.setup.git_dir, name);
+        match rgit_fs::LockFile::acquire(&path, &repo.index_lock_options()) {
+            Ok(l) => l.rollback(),
+            Err(e) => {
+                let text = format!("error: cannot lock ref '{name}': {e}");
+                crate::argv::errln(&crate::argv::noted(&e, text));
+            }
+        }
+    }
 }
 
 /// Writes the root reference `name` (`REBASE_HEAD`, `AUTO_MERGE`, ...) of
@@ -1699,9 +1761,14 @@ fn write_state(
         repo.shared(),
     )?;
     if interactive {
-        write_adj(&f("git-rebase-todo"), text + help, repo.shared())?;
+        write_todo(
+            &repo.setup.cwd,
+            &f("git-rebase-todo"),
+            text + help,
+            repo.shared(),
+        )?;
     } else {
-        write_adj(&f("git-rebase-todo"), &text, repo.shared())?;
+        write_todo(&repo.setup.cwd, &f("git-rebase-todo"), &text, repo.shared())?;
         write(&f("done"), "")?;
         write(&f("msgnum"), "0\n")?;
         write(&f("end"), format!("{}\n", todo.count()))?;

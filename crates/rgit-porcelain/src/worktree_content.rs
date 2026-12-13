@@ -186,7 +186,11 @@ fn diagnostic(n: Notice) -> Diagnostic {
         Notice::Error(m) => (Level::Error, m),
         Notice::Fatal(m) => (Level::Fatal, m),
     };
-    Diagnostic { level, text }
+    Diagnostic {
+        level,
+        text,
+        permission_path: None,
+    }
 }
 
 /// A warning of the attribute code (whole lines, some with `warning: `).
@@ -853,6 +857,7 @@ where
             let hint = f.hint.map(|h| Diagnostic {
                 level: Level::Hint,
                 text: h,
+                permission_path: None,
             });
             Error::fatal(f.message).with_diagnostics(hint.into_iter().collect())
         })

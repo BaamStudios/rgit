@@ -1244,6 +1244,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             st.flush();
             return Err(d);
         }
+    } else {
+        // git holds the index lock all along without needing it; a lock it
+        // cannot take is not an error, but a permission fix that failed
+        // says so.
+        let path = st.repo.setup.cwd.join(st.repo.index_path());
+        match rgit_fs::LockFile::acquire(&path, &st.repo.index_lock_options()) {
+            Ok(lock) => lock.rollback(),
+            Err(e) => {
+                crate::argv::noted(&e, String::new());
+            }
+        }
     }
     st.flush();
     Ok(if st.has_errors { 1 } else { 0 })

@@ -44,7 +44,7 @@ use rgit_refs::{RefUpdate, Transaction};
 use rgit_unpack::{Merge, Porcelain, Worktree};
 use rgit_worktree::stat::smudge_racy_entries;
 
-use crate::commands::read_tree::{lock_failed, path_options, unpack_failed};
+use crate::commands::read_tree::{path_options, unpack_failed};
 use crate::messages::sequencer as msg;
 use crate::prelude::*;
 use crate::refs_support::{self, Objects, UpdateHooks};
@@ -1375,7 +1375,15 @@ pub(crate) fn two_way(
 ) -> Result<(), Fail> {
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(|e| {
+        // git first looks at the index without reporting a failure (its
+        // note comes out), then takes the lock and reports the failure.
+        crate::argv::noted(&e, String::new());
+        if let Some(w) = e.warning() {
+            eprintln!("warning: {w}");
+        }
+        Fail::Error(crate::argv::noted(&e, e.to_string()))
+    })?;
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;

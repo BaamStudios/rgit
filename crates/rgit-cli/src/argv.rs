@@ -59,15 +59,41 @@ pub fn permission_notes(paths: &[std::path::PathBuf], message: String) -> String
     if paths.is_empty() {
         return message;
     }
+    let rest = absolute_lock_paths(paths, message);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for p in paths {
+        let abs = rgit_fs::messages::shown(&cwd.join(p));
+        use std::io::Write as _;
+        let line = format!("error: cannot fix permission bits on {abs}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+    rest
+}
+
+/// A line of the report of `e` with the lock file of a failed `chmod`
+/// (`chmod on <lock file> failed`) named by its absolute path, as in git.
+pub fn absolute_chmod_path(e: &rgit_config::WriteError, line: String) -> String {
+    match e {
+        rgit_config::WriteError::Chmod { lock_path, .. } => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            line.replace(
+                &rgit_fs::messages::shown(lock_path),
+                &rgit_fs::messages::shown(&cwd.join(lock_path)),
+            )
+        }
+        _ => line,
+    }
+}
+
+/// `message` with the lock paths `paths` made absolute where it quotes
+/// them.
+pub fn absolute_lock_paths(paths: &[std::path::PathBuf], message: String) -> String {
     let mut rest = message;
     let cwd = std::env::current_dir().unwrap_or_default();
     for p in paths {
         let abs = rgit_fs::messages::shown(&cwd.join(p));
         let rel = rgit_fs::messages::shown(p);
         rest = rest.replace(&format!("'{rel}'"), &format!("'{abs}'"));
-        use std::io::Write as _;
-        let line = format!("error: cannot fix permission bits on {abs}\n");
-        let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
     rest
 }

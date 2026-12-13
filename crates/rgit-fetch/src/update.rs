@@ -271,6 +271,18 @@ pub fn apply_all(
                 out[i] = Some(Status::Failed(Box::new(items[i].2.clone())));
             }
         }
+        Err(e) if !rgit_fs::permission_failures(&e).is_empty() => {
+            // The transaction cannot lock a ref and its permission bits
+            // cannot be fixed: git says so as it happens, shows the refs
+            // as updated and reports the error after the table.
+            for p in rgit_fs::permission_failures(&e) {
+                repo.sink
+                    .error(&format!("cannot fix permission bits on {}", p.display()));
+            }
+            if let Ok(mut late) = repo.late_errors.lock() {
+                late.push(e.to_string());
+            }
+        }
         Err(_) => {
             if repo.refs.options().ignore_case && !repo.refs.uses_reftable() {
                 let names: Vec<String> = batch

@@ -20,8 +20,14 @@ use crate::{Context, Die};
 
 /// Print diagnostics of the library the way git prints them.
 pub fn print_diagnostics(diagnostics: &[rgit_porcelain::Diagnostic]) {
+    let mut noted: Vec<std::path::PathBuf> = Vec::new();
     for d in diagnostics {
-        let text = d.to_string();
+        if let Some(p) = &d.permission_path {
+            crate::argv::permission_notes(std::slice::from_ref(p), String::new());
+            noted.push(p.clone());
+            continue;
+        }
+        let text = crate::argv::absolute_lock_paths(&noted, d.to_string());
         if crate::odb_env::already_told(&text) {
             continue;
         }

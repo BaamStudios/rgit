@@ -220,7 +220,7 @@ pub fn write_die(e: WriteError) -> Die {
     for (level, line) in e.report() {
         // The note of a lock whose permission bits could not be fixed
         // comes out first, as `error: cannot fix permission bits on ...`.
-        let line = crate::argv::permission_notes(&notes, line);
+        let line = crate::argv::absolute_chmod_path(&e, crate::argv::permission_notes(&notes, line));
         let _ = writeln!(err, "{} {line}", level.prefix());
         notes.clear();
     }

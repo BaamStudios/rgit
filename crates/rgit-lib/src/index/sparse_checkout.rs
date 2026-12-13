@@ -126,7 +126,14 @@ impl Repository {
             cone,
             si,
         )
-        .map_err(|message| Error::Config { message })
+        .map_err(|e| Error::Config {
+            message: e.fatal.unwrap_or_else(|| {
+                e.diagnostics
+                    .last()
+                    .map(|d| d.text.clone())
+                    .unwrap_or_default()
+            }),
+        })
     }
 
     fn lock_sparse_file(&self) -> Result<LockFile> {

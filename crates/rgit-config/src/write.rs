@@ -47,6 +47,15 @@ pub enum WriteError {
         /// The cause.
         source: EditError,
     },
+    /// The permissions of the old file could not be given to the lock
+    /// file (`chmod on <lock file> failed: <reason>`, exit 4).
+    #[error("chmod on {} failed: {}", .lock_path.display(), messages::io_error_text(.source))]
+    Chmod {
+        /// The lock file.
+        lock_path: PathBuf,
+        /// The cause.
+        source: std::io::Error,
+    },
     /// Writing or renaming the lock file failed.
     #[error("{}", if *.commit {
         messages::could_not_commit(.path.display(), .source)
@@ -133,6 +142,7 @@ impl WriteError {
     /// git's exit code.
     pub fn exit_code(&self) -> i32 {
         match self {
+            WriteError::Chmod { .. } => 4,
             WriteError::Lock { .. } | WriteError::Write { .. } => 255,
             WriteError::Read { terse: true, .. } => 255,
             WriteError::Read { .. } => 3,
@@ -180,10 +190,11 @@ pub fn edit_file(
         commit,
     };
     if let Some(perm) = mode {
+        let lock_path = lockfile.lock_path().to_owned();
         lockfile
             .file_mut()
             .set_permissions(perm)
-            .map_err(|e| write_err(e, false))?;
+            .map_err(|source| WriteError::Chmod { lock_path, source })?;
     }
     lockfile.write_all(&new).map_err(|e| write_err(e, false))?;
     lockfile.commit().map_err(|e| write_err(e, true))

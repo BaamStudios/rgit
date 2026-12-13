@@ -175,7 +175,11 @@ impl<'a> Resolver<'a> {
     }
 
     fn report(&mut self, level: Level, text: String) {
-        let d = Diagnostic { level, text };
+        let d = Diagnostic {
+            level,
+            text,
+            permission_path: None,
+        };
         match self.hooks.report {
             Some(f) => f(&d),
             None => self.diagnostics.push(d),
@@ -193,6 +197,7 @@ impl<'a> Resolver<'a> {
                     None => self.diagnostics.push(Diagnostic {
                         level: Level::Fatal,
                         text: m,
+                        permission_path: None,
                     }),
                 }
                 None

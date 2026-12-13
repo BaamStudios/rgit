@@ -104,6 +104,18 @@ pub enum InitError {
     /// Writing the configuration file failed.
     #[error("{0}")]
     Write(#[from] rgit_config::WriteError),
+    /// A `core.*` setting of the new repository could not be written:
+    /// the reasons, then `fatal: could not set '<key>' to '<value>'`.
+    #[error("could not set '{key}' to '{value}'")]
+    Set {
+        /// Why.
+        #[source]
+        source: Box<rgit_config::WriteError>,
+        /// The key.
+        key: String,
+        /// The value.
+        value: String,
+    },
     /// `core.sharedRepository` is invalid.
     #[error("{0}")]
     Shared(#[from] SharedRepositoryError),
@@ -146,6 +158,11 @@ impl InitError {
             InitError::Repo(e) => e.report(),
             InitError::Config(e) => e.report(),
             InitError::Write(e) => e.report(),
+            InitError::Set { source, .. } => {
+                let mut lines = source.report();
+                lines.push((Level::Fatal, self.to_string()));
+                lines
+            }
             _ => vec![(Level::Fatal, self.to_string())],
         }
     }
@@ -772,13 +789,13 @@ fn write_config(path: &Path, config: &ConfigSet, v: &ConfigValues<'_>) -> Result
             all: false,
             comment: None,
         };
-        rgit_config::write::set_in_file(path, &lock, &req)?;
+        rgit_config::write::set_in_file(path, &lock, &req).map_err(|source| InitError::Set {
+            source: Box::new(source),
+            key: key.to_owned(),
+            value: value.to_owned(),
+        })?;
         Ok(())
     };
-    // The file has to exist for the file mode probe.
-    if !path.exists() {
-        template::write_new(path, b"", false, v.shared)?;
-    }
     let mut version = v.existing_version.unwrap_or(0).max(0);
     // The extensions need format version 1; git writes them first.
     if v.sha256 {
@@ -797,6 +814,10 @@ fn write_config(path: &Path, config: &ConfigSet, v: &ConfigValues<'_>) -> Result
         version = version.max(1);
     }
     set("core.repositoryformatversion", &version.to_string())?;
+    // The file has to exist for the file mode probe.
+    if !path.exists() {
+        template::write_new(path, b"", false, v.shared)?;
+    }
     set("core.filemode", bool_str(probe_filemode(path)))?;
     set("core.bare", bool_str(v.bare))?;
     if !v.bare {
