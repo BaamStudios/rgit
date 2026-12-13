@@ -121,6 +121,8 @@ struct Changes {
     /// A deleted file that rename detection may need (see
     /// [`collect_changes`]).
     relevant: Vec<Vec<u8>>,
+    /// Files all three trees agree on, met in the directories walked late.
+    agreed: usize,
     /// The directories holding a file this side added, deleted or
     /// changed ("" for the top directory).
     changed_dirs: HashSet<Vec<u8>>,
@@ -1409,7 +1411,7 @@ fn known_paths(out: &[Changes; 2], deferred: &Deferred) -> usize {
             }
         }
     }
-    all.len()
+    all.len() + out[0].agreed
 }
 
 struct Walk<'a> {
@@ -1465,6 +1467,9 @@ impl Walk<'_> {
         let mut marked = [false; 2];
         for (name, es) in names {
             if es[0] == es[1] && es[0] == es[2] {
+                if deferred.is_none() && es[0].is_some_and(|v| kind(v.mode) != Kind::Tree) {
+                    out[0].agreed += 1;
+                }
                 continue;
             }
             let path = [prefix.as_slice(), name].concat();
