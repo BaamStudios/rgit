@@ -239,6 +239,11 @@ pub const HINT_SUBMODULE_PATH_CONFIG: &str = "enabling extensions.submodulePathC
 pub fn refusing_nested_git_dir(path: &str) -> String {
     format!("refusing to create/use '{path}' in another submodule's  git dir.")
 }
+pub fn refusing_nested_git_dir_final(path: &str) -> String {
+    format!(
+        "refusing to create/use '{path}' in another submodule's git dir. Enabling extensions.submodulePathConfig should fix this."
+    )
+}
 pub const GITMODULES_NOT_IN_WORK_TREE: &str =
     "please make sure that the .gitmodules file is in the working tree";
 pub fn gitdir_config_missing(name: &str) -> String {

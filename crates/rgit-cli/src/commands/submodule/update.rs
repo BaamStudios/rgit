@@ -2,7 +2,7 @@
 //! `git submodule init` and `git submodule update`.
 
 use rgit_fs::path::JoinGit as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::messages::submodule_cmd as msg;
 use crate::prelude::*;
@@ -733,27 +733,61 @@ pub struct CloneArgs<'a> {
     pub filter: Option<&'a str>,
 }
 
-/// A submodule's git directory must not lie inside the git directory of
-/// another submodule (`modules/a` and `modules/a/hooks`).
-fn check_not_nested(modules: &Path, git_dir: &Path) -> Result<(), Die> {
-    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+/// The innermost-first enclosing git directory of `git_dir` below `modules`
+/// (`modules/a` for `modules/a/hooks`).
+fn enclosing_git_dir(modules: &Path, git_dir: &Path) -> Option<PathBuf> {
     let mut cur = git_dir.parent();
     while let Some(p) = cur {
         if !p.starts_with(modules) || p == modules {
             break;
         }
         if p.join_git("HEAD").is_file() && p.join_git("objects").is_dir() {
-            let (inner, outer) = (abs(git_dir), abs(p));
-            eprintln!(
-                "error: {}",
-                msg::git_dir_inside_git_dir(&inner.to_string_lossy(), &outer.to_string_lossy())
-            );
-            eprintln!("hint: {}", msg::HINT_SUBMODULE_PATH_CONFIG);
-            return Err(Die::Fatal(msg::refusing_nested_git_dir(
-                &inner.to_string_lossy(),
-            )));
+            return Some(p.to_path_buf());
         }
         cur = p.parent();
+    }
+    None
+}
+
+/// `p` (below the superproject's git directory) as git shows it: relative
+/// to the top of the work tree when the git directory was discovered.
+fn shown_git_path(sup: &Super, p: &Path) -> String {
+    let setup_dir = &sup.repo.setup.git_dir;
+    if !rgit_fs::path::is_absolute(setup_dir)
+        && let Ok(rest) = p.strip_prefix(&sup.git_dir)
+    {
+        return setup_dir.join(rest).to_string_lossy().into_owned();
+    }
+    p.to_string_lossy().into_owned()
+}
+
+/// A submodule's git directory must not lie inside the git directory of
+/// another submodule (`modules/a` and `modules/a/hooks`).
+fn check_not_nested(sup: &Super, git_dir: &Path) -> Result<(), Die> {
+    let modules = sup.git_dir.join_git("modules");
+    let git_dir = std::path::absolute(git_dir).unwrap_or_else(|_| git_dir.to_path_buf());
+    if let Some(outer) = enclosing_git_dir(&modules, &git_dir) {
+        let inner = shown_git_path(sup, &git_dir);
+        eprintln!(
+            "error: {}",
+            msg::git_dir_inside_git_dir(&inner, &shown_git_path(sup, &outer))
+        );
+        eprintln!("hint: {}", msg::HINT_SUBMODULE_PATH_CONFIG);
+        return Err(Die::Fatal(msg::refusing_nested_git_dir(&inner)));
+    }
+    Ok(())
+}
+
+/// The same test after the clone: a parallel clone may have created the
+/// enclosing git directory meanwhile; this one then gives way.
+fn recheck_not_nested(sup: &Super, git_dir: &Path) -> Result<(), Die> {
+    let modules = sup.git_dir.join_git("modules");
+    let git_dir = std::path::absolute(git_dir).unwrap_or_else(|_| git_dir.to_path_buf());
+    if let Some(outer) = enclosing_git_dir(&modules, &git_dir) {
+        let _ = std::fs::remove_file(git_dir.join_git("HEAD"));
+        let (inner, outer) = (git_dir.to_string_lossy(), outer.to_string_lossy());
+        eprintln!("error: {}", msg::git_dir_inside_git_dir(&inner, &outer));
+        return Err(Die::Fatal(msg::refusing_nested_git_dir_final(&inner)));
     }
     Ok(())
 }
@@ -777,7 +811,7 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
         std::fs::create_dir_all(&dir).map_err(|e| Die::Fatal(e.to_string()))?;
         return common::connect(&dir, &git_dir);
     }
-    check_not_nested(&sup.git_dir.join_git("modules"), &git_dir)?;
+    check_not_nested(sup, &git_dir)?;
     let dir_s = dir.to_string_lossy().into_owned();
     if a.require_init
         && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some())
@@ -836,6 +870,7 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
     if common::run_status(&mut cmd)? != 0 {
         return Err(Die::Fatal(msg::clone_failed(a.url, &dir_s)));
     }
+    recheck_not_nested(sup, &git_dir)?;
     common::connect(&dir, &git_dir)?;
     // The submodule passes the settings on to its own submodules.
     if let Some(strategy) = strategy {
