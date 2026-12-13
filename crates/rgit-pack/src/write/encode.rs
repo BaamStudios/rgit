@@ -26,50 +26,68 @@ const MAX_INSERT: usize = 0x7f;
 /// Largest base offset a copy instruction can address.
 const MAX_OFFSET: usize = u32::MAX as usize;
 
-/// Multiplier of the polynomial rolling hash.
-const MUL: u32 = 0x0100_0193;
+/// The reduction polynomial of the block fingerprint.
+const POLY: u32 = 0xab59_b4d1;
 
-/// A pseudo-random 32-bit value per byte value, so that the polynomial
-/// hash mixes all bits of the input bytes.
-const BYTE_MIX: [u32; 256] = {
+/// `T[c]`: what is folded in when byte `c` is shifted out of the top of
+/// the 32-bit fingerprint (linear over XOR; built from the powers of two).
+const REDUCE: [u32; 256] = {
     let mut t = [0u32; 256];
-    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let mut i = 0;
+    t[1] = POLY;
+    let mut k = 1;
+    while k < 128 {
+        let shifted = t[k] << 1;
+        t[2 * k] = if shifted & 0x8000_0000 != 0 {
+            shifted ^ POLY
+        } else {
+            shifted
+        };
+        k *= 2;
+    }
+    let mut i = 3;
     while i < 256 {
-        // splitmix64
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^= z >> 31;
-        t[i] = z as u32;
+        if i & (i - 1) != 0 {
+            let low = i & (!i + 1);
+            t[i] = t[low] ^ t[i ^ low];
+        }
         i += 1;
     }
     t
 };
 
-/// `MUL` to the power `BLOCK - 1`: the weight of the byte that leaves the
-/// window.
-const OUT_WEIGHT: u32 = {
-    let mut w = 1u32;
-    let mut i = 1;
-    while i < BLOCK {
-        w = w.wrapping_mul(MUL);
-        i += 1;
-    }
-    w
-};
-
-fn block_hash(block: &[u8]) -> u32 {
-    block.iter().fold(0u32, |h, &b| {
-        h.wrapping_mul(MUL).wrapping_add(BYTE_MIX[b as usize])
-    })
+/// One byte of the fingerprint.
+#[inline]
+const fn step(v: u32, b: u8) -> u32 {
+    ((v << 8) | b as u32) ^ REDUCE[(v >> 23) as usize]
 }
 
+/// `OUT[c]`: the fingerprint of the 16 bytes `c, 0, ..., 0`, which is what
+/// byte `c` contributes while it is the oldest of the window.
+const OUT: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut c = 0;
+    while c < 256 {
+        let mut v = step(0, c as u8);
+        let mut i = 1;
+        while i < BLOCK {
+            v = step(v, 0);
+            i += 1;
+        }
+        t[c] = v;
+        c += 1;
+    }
+    t
+};
+
+/// The fingerprint of a block of [`BLOCK`] bytes.
+fn block_hash(block: &[u8]) -> u32 {
+    block.iter().fold(0u32, |h, &b| step(h, b))
+}
+
+/// The fingerprint of the window after `out` leaves and `inp` enters.
+#[inline]
 fn roll(h: u32, out: u8, inp: u8) -> u32 {
-    h.wrapping_sub(BYTE_MIX[out as usize].wrapping_mul(OUT_WEIGHT))
-        .wrapping_mul(MUL)
-        .wrapping_add(BYTE_MIX[inp as usize])
+    step(h ^ OUT[out as usize], inp)
 }
 
 /// The block table of one base.
@@ -102,24 +120,21 @@ impl DeltaIndex {
         };
         let bits = bucket_bits(blocks);
         let buckets = 1usize << bits;
-        // Of a run of equal blocks (a repeated byte, say) only the first
-        // is kept: a match found there runs on through the others.
+        // Of a run of consecutive equal blocks only the lowest is kept: a
+        // match found there runs on through the others.
         let mut hashes: Vec<(u32, u32)> = Vec::with_capacity(blocks);
-        let mut prev: Option<&[u8]> = None;
+        let mut prev = None;
         for i in 0..blocks {
             let at = i * BLOCK + 1;
-            let block = &base[at..at + BLOCK];
-            if prev == Some(block) {
+            let h = block_hash(&base[at..at + BLOCK]);
+            if prev == Some(h) {
                 continue;
             }
-            prev = Some(block);
-            hashes.push((block_hash(block), at as u32));
+            prev = Some(h);
+            hashes.push((h, at as u32));
         }
-        // Group by bucket, then by hash, earliest offsets first: among
-        // equally long matches the first in the base wins, as in git. The
-        // blocks come in offset order, so a counting sort by bucket keeps
-        // the offsets in order; a bucket holds a few blocks, which are
-        // then ordered by their hash (stably).
+        // Group by bucket, offsets ascending within a bucket (a stable
+        // counting sort: the blocks come in offset order).
         let bucket_of = |h: u32| bucket(h, bits);
         let mut starts = vec![0u32; buckets + 1];
         for e in &hashes {
@@ -139,42 +154,18 @@ impl DeltaIndex {
             entries[*s as usize] = *e;
         }
         drop(hashes);
-        // Order each bucket by hash, stably (its blocks are in offset
-        // order here), and cull the runs of equal hashes: git culls a
-        // bucket of more than 64 blocks, and such a bucket is in practice
-        // a run of one block repeated. The table is compacted in place
-        // (it is the largest transient of a search).
+        // Cull each bucket of more than 64 entries to 64, spread over it.
+        // The table is compacted in place (it is the largest transient of
+        // a search).
         let mut kept = 0usize;
         let mut from = 0usize;
         for b in 0..buckets {
             let to = starts[b + 1] as usize;
             starts[b] = kept as u32;
-            let bucket = &mut entries[from..to];
-            if bucket.len() > 1 {
-                if bucket.len() <= 16 {
-                    for i in 1..bucket.len() {
-                        let mut j = i;
-                        while j > 0 && bucket[j - 1].0 > bucket[j].0 {
-                            bucket.swap(j - 1, j);
-                            j -= 1;
-                        }
-                    }
-                } else {
-                    bucket.sort_by_key(|e| e.0);
-                }
-            }
-            let mut r = from;
-            while r < to {
-                let mut e = r + 1;
-                while e < to && entries[e].0 == entries[r].0 {
-                    e += 1;
-                }
-                cull(e - r, |i| {
-                    entries[kept] = entries[r + i];
-                    kept += 1;
-                });
-                r = e;
-            }
+            cull(to - from, |i| {
+                entries[kept] = entries[from + i];
+                kept += 1;
+            });
             from = to;
         }
         starts[buckets] = kept as u32;
@@ -249,7 +240,7 @@ fn slot(h: u32, bits: u32) -> usize {
 }
 
 fn bucket(h: u32, bits: u32) -> usize {
-    (h.wrapping_mul(0x9e37_79b1) >> (32 - bits)) as usize
+    (h & ((1u32 << bits) - 1)) as usize
 }
 
 /// Length of the common prefix of `a` and `b`.
@@ -562,64 +553,63 @@ mod tests {
     }
 
     /// The table built the plain way: the blocks of each bucket as lists
-    /// in offset order, culled, then ordered by hash.
-    fn sorted_table(base: &[u8]) -> (Vec<u32>, Vec<(u32, u32)>) {
+    /// in offset order, culled.
+    fn plain_table(base: &[u8]) -> (Vec<u32>, Vec<(u32, u32)>) {
         let blocks = base.len().saturating_sub(1) / BLOCK;
         let bits = bucket_bits(blocks);
         let buckets = 1usize << bits;
         let mut lists: Vec<Vec<(u32, u32)>> = vec![Vec::new(); buckets];
-        let mut prev: Option<&[u8]> = None;
+        let mut prev = None;
         for i in 0..blocks {
             let at = i * BLOCK + 1;
-            let block = &base[at..at + BLOCK];
-            if prev == Some(block) {
+            let h = block_hash(&base[at..at + BLOCK]);
+            if prev == Some(h) {
                 continue;
             }
-            prev = Some(block);
-            let h = block_hash(block);
+            prev = Some(h);
             lists[bucket(h, bits)].push((h, at as u32));
         }
         let mut starts = vec![0u32; buckets + 1];
         let mut entries = Vec::new();
         for (b, list) in lists.iter().enumerate() {
-            let mut keep = Vec::new();
-            let mut sorted = list.clone();
-            sorted.sort_by_key(|e| e.0);
-            let mut r = 0;
-            while r < sorted.len() {
-                let run: Vec<_> = sorted[r..]
-                    .iter()
-                    .take_while(|e| e.0 == sorted[r].0)
-                    .copied()
-                    .collect();
-                r += run.len();
-                if run.len() <= MAX_PER_BUCKET {
-                    keep.extend(run);
-                } else {
-                    // 64 are kept, evenly spread over the run.
-                    let count = run.len();
-                    let mut at = 0usize;
-                    let mut acc = 0i64;
-                    while at < count {
-                        keep.push(run[at]);
+            if list.len() <= MAX_PER_BUCKET {
+                entries.extend(list.iter().copied());
+            } else {
+                // 64 are kept, evenly spread over the list.
+                let count = list.len();
+                let mut at = 0usize;
+                let mut acc = 0i64;
+                while at < count {
+                    entries.push(list[at]);
+                    at += 1;
+                    acc += (count - MAX_PER_BUCKET) as i64;
+                    while acc > 0 && at < count {
                         at += 1;
-                        acc += (count - MAX_PER_BUCKET) as i64;
-                        while acc > 0 && at < count {
-                            at += 1;
-                            acc -= MAX_PER_BUCKET as i64;
-                        }
+                        acc -= MAX_PER_BUCKET as i64;
                     }
                 }
             }
-            keep.sort_by_key(|e| e.0);
-            entries.extend(keep);
             starts[b + 1] = entries.len() as u32;
         }
         (starts, entries)
     }
 
     #[test]
-    fn table_is_the_sorted_one() {
+    fn fingerprint_table_values() {
+        assert_eq!(REDUCE[1], 0xab59_b4d1);
+        assert_eq!(REDUCE[2], 0x56b3_69a2);
+        assert_eq!(REDUCE[3], 0xfdea_dd73);
+        assert_eq!(REDUCE[4], 0x063f_6795);
+        assert_eq!(REDUCE[128], 0x6cb5_4671);
+        for a in 0..256 {
+            for b in [1usize, 5, 77, 200] {
+                assert_eq!(REDUCE[a ^ b], REDUCE[a] ^ REDUCE[b]);
+            }
+        }
+    }
+
+    #[test]
+    fn table_is_the_plain_one() {
         let mut bases = vec![
             Vec::new(),
             vec![7u8; 5],
@@ -639,7 +629,7 @@ mod tests {
         bases.push(rep);
         for base in bases {
             let index = DeltaIndex::new(&base);
-            let (starts, entries) = sorted_table(&base);
+            let (starts, entries) = plain_table(&base);
             assert_eq!(index.starts, starts, "starts, {} bytes", base.len());
             assert_eq!(index.entries, entries, "entries, {} bytes", base.len());
         }
