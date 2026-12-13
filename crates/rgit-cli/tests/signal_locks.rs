@@ -13,6 +13,23 @@ use std::time::{Duration, Instant};
 
 fn command(home: &Path, repo: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_rgit"));
+    // A test run started as a background job of a shell has SIGINT, SIGQUIT
+    // and SIGHUP ignored, and `rgit` would inherit that and (like any
+    // program) leave an ignored signal ignored: the tests send these signals
+    // and need their default disposition.
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: only `signal`, which is async-signal-safe, between fork
+        // and exec.
+        unsafe {
+            c.pre_exec(|| {
+                for sig in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM] {
+                    libc::signal(sig, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+    }
     c.args(args)
         .current_dir(repo)
         .env("HOME", home)
@@ -66,13 +83,53 @@ fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
     }
 }
 
+/// A child of a test, killed and reaped when the test ends in any way
+/// (success, failed assertion, panic). `stray` names a file with the pid of
+/// a grandchild (the hook) that outlives its parent and is killed as well.
+struct Running {
+    child: Child,
+    stray: Option<PathBuf>,
+}
+
+impl Running {
+    fn new(child: Child) -> Running {
+        Running { child, stray: None }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(pid) = self
+            .stray
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+        {
+            let _ = Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+/// Sends `signal` and waits (30 seconds at most) for the process to die
+/// of it.
 fn kill(child: &mut Child, signal: &str) {
     let st = Command::new("kill")
         .args([format!("-{signal}"), child.id().to_string()])
         .status()
         .unwrap();
     assert!(st.success());
-    let st = child.wait().unwrap();
+    let start = Instant::now();
+    let st = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{signal}: the process did not end"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert!(!st.success(), "{signal}: {st:?}");
 }
 
@@ -94,18 +151,19 @@ fn index_lock_during_pre_commit_hook() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(repo.join("f"), "b\n").unwrap();
-        let mut child = command(&home, &repo, &["commit", "-q", "-a", "-m", "two"])
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = Running::new(
+            command(&home, &repo, &["commit", "-q", "-a", "-m", "two"])
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        child.stray = Some(ready.clone());
         wait_for("the hook", || ready.exists());
         let mut held = Vec::new();
         locks(&repo.join(".git"), &mut held);
         assert_eq!(held, vec![repo.join(".git/index.lock")]);
-        kill(&mut child, signal);
-        // The hook's sleep outlives rgit; stop it.
-        let pid = std::fs::read_to_string(&ready).unwrap();
-        let _ = Command::new("kill").arg(pid.trim()).status();
+        kill(&mut child.child, signal);
+        // The hook's sleep outlives rgit; it is stopped when `child` drops.
         let mut left = Vec::new();
         locks(&repo.join(".git"), &mut left);
         assert!(left.is_empty(), "{signal}: {left:?}");
@@ -116,19 +174,21 @@ fn index_lock_during_pre_commit_hook() {
 fn ref_lock_of_prepared_transaction() {
     for signal in ["INT", "TERM"] {
         let (_dir, home, repo) = setup();
-        let mut child = command(&home, &repo, &["update-ref", "--stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
+        let mut child = Running::new(
+            command(&home, &repo, &["update-ref", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut stdin = child.child.stdin.take().unwrap();
         stdin
             .write_all(b"start\nupdate refs/heads/new HEAD\nprepare\n")
             .unwrap();
         stdin.flush().unwrap();
         let lock = repo.join(".git/refs/heads/new.lock");
         wait_for("the ref lock", || lock.exists());
-        kill(&mut child, signal);
+        kill(&mut child.child, signal);
         drop(stdin);
         let mut left = Vec::new();
         locks(&repo.join(".git"), &mut left);
@@ -211,13 +271,26 @@ fn signal_from_the_editor(rounds: usize, stack: Option<libc::rlim_t>, blocked_wa
                 });
             }
         }
-        let st = merge
-            .env("GIT_EDITOR", &editor)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
+        let mut run = Running::new(
+            merge
+                .env("GIT_EDITOR", &editor)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        let st = loop {
+            if let Some(st) = run.child.try_wait().unwrap() {
+                break st;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the merge did not end"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
         assert_eq!(st.signal(), Some(libc::SIGTERM), "{st:?}");
         let mut left = Vec::new();
         locks(&repo.join(".git"), &mut left);

@@ -864,7 +864,17 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     // A store with the configured reftable settings (`reftable.blockSize`
     // and the like), held for the whole fetch: the stack keeps them only
     // while a store pins it, and the fetch writes its tables through it.
-    let settings_store = crate::refs_support::ref_store(&setup, &repo.config);
+    // The fetch's own store names its directories absolutely (as git does
+    // in lock messages) and stacks are shared by path: use the same paths.
+    let settings_store = {
+        let mut abs = setup.clone();
+        let full = |p: &std::path::Path| {
+            std::path::absolute(setup.cwd.join(p)).unwrap_or_else(|_| p.to_path_buf())
+        };
+        abs.common_dir = full(&setup.common_dir);
+        abs.git_dir = full(&setup.git_dir);
+        crate::refs_support::ref_store(&abs, &repo.config)
+    };
     // The refs as they were (unpeeled: only peeled when a fetched tip is
     // new, see `fetch_submodules::fetch`).
     let old_tips: Vec<rgit_hash::ObjectId> = if recursing {
