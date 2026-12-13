@@ -30,6 +30,8 @@
 
 pub mod messages;
 mod proc_receive;
+pub mod ingest;
+pub mod refs;
 pub mod settings;
 
 use std::collections::HashSet;

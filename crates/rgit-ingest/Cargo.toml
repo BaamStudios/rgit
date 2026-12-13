@@ -1,0 +1,27 @@
+[package]
+name = "rgit-ingest"
+description = "Receiving a pack into a repository for rgit: index-pack and unpack-objects as library calls, fsck and connectivity checks, quarantine directories (clean-room, not affiliated with the Git project)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rgit-config = { path = "../rgit-config" }
+rgit-fs = { path = "../rgit-fs" }
+rgit-hash = { path = "../rgit-hash" }
+rgit-object = { path = "../rgit-object" }
+rgit-odb = { path = "../rgit-odb" }
+rgit-pack = { path = "../rgit-pack" }
+rgit-progress = { path = "../rgit-progress" }
+rgit-revwalk = { path = "../rgit-revwalk" }
+rgit-submodule = { path = "../rgit-submodule" }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

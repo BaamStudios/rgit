@@ -17,6 +17,7 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] 
 rgit-bstr = { path = "../rgit-bstr" }
 rgit-config = { path = "../rgit-config" }
 rgit-hash = { path = "../rgit-hash" }
+rgit-ingest = { path = "../rgit-ingest" }
 rgit-messages = { path = "../rgit-messages" }
 rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
