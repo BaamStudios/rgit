@@ -296,11 +296,19 @@ impl Engine<'_> {
         // The directories each side deleted files from.
         let mut deleted_dirs: [HashSet<Vec<u8>>; 2] = Default::default();
         for (side, c) in changes.iter().enumerate() {
-            // Files deleted here and added again under another name are
-            // moved, no plain deletions.
+            // Files deleted here and added again under another name, or
+            // deleted by both sides, are moved: no plain deletions.
             let readded: HashSet<_> = c.added.iter().map(|(_, v)| v.oid).collect();
+            let other: HashSet<&[u8]> = changes[1 - side]
+                .deleted
+                .iter()
+                .map(|(p, _)| p.as_slice())
+                .collect();
             for (p, v) in &c.deleted {
-                if c.typechanged.contains(p) || readded.contains(&v.oid) {
+                if c.typechanged.contains(p)
+                    || readded.contains(&v.oid)
+                    || other.contains(p.as_slice())
+                {
                     continue;
                 }
                 let d = dirname(p);
