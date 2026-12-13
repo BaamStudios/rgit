@@ -104,6 +104,7 @@ pub(crate) fn merge(
         cacheable: Vec::new(),
         new_pairs: None,
         redo: Default::default(),
+        quiet: false,
     };
     // git reads the three trees before anything else.
     for t in [base, ours, theirs] {
@@ -223,6 +224,8 @@ struct Engine<'a> {
     /// Per side: the pairs of the relevant sources found by the first
     /// collection, when the collection is redone (see `prepare_renames`).
     redo: [HashMap<Vec<u8>, Option<Vec<u8>>>; 2],
+    /// No trace region for the rename detection (it is thrown away).
+    quiet: bool,
     /// Our side's sources whose rename (or its absence) is worth
     /// remembering: the relevant ones and the remembered ones.
     cacheable: Vec<Vec<u8>>,

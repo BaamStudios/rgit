@@ -300,6 +300,9 @@ impl Engine<'_> {
                 }
             }
             let mut renames: [BTreeMap<Vec<u8>, Vec<u8>>; 2] = Default::default();
+            // The detection before a redo is not one git makes.
+            let redoing = !again && after >= 3 * before;
+            self.quiet = redoing;
             {
                 let _r = rgit_trace::trace2::region("merge", "regular renames", true);
                 for side in 0..2 {
@@ -311,7 +314,8 @@ impl Engine<'_> {
                     )?;
                 }
             }
-            if !again && after >= 3 * before {
+            self.quiet = false;
+            if redoing {
                 again = true;
                 for side in 0..2 {
                     self.redo[side] = changes[side]
@@ -438,6 +442,12 @@ impl Engine<'_> {
         self.new_pairs = Some(pairs);
     }
 
+    /// Whether the side added the path in a directory only it changed and
+    /// that was not walked (it is no source's business).
+    fn added_unseen(&self, pass: &mut Pass, side: usize, dst: &[u8]) -> Result<bool, Error> {
+        Ok(pass.get(self, side + 1, dst)?.is_some() && pass.get(self, 0, dst)?.is_none())
+    }
+
     /// The renames of one side (0 ours, 1 theirs): source to destination.
     fn detect_renames(
         &mut self,
@@ -479,7 +489,8 @@ impl Engine<'_> {
             match remembered.and_then(|m| m.get(path)) {
                 Some(Some(dst))
                     if (redo && self.redo[side].contains_key(path)
-                        || added.contains(dst.as_slice()))
+                        || added.contains(dst.as_slice())
+                        || self.added_unseen(pass, side, dst)?)
                         && !taken.contains(dst) =>
                 {
                     taken.insert(dst.clone());
@@ -519,7 +530,8 @@ impl Engine<'_> {
             }
             relevant.push(need);
         }
-        let _region = call.then(|| rgit_trace::trace2::region("diff", "diffcore_rename", true));
+        let _region = (call && !self.quiet)
+            .then(|| rgit_trace::trace2::region("diff", "diffcore_rename", true));
         // Empty files are never rename sources.
         let empty = self.objects.hash_kind().empty_blob();
         let mut sources: Vec<(&(Vec<u8>, Version), Need)> = fresh
