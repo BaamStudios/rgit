@@ -87,19 +87,15 @@ pub(crate) struct SearchOptions {
 
 impl SearchOptions {
     /// Whether `cand` counts towards the `Compressing objects` meter: an
-    /// object that may get a new delta. Like git, objects of up to
-    /// [`METER_MIN_SIZE`] bytes are not counted.
+    /// object that may get a new delta. Like git, objects of less than
+    /// [`MIN_SIZE`] bytes are not counted.
     pub fn counted(&self, cand: &Candidate) -> bool {
         cand.fixed_depth.is_none()
             && !cand.base_only
-            && cand.size > METER_MIN_SIZE
+            && cand.size >= MIN_SIZE
             && cand.size <= self.big_file_threshold
     }
 }
-
-/// Objects up to this size are left out of the `Compressing objects`
-/// count (observed from git).
-const METER_MIN_SIZE: u64 = 50;
 
 /// One object taking part in the search.
 #[derive(Debug, Clone, Copy)]
@@ -198,8 +194,9 @@ impl Slot {
     }
 }
 
-/// Smallest object worth a delta.
-const MIN_SIZE: u64 = 32;
+/// Smaller objects (of the new deltas' targets and bases alike) are left
+/// out of the search altogether, as in git.
+const MIN_SIZE: u64 = 50;
 
 /// Sort `cands` and search deltas. Returns `(position, delta)` pairs.
 pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
@@ -213,7 +210,9 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
         return Ok(Vec::new());
     }
     cands.retain(|c| {
-        c.size <= opts.big_file_threshold && (!c.no_delta || c.fixed_depth.is_some() || c.base_only)
+        c.size >= MIN_SIZE
+            && c.size <= opts.big_file_threshold
+            && (!c.no_delta || c.fixed_depth.is_some() || c.base_only)
     });
     // Path hashes are searched from the highest down, as git does: of
     // `f-a`, `f-b` and `f-c` (equal sizes aside), `f-c` comes first and so
@@ -448,7 +447,7 @@ fn search_piece<S: ObjectSource + ?Sized>(
         let mut data = Data::Unread;
         let mut depth = cand.fixed_depth.map_or(0, |d| d.get() - 1);
         let mut best_base = None;
-        if cand.fixed_depth.is_none() && !cand.base_only && cand.size >= MIN_SIZE {
+        if cand.fixed_depth.is_none() && !cand.base_only {
             if window.len() > opts.window {
                 window.pop_front();
             }
@@ -477,8 +476,14 @@ fn search_piece<S: ObjectSource + ?Sized>(
             window.pop_front();
         }
         // An object at the end of a chain can be no one's base: it does not
-        // take a place in the window.
-        if depth >= opts.max_depth {
+        // take a place in the window. (For an object that has just got a
+        // delta, the deltas kept below it count towards the depth.)
+        let limit = if best_base.is_some() {
+            opts.max_depth.saturating_sub(cand.below)
+        } else {
+            opts.max_depth
+        };
+        if depth >= limit {
             continue;
         }
         let slot = Slot {
