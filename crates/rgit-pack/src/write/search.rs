@@ -427,7 +427,12 @@ fn search_piece<S: ObjectSource + ?Sized>(
     let mut roots = Roots::default();
     let mut group = piece.first().map_or(0, |c| c.group);
     let mut kind = piece.first().map(|c| c.kind);
-    for cand in piece {
+    for (n, cand) in piece.iter().enumerate() {
+        if n % 4096 == 4095
+            && let Some(release) = opts.release_memory
+        {
+            release();
+        }
         if cand.group != group || Some(cand.kind) != kind {
             // Objects of another group or type are never compared.
             window.clear();

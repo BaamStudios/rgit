@@ -142,6 +142,8 @@ struct Walker<'a, S: ObjectSource + ?Sized> {
     /// The tree walked last under each path (see [`Prev`]).
     last: std::cell::RefCell<HashMap<Vec<u8>, Vec<u8>>>,
     last_bytes: std::cell::Cell<usize>,
+    ticks: std::cell::Cell<u32>,
+    release: Option<fn()>,
 }
 
 impl<S: ObjectSource + ?Sized> Walker<'_, S> {
@@ -264,6 +266,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         // its slash (0 at the root).
         let mut groups = vec![(included, excluded, 0u32)];
         while let Some((inc, exc, prefix)) = groups.pop() {
+            self.tick();
             type Sides = (Vec<ObjectId>, Vec<ObjectId>);
             let mut by_name: BTreeMap<Vec<u8>, Sides> = BTreeMap::new();
             let mut done: IdSet = IdSet::default();
@@ -386,6 +389,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         seen: &mut IdSet,
         mut out: Option<&mut Vec<ListedObject>>,
     ) -> Result<(), WriteError> {
+        self.tick();
         if !seen.insert(root) {
             return Ok(());
         }
@@ -494,6 +498,17 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
             }
         }
         Ok(())
+    }
+
+    /// Now and then, while walking, let the caller give memory back.
+    fn tick(&self) {
+        let n = self.ticks.get().wrapping_add(1);
+        self.ticks.set(n);
+        if n % 256 == 0
+            && let Some(release) = self.release
+        {
+            release();
+        }
     }
 
     /// The tree last walked under `path`, to compare the next one with.
@@ -679,6 +694,9 @@ pub struct EnumerateOptions<'a> {
     pub tip_names: Option<&'a HashMap<ObjectId, Vec<u8>>>,
     /// Objects to leave out (`--exclude-promisor-objects[-best-effort]`).
     pub leave_out: LeaveOut<'a>,
+    /// Called now and then during the walk, to let the caller give memory
+    /// back (the allocator's free pages, say).
+    pub release: Option<fn()>,
 }
 
 /// Objects [`enumerate_with`] leaves out.
@@ -758,6 +776,7 @@ pub fn enumerate_with<S: ObjectSource + ?Sized>(
         opts.unnamed_tips,
         opts.leave_out,
         opts.tip_names,
+        opts.release,
     )?;
     if let Some(f) = &filter {
         let trees = f.keeps_all_trees();
@@ -784,6 +803,7 @@ fn walk_objects<S: ObjectSource + ?Sized>(
         None,
         &[],
         LeaveOut::Nothing,
+        None,
         None,
     )
 }
@@ -945,6 +965,7 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     unnamed_tips: &[ObjectId],
     leave_out: LeaveOut<'_>,
     tip_names: Option<&HashMap<ObjectId, Vec<u8>>>,
+    release: Option<fn()>,
 ) -> Result<Vec<ListedObject>, WriteError> {
     let (omit, stop) = match leave_out {
         LeaveOut::Nothing => (None, None),
@@ -959,6 +980,8 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         unnamed: Default::default(),
         last: Default::default(),
         last_bytes: Default::default(),
+        ticks: Default::default(),
+        release,
     };
 
     // Sort the tips by type after peeling tags.

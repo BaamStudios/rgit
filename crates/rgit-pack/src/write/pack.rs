@@ -599,6 +599,17 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     let order = write_order(&reps, &listed, ids.len(), thin.len());
     for k in 0..ids.len() {
         let first = order.as_ref().map_or(k, |o| o[k] as usize);
+        // Now and then give back what the output has no use for any more:
+        // the allocator's free pages and the pages of the packs read so
+        // far (the next objects are mostly elsewhere).
+        if k % 8192 == 0 {
+            if let Some(r) = opts.release_memory {
+                r();
+            }
+            for p in packs {
+                p.release_pages();
+            }
+        }
         // The packs copied from are read through once: let go of their
         // pages now and then.
         if first % (1 << 18) == 0 && first > 0 {

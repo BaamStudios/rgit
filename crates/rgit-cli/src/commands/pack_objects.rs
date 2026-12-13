@@ -589,6 +589,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 (true, false) => pw::LeaveOut::Objects(odb.promisor_objects()),
                 (true, true) => pw::LeaveOut::BestEffort(&in_promisor_packs),
             },
+            release: Some(release_memory),
         };
         haves = tips.iter().filter(|t| t.exclude).map(|t| t.id).collect();
         // The walk reads many trees; a part of the usual cache serves it as
@@ -1724,7 +1725,53 @@ fn release_memory() {
     unsafe {
         libmimalloc_sys::mi_collect(true);
     }
+    drop_code_pages();
 }
+
+/// Let go of the pages of the program's code that are mapped but not in
+/// use: the kernel maps the pages around each one it faults in, so a run
+/// of a second or two ends up with several MB of code resident that it
+/// does not use (git has about 2 MB). The pages in use are faulted in
+/// again from the page cache at once.
+#[cfg(target_os = "linux")]
+fn drop_code_pages() {
+    static RANGES: std::sync::OnceLock<Vec<(usize, usize)>> = std::sync::OnceLock::new();
+    let ranges = RANGES.get_or_init(|| {
+        let (Ok(maps), Ok(exe)) = (
+            std::fs::read_to_string("/proc/self/maps"),
+            std::env::current_exe(),
+        ) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for line in maps.lines() {
+            let mut f = line.split_whitespace();
+            let (Some(range), Some(perms)) = (f.next(), f.next()) else {
+                continue;
+            };
+            let path = f.nth(3);
+            if !perms.starts_with("r-x") || path.map(std::path::Path::new) != Some(exe.as_path()) {
+                continue;
+            }
+            if let Some((a, b)) = range.split_once('-')
+                && let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16))
+            {
+                out.push((a, b));
+            }
+        }
+        out
+    });
+    for &(a, b) in ranges {
+        // SAFETY: the range is a read-only mapping of the executable's
+        // own file; dropped pages are read from the file again.
+        unsafe {
+            libc::madvise(a as *mut libc::c_void, b - a, libc::MADV_DONTNEED);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn drop_code_pages() {}
 
 /// mimalloc purges the pages it no longer uses after a delay, but with
 /// its option unset (as `main` leaves it) the large blocks of the delta
