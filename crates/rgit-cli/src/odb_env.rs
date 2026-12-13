@@ -100,6 +100,46 @@ fn print_midx_errors(errors: &[String]) {
     }
 }
 
+thread_local! {
+    /// The pack stores of the databases opened so far that are still in
+    /// use: a database over the same repository takes them, so that every
+    /// pack file is mapped once.
+    static PACK_STORES: std::cell::RefCell<Vec<std::sync::Weak<rgit_pack::PackSet>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Note the pack sets of `odb` for [`open_with_packs`].
+pub fn remember_packs(odb: &ObjectDatabase) {
+    remember_sets(odb.pack_sets());
+}
+
+/// Note the pack sets `sets` for [`open_with_packs`].
+pub fn remember_sets(sets: Vec<std::sync::Arc<rgit_pack::PackSet>>) {
+    PACK_STORES.with(|known| {
+        let mut known = known.borrow_mut();
+        known.retain(|w| w.strong_count() > 0);
+        for store in sets {
+            if !known.iter().any(|w| {
+                w.upgrade()
+                    .is_some_and(|k| std::sync::Arc::ptr_eq(&k, &store))
+            }) {
+                known.push(std::sync::Arc::downgrade(&store));
+            }
+        }
+    });
+}
+
+/// The known pack store of `pack_dir`, if any.
+pub(crate) fn known_packs(pack_dir: &Path) -> Option<std::sync::Arc<rgit_pack::PackSet>> {
+    let want = std::path::absolute(pack_dir).ok()?;
+    PACK_STORES.with(|known| {
+        known.borrow().iter().find_map(|w| {
+            let store = w.upgrade()?;
+            (std::path::absolute(store.dir()).ok()? == want).then_some(store)
+        })
+    })
+}
+
 /// Give `odb` the error sink and the lazy fetcher of the command line.
 pub fn prepare(odb: &mut ObjectDatabase) {
     odb.set_error_sink(print_error);
@@ -113,8 +153,10 @@ pub fn open_with_packs(
     hash: HashKind,
     options: LooseOptions,
 ) -> ObjectDatabase {
-    let mut odb = ObjectDatabase::open_with_packs(dir, hash, options, &object_dirs());
+    let mut odb =
+        ObjectDatabase::open_with_packs_reusing(dir, hash, options, &object_dirs(), &known_packs);
     prepare(&mut odb);
+    remember_packs(&odb);
     odb
 }
 
@@ -131,6 +173,7 @@ pub fn open_with_midx(
     print_midx_errors(&errors);
     let mut odb = result?;
     prepare(&mut odb);
+    remember_packs(&odb);
     Ok(odb)
 }
 
@@ -148,6 +191,7 @@ pub fn open_for_repo(
     print_midx_errors(&errors);
     let mut odb = result?;
     prepare(&mut odb);
+    remember_packs(&odb);
     Ok(odb)
 }
 

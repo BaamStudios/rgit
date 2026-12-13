@@ -218,66 +218,85 @@ impl Repo {
             ObjectDirs::default()
         };
         let objects = object_dirs.objects_dir(&setup.common_dir);
-        let mut odb = ObjectDatabase::open(&objects, hash, loose_opts.clone());
-        odb.set_large_object_options(rgit_odb::LargeObjectOptions::from_config(&config).map_err(
-            |e| {
-                Error::new(ErrorKind::ConfigValue(e.to_string()))
-                    .with_diagnostics(diagnostics.clone())
-            },
-        )?);
-        let mut dirs = Vec::new();
-        let use_midx = config
-            .bool("core.multiPackIndex")
-            .ok()
-            .flatten()
-            .unwrap_or(true);
         let mut mode_warnings = Vec::new();
         let modes = rgit_config::Modes::resolve(&config, env, options.modes, &mut mode_warnings);
-        let cache_limit = config
-            .int("core.deltaBaseCacheLimit")
-            .ok()
-            .flatten()
-            .map_or(rgit_pack::DEFAULT_DELTA_BASE_CACHE_LIMIT, |l| {
-                usize::try_from(l).unwrap_or(0)
-            });
-        let main = pack_set(objects.join("pack"), hash, use_midx, &mut diagnostics);
-        let main_packs = Arc::new(PackStore::with_cache_limit(
-            Arc::new(main.map_err(|e| e.with_diagnostics(diagnostics.clone()))?),
-            cache_limit,
-        ));
-        odb.push_store(main_packs.clone());
-        dirs.push(ObjectDir {
-            loose: Arc::new(LooseStore::new(&objects, hash, loose_opts.clone())),
-            packs: main_packs,
-        });
-        let alternates = rgit_odb::resolve_alternates_reporting(&objects, &object_dirs, &mut |e| {
-            diagnostics.push(Diagnostic::error(e.to_string()));
-        });
-        for dir in alternates {
-            let loose = Arc::new(LooseStore::new(&dir, hash, loose_opts.clone()));
-            let set = pack_set(dir.join("pack"), hash, use_midx, &mut diagnostics);
-            let packs = Arc::new(PackStore::with_cache_limit(
-                Arc::new(set.map_err(|e| e.with_diagnostics(diagnostics.clone()))?),
+        let reused = options.shared.as_ref().and_then(|s| s.get(&objects, hash));
+        let (odb, dirs) = if let Some((odb, dirs)) = reused {
+            (odb, dirs)
+        } else {
+            let mut odb = ObjectDatabase::open(&objects, hash, loose_opts.clone());
+            odb.set_large_object_options(
+                rgit_odb::LargeObjectOptions::from_config(&config).map_err(|e| {
+                    Error::new(ErrorKind::ConfigValue(e.to_string()))
+                        .with_diagnostics(diagnostics.clone())
+                })?,
+            );
+            let mut dirs = Vec::new();
+            let use_midx = config
+                .bool("core.multiPackIndex")
+                .ok()
+                .flatten()
+                .unwrap_or(true);
+            let cache_limit = config
+                .int("core.deltaBaseCacheLimit")
+                .ok()
+                .flatten()
+                .map_or(rgit_pack::DEFAULT_DELTA_BASE_CACHE_LIMIT, |l| {
+                    usize::try_from(l).unwrap_or(0)
+                });
+            let open_set = |pack_dir: PathBuf,
+                            diagnostics: &mut Vec<Diagnostic>|
+             -> Result<Arc<rgit_pack::PackSet>, Error> {
+                if let Some(set) = options.reuse_packs.and_then(|r| r(&pack_dir)) {
+                    return Ok(set);
+                }
+                pack_set(pack_dir, hash, use_midx, diagnostics).map(Arc::new)
+            };
+            let main = open_set(objects.join("pack"), &mut diagnostics);
+            let main_packs = Arc::new(PackStore::with_cache_limit(
+                main.map_err(|e| e.with_diagnostics(diagnostics.clone()))?,
                 cache_limit,
             ));
-            odb.push_store(loose.clone());
-            odb.push_store(packs.clone());
-            dirs.push(ObjectDir { loose, packs });
-        }
-        if options.replace_refs {
-            let enabled = env.var("GIT_NO_REPLACE_OBJECTS").is_none()
-                && config.bool("core.useReplaceRefs").ok().flatten() != Some(false);
-            if enabled {
-                let base = non_empty(env, "GIT_REPLACE_REF_BASE")
-                    .and_then(|v| v.into_string().ok())
-                    .unwrap_or_else(|| DEFAULT_REPLACE_REF_BASE.to_owned());
-                let setup = setup.clone();
-                // The refs are read when the first object is.
-                odb.set_replacements(move || load_replace_refs(&setup, &base));
-            } else {
-                odb.clear_replacements();
+            odb.push_store(main_packs.clone());
+            dirs.push(ObjectDir {
+                loose: Arc::new(LooseStore::new(&objects, hash, loose_opts.clone())),
+                packs: main_packs,
+            });
+            let alternates =
+                rgit_odb::resolve_alternates_reporting(&objects, &object_dirs, &mut |e| {
+                    diagnostics.push(Diagnostic::error(e.to_string()));
+                });
+            for dir in alternates {
+                let loose = Arc::new(LooseStore::new(&dir, hash, loose_opts.clone()));
+                let set = open_set(dir.join("pack"), &mut diagnostics);
+                let packs = Arc::new(PackStore::with_cache_limit(
+                    set.map_err(|e| e.with_diagnostics(diagnostics.clone()))?,
+                    cache_limit,
+                ));
+                odb.push_store(loose.clone());
+                odb.push_store(packs.clone());
+                dirs.push(ObjectDir { loose, packs });
             }
-        }
+            if options.replace_refs {
+                let enabled = env.var("GIT_NO_REPLACE_OBJECTS").is_none()
+                    && config.bool("core.useReplaceRefs").ok().flatten() != Some(false);
+                if enabled {
+                    let base = non_empty(env, "GIT_REPLACE_REF_BASE")
+                        .and_then(|v| v.into_string().ok())
+                        .unwrap_or_else(|| DEFAULT_REPLACE_REF_BASE.to_owned());
+                    let setup = setup.clone();
+                    // The refs are read when the first object is.
+                    odb.set_replacements(move || load_replace_refs(&setup, &base));
+                } else {
+                    odb.clear_replacements();
+                }
+            }
+            let odb = Arc::new(odb);
+            if let Some(shared) = &options.shared {
+                shared.put(&objects, hash, odb.clone(), dirs.clone());
+            }
+            (odb, dirs)
+        };
         let refs = Refs::new(&setup);
         Ok(Repo {
             index_file: options.index_file.clone().or_else(|| {
@@ -299,7 +318,7 @@ impl Repo {
             hash,
             modes,
             mode_warnings,
-            odb: Arc::new(odb),
+            odb,
             dirs,
             object_dir_env: object_dirs,
             refs,
@@ -360,6 +379,13 @@ impl Repo {
     /// been shared (a clone of [`Repo::odb`] is alive).
     pub fn odb_mut(&mut self) -> Option<&mut ObjectDatabase> {
         Arc::get_mut(&mut self.odb)
+    }
+
+    /// The pack sets of the repository's object directories (the main
+    /// one first), for a database over the same directories to share
+    /// ([`rgit_odb::ObjectDatabase::open_with_packs_reusing`]).
+    pub fn pack_sets(&self) -> Vec<Arc<rgit_pack::PackSet>> {
+        self.dirs.iter().map(|d| d.packs.set.clone()).collect()
     }
 
     /// The objects directories, the repository's own first, then the

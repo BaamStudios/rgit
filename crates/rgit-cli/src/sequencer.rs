@@ -236,26 +236,117 @@ pub struct Sequencer<'c> {
     pub git_dir: PathBuf,
     /// `GIT_REFLOG_ACTION` or the action name.
     pub reflog_action: String,
+    /// The picks this run has made.
+    picked: usize,
+    /// The repository the last step used, with what its configuration was
+    /// read from: the next step takes it over while that is unchanged
+    /// (see [`ConfigStamp`]).
+    held: Option<(Repo, ConfigStamp)>,
+}
+
+/// The identity of the configuration files a repository was opened with
+/// (inode, size, modification and change times), or `None` when its
+/// configuration includes other files (then every step opens it anew).
+type ConfigStamp = Option<Vec<Option<(u64, u64, i64, i64)>>>;
+
+#[cfg(unix)]
+fn file_identity(m: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (
+        m.ino(),
+        m.size(),
+        m.mtime_nsec() ^ (m.mtime() << 20),
+        m.ctime_nsec() ^ (m.ctime() << 20),
+    )
+}
+
+#[cfg(not(unix))]
+fn file_identity(m: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    let t = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as i64);
+    (0, m.len(), t, 0)
+}
+
+fn config_stamp(repo: &Repo) -> ConfigStamp {
+    let includes = repo.config.entries().iter().any(|e| {
+        e.include_depth > 0 || e.name.starts_with(b"include.") || e.name.starts_with(b"includeif.")
+    });
+    if includes {
+        return None;
+    }
+    let home = crate::argv::env_string("HOME").unwrap_or_default();
+    let mut files = vec![
+        repo.setup.common_dir.join("config"),
+        repo.setup.git_dir.join("config"),
+        repo.setup.git_dir.join("config.worktree"),
+        PathBuf::from(format!("{home}/.gitconfig")),
+        PathBuf::from(format!("{home}/.config/git/config")),
+        PathBuf::from("/etc/gitconfig"),
+    ];
+    for var in ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
+        if let Some(v) = crate::argv::env_string(var) {
+            files.push(PathBuf::from(&v).join("git/config"));
+            files.push(PathBuf::from(v));
+        }
+    }
+    Some(
+        files
+            .iter()
+            .map(|f| {
+                std::fs::metadata(repo.setup.cwd.join(f))
+                    .ok()
+                    .map(|m| file_identity(&m))
+            })
+            .collect(),
+    )
 }
 
 impl<'c> Sequencer<'c> {
     pub fn new(ctx: &'c mut Context, opts: Opts) -> Result<Sequencer<'c>, Die> {
+        // Every pick opens the repository again: keep the object
+        // database (its packs and listings) from one open to the next.
+        ctx.shared_objects
+            .get_or_insert_with(|| std::sync::Arc::new(rgit_porcelain::SharedObjects::new()));
         let repo = Repo::open(ctx, Mode::Required)?;
         repo.work_tree()?;
         let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);
         let reflog_action = crate::argv::env_string("GIT_REFLOG_ACTION")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| opts.action.name().to_owned());
+        let stamp = config_stamp(&repo);
         Ok(Sequencer {
             ctx,
             opts,
             git_dir,
             reflog_action,
+            picked: 0,
+            held: Some((repo, stamp)),
         })
     }
 
     fn repo(&self) -> Result<Repo, Die> {
         Repo::open(self.ctx, Mode::Required)
+    }
+
+    /// The repository for a step: the one the last step left, when its
+    /// configuration files are as they were, else a new opening.
+    fn step_repo(&mut self) -> Result<Repo, Die> {
+        if let Some((repo, stamp)) = self.held.take()
+            && stamp.is_some()
+            && config_stamp(&repo) == stamp
+        {
+            return Ok(repo);
+        }
+        self.repo()
+    }
+
+    /// Keeps `repo` for the next step.
+    fn hold(&mut self, repo: Repo) {
+        let stamp = config_stamp(&repo);
+        self.held = Some((repo, stamp));
     }
 
     fn dir(&self) -> PathBuf {
@@ -392,7 +483,7 @@ impl<'c> Sequencer<'c> {
     /// Picks or reverts `id` onto `HEAD` (the shared step,
     /// [`pick::pick`], with the command line's host).
     fn do_pick(&mut self, id: &ObjectId) -> Result<Step, Fail> {
-        let repo = self.repo()?;
+        let repo = self.step_repo()?;
         let action = self.opts.action;
         let help = match action {
             Action::Pick => crate::argv::env_string("GIT_CHERRY_PICK_HELP"),
@@ -415,10 +506,17 @@ impl<'c> Sequencer<'c> {
             cleanup: cleanup.as_deref(),
             resolve: o.strategy.as_deref() == Some("resolve"),
             help: help.as_deref(),
+            later_pick: self.picked > 0,
         };
         let mut host = PickCli { seq: self, repo };
-        Ok(match pick::pick(&mut host, &flags, action, id)? {
-            pick::Picked::Done => Step::Done,
+        let picked = pick::pick(&mut host, &flags, action, id)?;
+        let repo = host.repo;
+        Ok(match picked {
+            pick::Picked::Done => {
+                self.picked += 1;
+                self.hold(repo);
+                Step::Done
+            }
             pick::Picked::Stopped(_) => Step::Stopped,
         })
     }
@@ -718,8 +816,10 @@ impl engine::PickSteps for Steps<'_, '_> {
     }
 
     fn head(&mut self) -> Result<Option<ObjectId>, Die> {
-        let mut repo = self.seq.repo()?;
-        Ok(head_commit(&mut repo))
+        let mut repo = self.seq.step_repo()?;
+        let head = head_commit(&mut repo);
+        self.seq.hold(repo);
+        Ok(head)
     }
 
     fn completed(&mut self) -> Result<i32, Die> {
@@ -840,6 +940,21 @@ impl pick::PickHost for PickCli<'_, '_> {
 
     fn index(&mut self) -> Result<rgit_index::Index, Fail> {
         Ok(self.repo.read_index_sparse()?.0)
+    }
+
+    fn index_before(&mut self, later_pick: bool) -> Result<rgit_index::Index, Fail> {
+        if later_pick && let Some(index) = crate::repository::last_known_index() {
+            return Ok(index);
+        }
+        self.index()
+    }
+
+    fn index_tree(&mut self, result: ObjectId) -> Result<ObjectId, Fail> {
+        let index = self.repo.read_index_sparse()?.0;
+        if index_matches_tree(&self.repo, &index, &result)? {
+            return Ok(result);
+        }
+        self.write_tree(&index)
     }
 
     fn write_tree(&mut self, index: &rgit_index::Index) -> Result<ObjectId, Fail> {
@@ -1327,10 +1442,29 @@ pub(crate) fn update_head(
     message: &str,
 ) -> Result<(), Die> {
     let setup = &repo.setup;
-    let config = refs_support::load_config(ctx, setup)?;
-    let store = refs_support::ref_store(setup, &config);
-    let objects = Objects::open(setup);
-    let mut hooks = UpdateHooks::new(setup, &config, &objects);
+    // The configuration the repository was opened with.
+    let _ = ctx;
+    let config = &repo.config;
+    let store = refs_support::ref_store(setup, config);
+    thread_local! {
+        /// The objects of the last repository a head was moved in: the pack
+        /// directory is not scanned again for every pick.
+        static OBJECTS: std::cell::RefCell<Option<(std::path::PathBuf, std::rc::Rc<Objects>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let dir = crate::odb_env::objects_dir(&setup.common_dir);
+    let objects = OBJECTS.with(|o| {
+        let mut o = o.borrow_mut();
+        match &*o {
+            Some((d, objects)) if *d == dir => objects.clone(),
+            _ => {
+                let objects = std::rc::Rc::new(Objects::open(setup));
+                *o = Some((dir.clone(), objects.clone()));
+                objects
+            }
+        }
+    });
+    let mut hooks = UpdateHooks::new(setup, config, &objects);
     let update = match old {
         Some(o) => RefUpdate::update("HEAD", new, Some(o)),
         None => RefUpdate::create("HEAD", new),
@@ -1357,7 +1491,17 @@ pub(crate) fn two_way(
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
-    crate::switch_branch::refresh_stat(&mut index, &checker);
+    // Only the files the move changes need fresh stat data (so that they
+    // are not taken for local changes); the others are left as they are.
+    let touched: std::collections::HashSet<Vec<u8>> =
+        match crate::tree_changes::changed_flats(repo, &old, &new) {
+            Ok((a, b)) => a.into_keys().chain(b.into_keys()).collect(),
+            Err(_) => {
+                crate::switch_branch::refresh_stat(&mut index, &checker);
+                std::collections::HashSet::new()
+            }
+        };
+    rgit_porcelain::switch::refresh_stat_paths(&mut index, &checker, &touched);
     let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
     let wt = Worktree {
         root: &work_tree,
@@ -1408,7 +1552,12 @@ pub(crate) fn two_way(
     if let Some(reference) = mtime {
         let _ = smudge_racy_entries(&mut index, reference, &checker);
     }
-    crate::switch_branch::write_index(repo, &index, lock)?;
+    // Without conflicts the index is what the next pick reads.
+    if result.is_none_or(|r| r.conflicts.is_empty()) && applied.errors.is_empty() {
+        crate::switch_branch::write_index_kept(repo, &index, lock)?;
+    } else {
+        crate::switch_branch::write_index(repo, &index, lock)?;
+    }
     if !applied.errors.is_empty() {
         for e in &applied.errors {
             eprintln!("error: {e}");

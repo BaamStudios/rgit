@@ -787,8 +787,8 @@ fn adjust_msys_environment() {
 
 /// Commands that read packs through the whole object database, or many
 /// objects of a large repository (`checkout`, `switch`, `reset`, `mv`,
-/// `grep` and `diff` in a sparse checkout of linux.git, where git needs
-/// 11 to 300 MB). They run
+/// `grep`, `diff`, `cherry-pick`, `revert`, `rebase`, `merge` and `am` in a
+/// sparse checkout of linux.git, where git needs 11 to 400 MB). They run
 /// without transparent huge pages and give the pages of their own code back
 /// while they run (#654, owner decision 2026-12-10), so that their peak
 /// resident size is not above git's: huge pages cost them 4 to 6 MiB of
@@ -800,19 +800,31 @@ fn adjust_msys_environment() {
 /// (docs/library/performance.md).
 #[cfg(target_os = "linux")]
 const PACK_COMMANDS: &[&str] = &[
+    "am",
     "cat-file",
     "checkout",
+    "cherry-pick",
     "diff",
     "fsck",
     "grep",
     "index-pack",
+    "merge",
     "mv",
     "pack-objects",
+    "rebase",
     "repack",
     "reset",
+    "revert",
     "switch",
     "verify-pack",
 ];
+
+/// [`PACK_COMMANDS`] that do not give code pages back while they run: they
+/// end within a fraction of a second, the code they touch is a few
+/// megabytes, and re-reading it every millisecond costs more time than
+/// the memory is worth.
+#[cfg(target_os = "linux")]
+const UNTRIMMED_COMMANDS: &[&str] = &["am", "cherry-pick", "merge", "rebase", "revert"];
 
 /// Commands that touch little memory and end quickly: transparent huge
 /// pages only cost them time (each 2 MiB page is zeroed on first touch)
@@ -1184,7 +1196,7 @@ fn main() {
     {
         let argv: Vec<_> = std::env::args_os().take(16).collect();
         if command_name(argv.iter().map(std::ffi::OsString::as_os_str))
-            .is_some_and(|c| PACK_COMMANDS.contains(&c))
+            .is_some_and(|c| PACK_COMMANDS.contains(&c) && !UNTRIMMED_COMMANDS.contains(&c))
         {
             trim_code_pages();
         }

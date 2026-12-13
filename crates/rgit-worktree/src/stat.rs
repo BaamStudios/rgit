@@ -871,11 +871,15 @@ impl Checker {
             os::join_into(path, root, e.path());
             Ok(stream_blob_id_with(kind, path, buf)? != e.id)
         };
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(max_threads)
-            .min(files.len() / PER_THREAD)
-            .max(1);
+        // (Asking for the number of CPUs reads files: only when it matters.)
+        let wanted = max_threads.min(files.len() / PER_THREAD);
+        let threads = if wanted > 1 {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(wanted)
+        } else {
+            1
+        };
         // The threads get their memory from here: memory first allocated
         // on a thread costs that thread pages of its own.
         let mut results: Vec<Option<io::Result<bool>>> = (0..files.len()).map(|_| None).collect();

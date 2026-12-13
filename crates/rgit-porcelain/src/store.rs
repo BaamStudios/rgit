@@ -203,6 +203,7 @@ impl ObjectStore for PackStore {
 }
 
 /// One object directory: its loose objects and packs.
+#[derive(Clone)]
 pub(crate) struct ObjectDir {
     pub(crate) loose: Arc<LooseStore>,
     pub(crate) packs: Arc<PackStore>,

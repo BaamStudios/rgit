@@ -104,7 +104,7 @@ fn splice(
         return Ok(tree);
     };
     let mut entries = match at {
-        Some(id) => read_tree(objects, &id)?,
+        Some(id) => read_tree(objects, &id)?.to_vec(),
         None => Vec::new(),
     };
     let pos = entries.iter().position(|(n, _)| n == name);
@@ -165,7 +165,7 @@ fn subtree_at(
         let entries = read_tree(objects, &cur)?;
         match entries
             .iter()
-            .find(|(n, v)| n == name && v.mode == MODE_TREE)
+            .find(|(n, v)| *n == name && v.mode == MODE_TREE)
         {
             Some((_, v)) => cur = v.oid,
             None => return Ok(None),
@@ -204,7 +204,7 @@ fn directories(
     if depth >= MAX_DEPTH {
         return Ok(());
     }
-    for (name, v) in read_tree(objects, tree)? {
+    for (name, v) in read_tree(objects, tree)?.iter() {
         if v.mode != MODE_TREE {
             continue;
         }
@@ -212,7 +212,7 @@ fn directories(
         if !prefix.is_empty() {
             prefix.push(b'/');
         }
-        prefix.extend_from_slice(&name);
+        prefix.extend_from_slice(name);
         out.push((prefix.clone(), v.oid));
         directories(objects, &v.oid, prefix, depth + 1, out)?;
         prefix.truncate(len);
@@ -221,8 +221,8 @@ fn directories(
 }
 
 fn guess(objects: &dyn Objects, ours: &ObjectId, other: &ObjectId) -> Result<Shift, Error> {
-    let ours_top = read_tree(objects, ours)?;
-    let other_top = read_tree(objects, other)?;
+    let ours_top = read_tree(objects, ours)?.to_vec();
+    let other_top = read_tree(objects, other)?.to_vec();
     let mut best = (score(&ours_top, &other_top), Shift::None);
     let mut dirs = Vec::new();
     directories(objects, ours, &mut Vec::new(), 0, &mut dirs)?;
@@ -230,7 +230,7 @@ fn guess(objects: &dyn Objects, ours: &ObjectId, other: &ObjectId) -> Result<Shi
         let s = if id == *other {
             i64::MAX
         } else {
-            score(&read_tree(objects, &id)?, &other_top)
+            score(&read_tree(objects, &id)?.to_vec(), &other_top)
         };
         if s > best.0 {
             best = (s, Shift::Prefix(path));
@@ -242,7 +242,7 @@ fn guess(objects: &dyn Objects, ours: &ObjectId, other: &ObjectId) -> Result<Shi
         let s = if id == *ours {
             i64::MAX
         } else {
-            score(&ours_top, &read_tree(objects, &id)?)
+            score(&ours_top, &read_tree(objects, &id)?.to_vec())
         };
         if s > best.0 {
             best = (s, Shift::Strip(path));

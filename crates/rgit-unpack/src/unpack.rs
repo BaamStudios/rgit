@@ -765,15 +765,13 @@ pub fn plan(
     // Where both trees of a two-way merge have the same subtree, each
     // index entry below it stays as it is and a path missing from the
     // index stays missing: the subtree need not be read. (Not for a first
-    // checkout, which takes the tree's files, nor with conflicts, a reset
-    // or sparse directories, which take the other ways.)
+    // checkout, which takes the tree's files, nor with conflicts or a
+    // reset, which take the other ways.)
     let same = match merge {
         Merge::TwoWay { old, new }
             if !opts.initial_checkout
                 && !opts.reset
                 && !opts.discard_unmerged
-                && opts.sparse_dirs.is_empty()
-                && whole.is_empty()
                 && !index.has_conflicts() =>
         {
             crate::objects::equal_subtrees(odb, old, new)
@@ -879,8 +877,11 @@ pub fn plan(
     }
     u.apply_sparse()?;
     u.result.extend(whole);
-    let mut out = index.clone();
-    out.clear_entries();
+    // The whole directories came last: in index order the entries are
+    // merged in without a set (the sort is cheap, two runs).
+    u.result
+        .sort_by(|a, b| (a.path(), a.stage()).cmp(&(b.path(), b.stage())));
+    let mut out = index.clone_empty();
     // Like git, a result of unpacking trees has no resolve undo records.
     out.clear_resolve_undo();
     out.set_cache_tree(None);
@@ -938,6 +939,9 @@ fn split_sparse(
     if !index.is_sparse() {
         return Ok((Vec::new(), None));
     }
+    if !index.entries().iter().any(|e| e.mode.is_dir()) {
+        return Ok((Vec::new(), None));
+    }
     let dirs: Vec<&Entry> = index.entries().iter().filter(|e| e.mode.is_dir()).collect();
     let is_tree = |id: &ObjectId| matches!(odb.read_raw(id), Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree);
     let mut kept: Vec<Entry> = Vec::new();
@@ -985,12 +989,7 @@ fn split_sparse(
             }
         }
     }
-    let mut rest = index.clone();
-    for pos in (0..rest.len()).rev() {
-        if rest.entries()[pos].mode.is_dir() && !expand.contains(rest.entries()[pos].path()) {
-            rest.remove_at(pos);
-        }
-    }
+    let mut rest = index.without_dir_entries(&|p| expand.contains(p));
     if !expand.is_empty() {
         let mut read = |id: &ObjectId| match odb.read_raw(id) {
             Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree => Some(raw.data.to_vec()),
@@ -1230,8 +1229,7 @@ fn three_way(
         return Err(Error::Rejected(u.rejection));
     }
     u.apply_sparse()?;
-    let mut out = index.clone();
-    out.clear_entries();
+    let mut out = index.clone_empty();
     // Like git, a result of unpacking trees has no resolve undo records.
     out.clear_resolve_undo();
     out.set_cache_tree(None);
@@ -1683,6 +1681,9 @@ impl<'o> Unpacker<'_, 'o, '_> {
         let result = std::mem::take(&mut self.result);
         let mut out = Vec::with_capacity(result.len());
         let mut last_unmerged: Option<Vec<u8>> = None;
+        let mut cursor = 0;
+        let cone = sparse.dir_match(b"").is_some();
+        let mut dir_included: Option<(Vec<u8>, bool)> = None;
         for mut r in result {
             let path = r.path().to_vec();
             if r.stage() != Stage::MERGED {
@@ -1702,9 +1703,36 @@ impl<'o> Unpacker<'_, 'o, '_> {
                 out.push(r);
                 continue;
             }
-            let want_skip =
-                !sparse.includes(&path) && self.opts.visible.binary_search(&path).is_err();
-            let old = self.index.get(&path, Stage::MERGED);
+            // In cone mode only the directory decides, and the results
+            // come in path order: the answer for the last one holds.
+            let dir_end = path.iter().rposition(|&c| c == b'/').unwrap_or(0);
+            let included = match &mut dir_included {
+                Some((dir, answer)) if dir.as_slice() == &path[..dir_end] => *answer,
+                slot => {
+                    let answer = sparse.includes(&path);
+                    if cone {
+                        *slot = Some((path[..dir_end].to_vec(), answer));
+                    }
+                    answer
+                }
+            };
+            let want_skip = !included && self.opts.visible.binary_search(&path).is_err();
+            let old = {
+                // The results come in path order, as the entries do: go
+                // on from where the last one was found.
+                let ents = self.index.entries();
+                if cursor > 0 && cursor <= ents.len() && ents[cursor - 1].path() >= path.as_slice()
+                {
+                    cursor = ents.partition_point(|e| e.path() < path.as_slice());
+                }
+                while cursor < ents.len() && ents[cursor].path() < path.as_slice() {
+                    cursor += 1;
+                }
+                ents[cursor..]
+                    .iter()
+                    .take_while(|e| e.path() == path.as_slice())
+                    .find(|e| e.stage() == Stage::MERGED)
+            };
             if !update {
                 r.flags.skip_worktree = match old {
                     Some(o) => o.flags.skip_worktree,

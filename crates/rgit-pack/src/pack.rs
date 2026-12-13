@@ -427,7 +427,7 @@ impl Pack {
                 return Some(Object { kind, data: result });
             }
             base = result.into();
-            cache.insert(self.uid, h.offset, kind, base.clone());
+            cache.insert_intermediate(self.uid, h.offset, kind, base.clone());
         }
         unreachable!("chain is not empty")
     }
@@ -555,7 +555,7 @@ impl Pack {
                 },
             };
             base = result.into();
-            cache.insert(self.uid, h.offset, kind, base.clone());
+            cache.insert_intermediate(self.uid, h.offset, kind, base.clone());
         }
         unreachable!("chain is not empty")
     }

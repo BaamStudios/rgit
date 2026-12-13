@@ -984,7 +984,7 @@ pub(crate) fn diff_summary(repo: &Repo, pairs: &[Pair], quote_high: bool) -> Vec
                         format!(" ({}%)\n", p.score * 100 / rgit_diff::diffcore::MAX_SCORE)
                             .as_bytes(),
                     );
-                } else if o.mode != n.mode && !p.type_changed() {
+                } else if o.mode != n.mode {
                     out.extend_from_slice(
                         format!(" mode change {:06o} => {:06o} ", o.mode, n.mode).as_bytes(),
                     );

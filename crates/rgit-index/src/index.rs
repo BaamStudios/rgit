@@ -59,6 +59,32 @@ pub struct Index {
 }
 
 impl Index {
+    /// A copy of the index without its entries.
+    pub fn clone_empty(&self) -> Index {
+        self.clone_without_entries()
+    }
+
+    /// A copy of the index in which the sparse directory entries `keep`
+    /// does not accept (given the path with the trailing `/`) are
+    /// removed, as [`Index::remove_at`] would, in one pass.
+    pub fn without_dir_entries(&self, keep: &dyn Fn(&[u8]) -> bool) -> Index {
+        let mut out = self.clone_without_entries();
+        let mut dropped = Vec::new();
+        out.entries.reserve(self.entries.len());
+        for e in &self.entries {
+            if e.mode.is_dir() && !keep(&e.path) {
+                dropped.push(e);
+            } else {
+                out.entries.push(e.clone());
+            }
+        }
+        for e in dropped.into_iter().rev() {
+            out.invalidate_path(&e.path);
+            out.note_removed(e);
+        }
+        out
+    }
+
     /// This index without its entries (everything else cloned).
     pub(crate) fn clone_without_entries(&self) -> Index {
         Index {
@@ -356,21 +382,50 @@ impl Index {
     /// directory of another or of an existing entry at its stage, or has
     /// an existing entry below it.
     fn can_add_all(&self, entries: &[Entry], opts: &AddOptions) -> bool {
-        let mut seen = std::collections::HashSet::with_capacity(entries.len());
-        if !entries.iter().all(|e| seen.insert((&*e.path, e.stage))) {
-            return false;
+        // Entries in index order (the usual case) have no duplicates and
+        // can be searched; otherwise a set tells.
+        let sorted = entries
+            .windows(2)
+            .all(|w| (&*w[0].path, w[0].stage) < (&*w[1].path, w[1].stage));
+        let mut seen = std::collections::HashSet::new();
+        if !sorted {
+            seen.reserve(entries.len());
+            if !entries.iter().all(|e| seen.insert((&*e.path, e.stage))) {
+                return false;
+            }
         }
+        let in_entries = |dir: &[u8], stage| {
+            if sorted {
+                entries
+                    .binary_search_by(|x| (&*x.path, x.stage).cmp(&(dir, stage)))
+                    .is_ok()
+            } else {
+                seen.contains(&(dir, stage))
+            }
+        };
+        // The leading directories an entry shares with the one before it
+        // (at the same stage) have been looked at already.
+        let mut prev: Option<&Entry> = None;
         entries.iter().all(|e| {
+            let shared = match prev.replace(e) {
+                Some(p) if p.stage == e.stage => p
+                    .path
+                    .iter()
+                    .zip(&e.path)
+                    .take_while(|(a, b)| a == b)
+                    .count(),
+                _ => 0,
+            };
             (opts.skip_path_check || verify_path_mode(&e.path, e.mode, &opts.paths))
                 && (opts.skip_df_check
                     || (e
                         .path
                         .iter()
                         .enumerate()
-                        .filter(|(_, b)| **b == b'/')
+                        .filter(|(i, b)| **b == b'/' && *i >= shared)
                         .all(|(i, _)| {
                             let dir = &e.path[..i];
-                            !seen.contains(&(dir, e.stage)) && self.position(dir, e.stage).is_err()
+                            !in_entries(dir, e.stage) && self.position(dir, e.stage).is_err()
                         })
                         && !self
                             .dir_range(&e.path)

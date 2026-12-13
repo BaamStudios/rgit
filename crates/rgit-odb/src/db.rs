@@ -141,6 +141,49 @@ pub struct ObjectDatabase {
     alternate_packs: Vec<Arc<PackStore>>,
     promisor: std::sync::OnceLock<HashSet<ObjectId>>,
     replace: Option<Replacements>,
+    /// Small trees and commits read lately (a run that picks many
+    /// commits reads the same few trees again and again).
+    small: Mutex<SmallCache>,
+}
+
+/// Objects of at most this many bytes (trees and commits) are kept for
+/// reading again.
+const SMALL_OBJECT_MAX: usize = 32 * 1024;
+/// The cache of [`SMALL_OBJECT_MAX`] objects holds at most this many bytes.
+const SMALL_CACHE_MAX: usize = 1024 * 1024;
+
+/// A first-in first-out cache of small objects.
+#[derive(Default)]
+struct SmallCache {
+    map: HashMap<ObjectId, RawObject>,
+    order: std::collections::VecDeque<ObjectId>,
+    bytes: usize,
+}
+
+impl SmallCache {
+    fn get(&self, oid: &ObjectId) -> Option<RawObject> {
+        self.map.get(oid).cloned()
+    }
+
+    fn put(&mut self, oid: &ObjectId, raw: &RawObject) {
+        if raw.data.len() > SMALL_OBJECT_MAX
+            || !matches!(raw.kind, ObjectKind::Tree | ObjectKind::Commit)
+            || self.map.contains_key(oid)
+        {
+            return;
+        }
+        while self.bytes + raw.data.len() > SMALL_CACHE_MAX {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.map.remove(&old) {
+                self.bytes -= gone.data.len();
+            }
+        }
+        self.bytes += raw.data.len();
+        self.order.push_back(*oid);
+        self.map.insert(*oid, raw.clone());
+    }
 }
 
 /// Replacements are followed at most this many times; an object whose
@@ -194,6 +237,7 @@ impl ObjectDatabase {
             alternate_packs: Vec::new(),
             promisor: std::sync::OnceLock::new(),
             replace: None,
+            small: Mutex::new(SmallCache::default()),
         }
     }
 
@@ -222,22 +266,48 @@ impl ObjectDatabase {
         options: LooseOptions,
         dirs: &ObjectDirs,
     ) -> ObjectDatabase {
+        ObjectDatabase::open_with_packs_reusing(objects_dir, hash, options, dirs, &|_| None)
+    }
+
+    /// [`ObjectDatabase::open_with_packs`], taking the pack set of a
+    /// `pack` directory from `reuse` where it has one (a program that
+    /// opens the same repository twice then maps each pack once).
+    pub fn open_with_packs_reusing(
+        objects_dir: impl Into<PathBuf>,
+        hash: HashKind,
+        options: LooseOptions,
+        dirs: &ObjectDirs,
+        reuse: &dyn Fn(&std::path::Path) -> Option<Arc<rgit_pack::PackSet>>,
+    ) -> ObjectDatabase {
         let objects_dir = objects_dir.into();
         let mut db = ObjectDatabase::open(&objects_dir, hash, options.clone());
         db.dirs = dirs.clone();
-        let packs = Arc::new(PackStore::open(
-            rgit_fs::path::join(&objects_dir, "pack"),
-            hash,
-        ));
+        let open = |pack_dir: PathBuf| {
+            Arc::new(match reuse(&pack_dir) {
+                Some(set) => PackStore::from_set(set),
+                None => PackStore::open(pack_dir, hash),
+            })
+        };
+        let packs = open(rgit_fs::path::join(&objects_dir, "pack"));
         db.push_store(packs.clone());
         db.packs = Some(packs);
         for alt in alternates::resolve(&objects_dir, dirs) {
             db.push_store(Arc::new(LooseStore::new(&alt, hash, options.clone())));
-            let packs = Arc::new(PackStore::open(rgit_fs::path::join(&alt, "pack"), hash));
+            let packs = open(rgit_fs::path::join(&alt, "pack"));
             db.alternate_packs.push(packs.clone());
             db.push_store(packs);
         }
         db
+    }
+
+    /// The pack sets of the database (its own directory first, then
+    /// those of alternates), for [`ObjectDatabase::open_with_packs_reusing`].
+    pub fn pack_sets(&self) -> Vec<Arc<rgit_pack::PackSet>> {
+        self.packs
+            .iter()
+            .chain(&self.alternate_packs)
+            .map(|p| p.set().clone())
+            .collect()
     }
 
     /// [`ObjectDatabase::open_with_packs`], with the multi-pack index of
@@ -714,6 +784,19 @@ impl ObjectDatabase {
     /// [`ObjectDatabase::read_unreplaced`] without asking a promisor
     /// remote.
     pub fn read_here(&self, oid: &ObjectId) -> Result<Option<RawObject>, Error> {
+        if let Some(raw) = self.small.lock().ok().and_then(|c| c.get(oid)) {
+            return Ok(Some(raw));
+        }
+        let found = self.read_stores(oid);
+        if let Ok(Some(raw)) = &found
+            && let Ok(mut cache) = self.small.lock()
+        {
+            cache.put(oid, raw);
+        }
+        found
+    }
+
+    fn read_stores(&self, oid: &ObjectId) -> Result<Option<RawObject>, Error> {
         self.settle(oid);
         let found = self.first_in_stores(oid, true, |s, r| {
             // A delta base that is corrupt in this store may have a good

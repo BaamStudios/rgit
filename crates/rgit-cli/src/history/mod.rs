@@ -3995,7 +3995,14 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         Some(Decorate::Short) => Some(false),
         _ => None,
     };
-    let decorations = (decorate || is_user).then(|| decorate::load(repo, &filter));
+    // A user format reads the refs only when it can show decorations.
+    let user_decorates = match &pretty {
+        Pretty::User { format, .. } => ["%d", "%D", "%(decorate"]
+            .iter()
+            .any(|p| format.windows(p.len()).any(|w| w == p.as_bytes())),
+        _ => false,
+    };
+    let decorations = (decorate || user_decorates).then(|| decorate::load(repo, &filter));
     let deco_colors = match &commit_color {
         Some(c) if decorate => Some(decorate::colors(repo.config, c.clone())?),
         _ => None,

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rgit_diff::DiffOptions;
 use rgit_diff::merge::{self as text, Favor, MergeOptions};
-use rgit_hash::ObjectId;
+use rgit_hash::{HashKind, ObjectId};
 use rgit_object::{EntryMode, ObjectKind, Tree, TreeEntry, TreeIter};
 use rgit_trace::trace2;
 
@@ -94,6 +94,7 @@ pub(crate) fn merge(
         clean: true,
         deferred: [false, false],
         notes: renames::Notes::default(),
+        restrict: false,
         extra_marker: 0,
         quiet_conflict: false,
         binary_conflict: false,
@@ -102,6 +103,8 @@ pub(crate) fn merge(
         remembered,
         cacheable: Vec::new(),
         new_pairs: None,
+        redo: Default::default(),
+        quiet: false,
     };
     // git reads the three trees before anything else.
     for t in [base, ours, theirs] {
@@ -195,6 +198,8 @@ struct Engine<'a> {
     conflicted: HashSet<Vec<u8>>,
     messages: Vec<Message>,
     clean: bool,
+    /// Inside a directory git keeps only the moved files of.
+    restrict: bool,
     /// Per side (ours, theirs): whether the side deleted a file the other
     /// side changed. git then does not resolve the other paths that side
     /// deleted (and the directories it changed) up front, which shows in
@@ -216,6 +221,11 @@ struct Engine<'a> {
     /// Our side's renames remembered from the previous merge of a
     /// sequence, when they apply to this one (see [`RenameCache`]).
     remembered: Option<HashMap<Vec<u8>, Option<Vec<u8>>>>,
+    /// Per side: the pairs of the relevant sources found by the first
+    /// collection, when the collection is redone (see `prepare_renames`).
+    redo: [HashMap<Vec<u8>, Option<Vec<u8>>>; 2],
+    /// No trace region for the rename detection (it is thrown away).
+    quiet: bool,
     /// Our side's sources whose rename (or its absence) is worth
     /// remembering: the relevant ones and the remembered ones.
     cacheable: Vec<Vec<u8>>,
@@ -307,7 +317,8 @@ impl Engine<'_> {
         let mut both: BTreeMap<Vec<u8>, [Option<ObjectId>; 3]> = BTreeMap::new();
         for (side, tree) in [base, ours, theirs].into_iter().enumerate() {
             if let Some(id) = tree {
-                for (name, v) in read_tree(self.objects, &id)? {
+                for (name, v) in read_tree(self.objects, &id)?.iter() {
+                    let name = name.to_vec();
                     let slot = &mut names.entry(name.clone()).or_default()[side];
                     match *slot {
                         Some(old) if kind(old.mode) == Kind::Tree => {
@@ -320,6 +331,8 @@ impl Engine<'_> {
                 }
             }
         }
+        let restricted = self.restrict;
+        let has_tree = |e: Entry| e.is_some_and(|v| kind(v.mode) == Kind::Tree);
         let mut dir = Dir {
             prefix: prefix.clone(),
             taken: names.keys().cloned().collect(),
@@ -328,11 +341,24 @@ impl Engine<'_> {
         for (name, [b, o, t]) in names {
             let dual = both.get(&name).copied();
             let noted = dual.is_some() || self.notes.touches(&dir.path(&name));
+            // git writes only the moved files of a directory the renaming
+            // side left as the base has it.
+            let lost = !restricted
+                && self.depth == 0
+                && match self.notes.relocated_in.get(&dir.path(&name)) {
+                    Some(&k) => {
+                        let (other, tree) = if k == 1 { (o, t) } else { (t, o) };
+                        b == other
+                            && (b.is_none() || has_tree(b))
+                            && tree.is_some()
+                            && !self.notes.changed_dirs[k - 1].contains(&dir.path(&name))
+                    }
+                    None => false,
+                };
             if o == t && !noted {
                 dir.out.extend(o.map(|v| (name, v)));
                 continue;
             }
-            let has_tree = |e: Entry| e.is_some_and(|v| kind(v.mode) == Kind::Tree);
             let either_tree = has_tree(b) || has_tree(o) || has_tree(t);
             if b == o && !(self.deferred[1] && either_tree) && !noted {
                 dir.out.extend(t.map(|v| (name, v)));
@@ -354,7 +380,9 @@ impl Engine<'_> {
                 let len = prefix.len();
                 prefix.extend_from_slice(&name);
                 prefix.push(b'/');
+                self.restrict = restricted || lost;
                 let r = self.merge_dir(prefix, bd, od, td);
+                self.restrict = restricted;
                 prefix.truncate(len);
                 r?
             } else {
@@ -372,7 +400,13 @@ impl Engine<'_> {
             if bf.is_none() && of.is_none() && tf.is_none() {
                 continue;
             }
-            let case = classify(bf, of, tf);
+            let mut case = classify(bf, of, tf);
+            if let (Some(o), Some(t)) = (of, tf)
+                && kind(o.mode) != kind(t.mode)
+                && self.notes.distinct_types.contains(&dir.path(&name))
+            {
+                case = Case::DistinctTypes;
+            }
             let produces = self.produces_entry(case, bf)
                 || self.notes.rename_delete.contains(&dir.path(&name));
             if sub.is_some() && produces {
@@ -436,6 +470,19 @@ impl Engine<'_> {
                 }
             }
             self.merge_file(&mut dir, &name, &name, case, [bf, of, tf])?;
+        }
+        if restricted {
+            let notes = &self.notes;
+            let base = dir.prefix.clone();
+            dir.out.retain(|(name, _)| {
+                let mut full = base.clone();
+                full.extend_from_slice(name);
+                notes.relocated.contains(&full)
+                    || notes.relocated_in.contains_key(&full)
+                        && notes.relocated.iter().any(|r| {
+                            r.len() > full.len() && r.starts_with(&full) && r[full.len()] == b'/'
+                        })
+            });
         }
         if dir.out.is_empty() {
             return Ok(None);
@@ -538,8 +585,10 @@ impl Engine<'_> {
                     return Ok(());
                 }
                 dir.out.extend(kept.map(|v| (target.to_vec(), v)));
-                let text = messages::modify_delete(&path, deleted_in, modified_in);
-                self.message(vec![path.clone()], MessageKind::ModifyDelete, text);
+                if !self.notes.quiet_modify_delete.contains(&path) {
+                    let text = messages::modify_delete(&path, deleted_in, modified_in);
+                    self.message(vec![path.clone()], MessageKind::ModifyDelete, text);
+                }
                 self.conflict(path, stages);
             }
             Case::DistinctTypes => {
@@ -885,35 +934,37 @@ fn deletes_changed_file(
     if side == Some(base) || other == Some(base) {
         return Ok(false);
     }
-    let entries = |id: Option<ObjectId>| -> Result<HashMap<Vec<u8>, Version>, Error> {
+    let entries = |id: Option<ObjectId>| -> Result<TreeEntries, Error> {
         match id {
-            Some(id) => Ok(read_tree(objects, &id)?.into_iter().collect()),
-            None => Ok(HashMap::new()),
+            Some(id) => read_tree(objects, &id),
+            None => Ok(TreeEntries::empty(objects.hash_kind())),
         }
     };
-    let side_entries = entries(side)?;
-    let other_entries = entries(other)?;
-    let base_entries = read_tree(objects, &base)?;
+    let side_tree = entries(side)?;
+    let other_tree = entries(other)?;
+    let base_tree = read_tree(objects, &base)?;
+    let side_entries: HashMap<&[u8], Version> = side_tree.iter().collect();
+    let other_entries: HashMap<&[u8], Version> = other_tree.iter().collect();
     if side.is_none() {
         // The directory is gone on `side`: a file `other` added to it
         // could follow a directory rename.
-        let in_base: HashSet<&[u8]> = base_entries.iter().map(|(n, _)| n.as_slice()).collect();
+        let in_base: HashSet<&[u8]> = base_tree.iter().map(|(n, _)| n).collect();
         let added_file = other_entries
             .iter()
-            .any(|(n, v)| kind(v.mode) != Kind::Tree && !in_base.contains(n.as_slice()));
+            .any(|(n, v)| kind(v.mode) != Kind::Tree && !in_base.contains(n));
         if added_file {
             return Ok(true);
         }
     }
     let tree_of = |e: Entry| e.filter(|v| kind(v.mode) == Kind::Tree).map(|v| v.oid);
-    for (name, b) in &base_entries {
+    for (name, b) in base_tree.iter() {
         let s = side_entries.get(name).copied();
         let o = other_entries.get(name).copied();
         if kind(b.mode) == Kind::Tree {
             if deletes_changed_file(objects, Some(b.oid), tree_of(s), tree_of(o))? {
                 return Ok(true);
             }
-        } else if s.is_none_or(|v| kind(v.mode) == Kind::Tree) && o != Some(*b) {
+        } else if s.is_none_or(|v| kind(v.mode) == Kind::Tree) && o != Some(b) {
             return Ok(true);
         }
     }
@@ -933,9 +984,9 @@ fn content_merges(
     let mut names: BTreeMap<(Vec<u8>, bool), [Entry; 3]> = BTreeMap::new();
     for (i, tree) in trees.into_iter().enumerate() {
         if let Some(id) = tree {
-            for (name, v) in read_tree(objects, &id)? {
+            for (name, v) in read_tree(objects, &id)?.iter() {
                 let dir = kind(v.mode) == Kind::Tree;
-                names.entry((name, dir)).or_default()[i] = Some(v);
+                names.entry((name.to_vec(), dir)).or_default()[i] = Some(v);
             }
         }
     }
@@ -994,24 +1045,78 @@ fn classify(b: Entry, o: Entry, t: Entry) -> Case {
     }
 }
 
+/// The entries of a tree with canonical modes: the tree object's own
+/// bytes and a table of where the names are.
+pub(crate) struct TreeEntries {
+    raw: Vec<u8>,
+    hash: HashKind,
+    ents: Vec<TreeEnt>,
+}
+
+#[derive(Clone, Copy)]
+struct TreeEnt {
+    /// Where the name starts in the object; the id follows its NUL.
+    start: u32,
+    len: u32,
+    mode: u32,
+}
+
+impl TreeEntries {
+    fn empty(hash: HashKind) -> TreeEntries {
+        TreeEntries {
+            raw: Vec::new(),
+            hash,
+            ents: Vec::new(),
+        }
+    }
+
+    /// The entries with owned names.
+    pub(crate) fn to_vec(&self) -> Vec<(Vec<u8>, Version)> {
+        self.iter().map(|(n, v)| (n.to_vec(), v)).collect()
+    }
+
+    /// The entries in tree order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], Version)> + '_ {
+        self.ents.iter().map(|e| {
+            let start = e.start as usize;
+            let end = start + e.len as usize;
+            let oid = ObjectId::from_bytes(
+                self.hash,
+                &self.raw[end + 1..end + 1 + self.hash.byte_len()],
+            )
+            .expect("the length of an id");
+            (&self.raw[start..end], Version { mode: e.mode, oid })
+        })
+    }
+}
+
 /// The entries of tree `id` with canonical modes.
-pub(crate) fn read_tree(
-    objects: &dyn Objects,
-    id: &ObjectId,
-) -> Result<Vec<(Vec<u8>, Version)>, Error> {
+pub(crate) fn read_tree(objects: &dyn Objects, id: &ObjectId) -> Result<TreeEntries, Error> {
+    let hash = objects.hash_kind();
     let raw = match objects.read(id).map_err(Error::Read)? {
         Some(raw) if raw.kind == ObjectKind::Tree => raw,
         Some(_) => return Err(Error::NotATree(*id)),
-        None if *id == objects.hash_kind().empty_tree() => return Ok(Vec::new()),
+        None if *id == hash.empty_tree() => return Ok(TreeEntries::empty(hash)),
         None => return Err(Error::MissingTree(*id)),
     };
-    let mut out = Vec::new();
-    for item in TreeIter::new(objects.hash_kind(), &raw.data) {
+    let data = raw.data;
+    let base = data.as_ptr() as usize;
+    let mut ents = Vec::new();
+    for item in TreeIter::new(hash, &data) {
         let e = item.map_err(|e| Error::Corrupt(*id, e.to_string()))?;
         let mode = EntryMode::from_bits(e.mode_bits).canonical().bits();
-        out.push((e.name.to_vec(), Version { mode, oid: e.oid }));
+        ents.push(TreeEnt {
+            start: (e.name.as_ptr() as usize - base) as u32,
+            len: e.name.len() as u32,
+            mode,
+        });
     }
-    Ok(out)
+    ents.shrink_to_fit();
+    Ok(TreeEntries {
+        raw: data,
+        hash,
+        ents,
+    })
 }
 
 /// The first path where one of the trees to merge (base, ours, theirs)
@@ -1034,12 +1139,13 @@ fn find_duplicate(
             continue;
         }
         let mut seen = HashSet::new();
-        for (name, v) in read_tree(objects, id)? {
-            if !seen.insert(name.clone()) {
-                return Ok(Some([prefix.as_slice(), &name].concat()));
+        let tree = read_tree(objects, id)?;
+        for (name, v) in tree.iter() {
+            if !seen.insert(name) {
+                return Ok(Some([prefix.as_slice(), name].concat()));
             }
             if kind(v.mode) == Kind::Tree {
-                subdirs.entry(name).or_default()[i] = Some(v.oid);
+                subdirs.entry(name.to_vec()).or_default()[i] = Some(v.oid);
             }
         }
     }
@@ -1067,20 +1173,21 @@ pub(crate) fn flatten_tree(
     prefix: &mut Vec<u8>,
     f: &mut dyn FnMut(&[u8], Version),
 ) -> Result<(), Error> {
-    let mut entries = read_tree(objects, id)?;
+    let tree = read_tree(objects, id)?;
+    let mut entries: Vec<(&[u8], Version)> = tree.iter().collect();
     // Index order compares whole paths: a directory sorts as if its name
     // ended in a slash, which is tree order.
     entries.sort_by(|a, b| {
         rgit_object::entry_cmp(
-            &a.0,
+            a.0,
             kind(a.1.mode) == Kind::Tree,
-            &b.0,
+            b.0,
             kind(b.1.mode) == Kind::Tree,
         )
     });
     for (name, v) in entries {
         let len = prefix.len();
-        prefix.extend_from_slice(&name);
+        prefix.extend_from_slice(name);
         if kind(v.mode) == Kind::Tree {
             prefix.push(b'/');
             flatten_tree(objects, &v.oid, prefix, f)?;

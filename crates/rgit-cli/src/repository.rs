@@ -28,6 +28,129 @@ use crate::repo_objects;
 
 use crate::{Context, Die};
 
+/// The sparse-aware index last read or written, with the identity of the
+/// file it came from.
+///
+/// Invariants: the entry is used only while the index file is the one it
+/// was made from. That is checked on every use by the file's inode, size,
+/// modification and change times (nanoseconds) and device, and by the
+/// checksum that ends the file (so that a write in the same clock tick
+/// that keeps size and times is noticed too). A change of the file by
+/// anything but this process (a hook, an `exec` line, another command)
+/// replaces the file or changes its change time, and the next read goes to
+/// the file. Our own writes drop the entry first
+/// ([`forget_cached_index`]); only the ones that
+/// [`remember_written_index`] vouches for put one back. A repository with a
+/// file system monitor never has an entry: its hook answers differently
+/// per read.
+struct CachedIndex {
+    key: (u64, u64, i64, i64, i64),
+    /// The checksum at the end of the file.
+    trailer: Vec<u8>,
+    path: PathBuf,
+    index: Index,
+    mtime: Option<Time>,
+    flags: [bool; 3],
+}
+
+thread_local! {
+    static INDEX_CACHE: RefCell<Option<CachedIndex>> = const { RefCell::new(None) };
+}
+
+/// The index this process read or wrote last, whatever the file holds now
+/// (git checks a later pick of a sequence against the index it holds in
+/// memory).
+pub(crate) fn last_known_index() -> Option<Index> {
+    INDEX_CACHE.with(|c| c.borrow().as_ref().map(|e| e.index.clone()))
+}
+
+/// Forget the index read last (the file is about to change).
+pub(crate) fn forget_cached_index() {
+    INDEX_CACHE.with(|c| *c.borrow_mut() = None);
+}
+
+/// The index just written to the repository's index file, for the next
+/// read of it: what the file holds is what a read would return, so the
+/// read is spared (the identity of the file is checked on every use, see
+/// [`CachedIndex`]).
+///
+/// Invariants for the caller: `index` is what the write put into the file
+/// (the output of the write transform, not the input: collapsing sparse
+/// directories changes it), the lock was committed before the call, and
+/// nothing else wrote the file in between (the file's identity is taken
+/// here, after the commit). The flags a read would raise (untracked cache
+/// or sparse conversions, a split index being switched) are none: the
+/// index in memory already went through them.
+pub(crate) fn remember_written_index(repo: &Repo, index: &Index) {
+    if crate::fsmonitor::enabled(repo) {
+        return;
+    }
+    let path = repo.index_path();
+    let Some(key) = index_file_key(&path) else {
+        return;
+    };
+    let Some(trailer) = index_trailer(&path, repo.hash.byte_len()) else {
+        return;
+    };
+    let mtime = index_mtime(&path).ok().flatten();
+    // Debug builds (the tests) check that a read would return the same.
+    #[cfg(debug_assertions)]
+    if let Ok((read, _, _)) = repo.read_index_uncached(true) {
+        let same = read.entries().len() == index.entries().len()
+            && read.entries().iter().zip(index.entries()).all(|(a, b)| {
+                a.path() == b.path()
+                    && a.stage() == b.stage()
+                    && a.mode == b.mode
+                    && a.id == b.id
+                    && a.flags.skip_worktree == b.flags.skip_worktree
+                    && a.stat == b.stat
+            })
+            && read.is_sparse() == index.is_sparse()
+            && read.cache_tree().is_some() == index.cache_tree().is_some();
+        assert!(same, "the written index differs from a read of it");
+    }
+    INDEX_CACHE.with(|c| {
+        *c.borrow_mut() = Some(CachedIndex {
+            key,
+            trailer,
+            path,
+            index: index.clone(),
+            mtime,
+            flags: [false; 3],
+        });
+    });
+}
+
+/// The last `len` bytes of the index file: its checksum.
+fn index_trailer(path: &std::path::Path, len: usize) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::End(-i64::try_from(len).ok()?)).ok()?;
+    let mut buf = vec![0; len];
+    f.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Inode, size, change and modification times (nanoseconds) and device of
+/// the index file: what tells that it is the file read before.
+#[cfg(unix)]
+fn index_file_key(path: &std::path::Path) -> Option<(u64, u64, i64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    Some((
+        m.ino(),
+        m.size(),
+        m.mtime() * 1_000_000_000 + m.mtime_nsec(),
+        m.ctime() * 1_000_000_000 + m.ctime_nsec(),
+        i64::try_from(m.dev()).unwrap_or(0),
+    ))
+}
+
+#[cfg(not(unix))]
+fn index_file_key(_path: &std::path::Path) -> Option<(u64, u64, i64, i64, i64)> {
+    None
+}
+
 pub use rgit_porcelain::MIN_ABBREV;
 pub use rgit_porcelain::submodule::{
     submodule_head, submodule_head_or_other, submodule_of_other_hash,
@@ -144,6 +267,7 @@ impl Repo {
         crate::index_config::apply_long_paths(&inner.config);
         precompose_setup(&mut inner.setup);
         let repo = Repo::wrap(inner);
+        crate::odb_env::remember_sets(repo.pack_sets());
         crate::sparse_index::install(&repo);
         Ok(repo)
     }
@@ -154,6 +278,7 @@ impl Repo {
             return Ok(None);
         };
         let repo = Repo::wrap(repo_objects::Repo::open(ctx, setup)?);
+        crate::odb_env::remember_sets(repo.pack_sets());
         crate::sparse_index::install(&repo);
         Ok(Some(repo))
     }
@@ -299,6 +424,63 @@ impl Repo {
     }
 
     fn read_index_with(&self, keep_sparse: bool) -> Result<(Index, Option<Time>), Die> {
+        if !keep_sparse {
+            return self.read_index_uncached(false).map(|(i, m, _)| (i, m));
+        }
+        // A sequence of picks reads the unchanged sparse index three times
+        // per pick; the file's identity says when the earlier result holds.
+        let path = self.index_path();
+        let key = index_file_key(&path).filter(|_| !crate::fsmonitor::enabled(self));
+        if let Some(key) = &key {
+            let hit = INDEX_CACHE.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .filter(|e| e.key == *key && e.path == path)
+                    .filter(|e| {
+                        index_trailer(&path, self.hash.byte_len()).as_deref() == Some(&e.trailer)
+                    })
+                    .map(|e| (e.index.clone(), e.mtime, e.flags))
+            });
+            if let Some((index, mtime, flags)) = hit {
+                self.replay_flags(flags);
+                return Ok((index, mtime));
+            }
+        }
+        let (index, mtime, flags) = self.read_index_uncached(true)?;
+        if let Some(key) = key
+            && let Some(trailer) = index_trailer(&path, self.hash.byte_len())
+        {
+            INDEX_CACHE.with(|c| {
+                *c.borrow_mut() = Some(CachedIndex {
+                    key,
+                    trailer,
+                    path,
+                    index: index.clone(),
+                    mtime,
+                    flags,
+                });
+            });
+        }
+        Ok((index, mtime))
+    }
+
+    fn replay_flags(&self, [untracked, converted, split]: [bool; 3]) {
+        if untracked {
+            self.untracked_toggled.set(true);
+        }
+        if converted {
+            self.sparse_converted.set(true);
+        }
+        if split {
+            self.split_toggled.set(true);
+        }
+    }
+
+    pub(crate) fn read_index_uncached(
+        &self,
+        keep_sparse: bool,
+    ) -> Result<(Index, Option<Time>, [bool; 3]), Die> {
+        let mut flags = [false; 3];
         let path = self.index_path();
         let mtime = index_mtime(&path).ok().flatten();
         let mut opts = crate::index_config::read_options(&self.config);
@@ -315,15 +497,18 @@ impl Repo {
             &mut index,
         ) {
             self.untracked_toggled.set(true);
+            flags[0] = true;
         }
         if crate::sparse_index::after_read(&mut index) {
             self.sparse_converted.set(true);
+            flags[1] = true;
         }
         crate::fsmonitor::after_read(self, &mut index);
         if crate::index_config::split_setting(&self.config)
             .is_some_and(|on| on != index.shared_index().is_some())
         {
             self.split_toggled.set(true);
+            flags[2] = true;
         }
         // Skip-worktree entries whose files are present after all
         // (config/sparse.adoc, sparse.expectFilesOutsideOfPatterns).
@@ -336,7 +521,7 @@ impl Repo {
         if keep_sparse {
             crate::sparse_index::after_sparse_read(self, &mut index)?;
         }
-        Ok((index, mtime))
+        Ok((index, mtime, flags))
     }
 
     /// The top of the work tree, or git's error for commands that need one.

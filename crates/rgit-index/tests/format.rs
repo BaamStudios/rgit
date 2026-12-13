@@ -586,3 +586,45 @@ fn offset_table_layout() {
         }
     }
 }
+
+/// A large index written to a file in parts is the file `to_bytes` builds,
+/// in every version, with the offset table and the end of entries marker.
+#[test]
+fn a_large_index_streamed_to_a_file_equals_its_bytes() {
+    let dir = std::env::temp_dir().join(format!("rgit-index-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for kind in [HashKind::Sha1, HashKind::Sha256] {
+        let mut index = Index::new(kind);
+        for i in 0..30_000 {
+            let e = entry(
+                kind,
+                &format!("dir{}/sub{}/file-with-a-long-name-{i:06}", i % 50, i % 7),
+                0,
+            );
+            index.add(e, AddOptions::default()).unwrap();
+        }
+        for version in [2, 4] {
+            for skip_hash in [false, true] {
+                let opts = WriteOptions {
+                    default_version: version,
+                    skip_hash,
+                    end_of_entries: true,
+                    offset_table: OffsetTable::Threads(4),
+                    ..WriteOptions::default()
+                };
+                let path = dir.join("index");
+                index
+                    .write_file(&path, &rgit_fs::LockOptions::new(), &opts)
+                    .unwrap();
+                let file = std::fs::read(&path).unwrap();
+                assert!(file.len() > 1 << 20);
+                assert_eq!(
+                    file,
+                    index.to_bytes(&opts),
+                    "{kind:?} v{version} {skip_hash}"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -922,6 +922,20 @@ impl<'a> IndexIo<'a> {
         self.with_hooks(|hooks| index.write_locked_with(file, opts, hooks))
     }
 
+    /// [`IndexIo::write_locked`] that also returns the index the file
+    /// holds when it is not `index` itself.
+    ///
+    /// # Errors
+    /// See [`Index::write_locked_with`].
+    pub fn write_locked_transformed(
+        &self,
+        index: &Index,
+        file: &mut rgit_fs::LockFile,
+        opts: &rgit_index::WriteOptions,
+    ) -> std::io::Result<Option<Index>> {
+        self.with_hooks(|hooks| index.write_locked_transformed(file, opts, hooks))
+    }
+
     /// Tell the observer that the index file at `path` was written.
     pub fn notify_written(&self, path: &Path) {
         if let Some(f) = self.observer {
@@ -1124,6 +1138,13 @@ pub fn write_cache_tree(odb: &ObjectDatabase, index: &Index) -> Option<CacheTree
 fn build_cache_tree(odb: &ObjectDatabase, index: &Index) -> Option<CacheTree> {
     if index.has_conflicts() {
         return None;
+    }
+    // A cache tree that is valid for exactly these entries is the one
+    // to use: nothing needs to be hashed.
+    if let Some(old) = index.cache_tree() {
+        if let Some(root) = rgit_unpack::reuse_node(&old.root, index.entries(), 0) {
+            return Some(CacheTree { root });
+        }
     }
     let entries: Vec<&rgit_index::Entry> = index.entries().iter().collect();
     let (_, root) = build(odb, &entries, 0, b"", false)?;
