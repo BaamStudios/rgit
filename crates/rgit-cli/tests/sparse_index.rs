@@ -342,13 +342,8 @@ fn sparse_directories_stay_whole() {
 
 #[test]
 fn literal_paths_inside_sparse_directories() {
-    // Git for Windows 2.56.1 treats the entries outside the cone differently
-    // in this scenario (it expands and writes them, or finds no match for a
-    // directory inside a sparse directory); the Linux and macOS references
-    // are the ones rgit follows. Not analysed without a Windows machine.
-    if cfg!(windows) {
-        return;
-    }
+    // `checkout side -- 'folder1/*'` is skipped on Windows, see
+    // `checkout_of_a_tree_over_all_paths_expands`.
     let mut fx = fixture();
     sparse_index(&mut fx, &["deep"]);
     for args in [
@@ -365,10 +360,41 @@ fn literal_paths_inside_sparse_directories() {
         &["ls-files", "deep/deeper1/a"],
         &["ls-files", "folder3"],
     ] {
+        if cfg!(windows) && args[0] == "checkout" {
+            continue;
+        }
         step(&mut fx, args);
     }
     fx = fx.write("deep/a", "changed\n");
     step(&mut fx, &["commit", "--dry-run", "-a", "-m", "x"]);
+}
+
+/// With `core.ignoreCase` (always on Windows) a literal path below a sparse
+/// directory is just as unknown as without it: `add` says so (Git for Windows
+/// 2.56.1, `fatal: pathspec ... did not match`), a wildcard that takes in
+/// the directory gives the sparse advice, and neither reads the missing
+/// directory. The stat settings keep the copies the harness makes between
+/// the two runs of a step from counting as modified, so that the state really
+/// has sparse directories (as it has on Windows).
+#[test]
+fn ignore_case_paths_inside_sparse_directories() {
+    let mut fx = fixture()
+        .git(["config", "core.ignorecase", "true"])
+        .git(["config", "core.checkStat", "minimal"])
+        .git(["config", "core.trustCtime", "false"]);
+    sparse_index(&mut fx, &["deep"]);
+    for args in [
+        &["add", "folder1/0"][..],
+        &["add", "folder1/0/1"],
+        &["add", "folder1/*"],
+        &["add", "FOLDER1/0"],
+        &["restore", "folder1/0"],
+        &["restore", "--source=side", "--staged", "folder1/*"],
+        &["mv", "folder1/0", "deep/0"],
+        &["ls-files", "folder1"],
+    ] {
+        step(&mut fx, args);
+    }
 }
 
 /// A rebase onto a branch that differs outside the cone keeps the sparse
@@ -396,10 +422,15 @@ fn rebase_keeps_sparse_directories() {
 
 #[test]
 fn checkout_of_a_tree_over_all_paths_expands() {
-    // Git for Windows 2.56.1 treats the entries outside the cone differently
-    // in this scenario (it expands and writes them, or finds no match for a
-    // directory inside a sparse directory); the Linux and macOS references
-    // are the ones rgit follows. Not analysed without a Windows machine.
+    // Only Linux and macOS: there the file copies the harness makes between
+    // the two runs of a step look modified to `sparse-checkout set` (the
+    // index records inode and change time), which leaves every file in place
+    // and the index not sparse, so this step starts from a full index. On
+    // Windows the state is a real sparse index, and git (2.56.1, Linux and
+    // Git for Windows alike) then mishandles the checkout: it writes only some
+    // of the files outside the cone and leaves duplicate, unsorted entries in
+    // the index (`git fsck`: treeNotSorted, `ls-files`: "unordered stage
+    // entries"). Not reproduced: it is a git defect.
     if cfg!(windows) {
         return;
     }

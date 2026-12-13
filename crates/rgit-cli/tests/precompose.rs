@@ -161,6 +161,7 @@ fn test_switch_precomposes_names() {
 /// A broken `-c` key together with a non-ASCII argument (which makes the
 /// early precompose step read the configuration): the error is reported
 /// once, on every platform.
+#[cfg(unix)]
 #[test]
 fn invalid_command_line_key_is_reported_once() {
     use std::os::unix::ffi::OsStrExt as _;

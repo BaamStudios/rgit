@@ -283,15 +283,11 @@ fn run(cases: &[Case], name: &str) {
         return;
     }
     for (n, (key, value, args)) in cases.iter().enumerate() {
-        // Git for Windows neither warns about `core.fsyncObjectFiles` nor
-        // reads `index.recordEndOfIndexEntries` when only reading the
-        // index, as git does elsewhere.
-        if cfg!(windows)
-            && matches!(
-                *key,
-                "core.fsyncObjectFiles" | "index.recordEndOfIndexEntries"
-            )
-        {
+        // Git for Windows reads `index.recordEndOfIndexEntries` only when
+        // `status` ends up writing the index, which depends on the timing of
+        // the fixture's file copies: the same run fails or passes by chance
+        // (observed with 2.56.1: exit code 0 and 128 in turn).
+        if cfg!(windows) && *key == "index.recordEndOfIndexEntries" {
             continue;
         }
         let argv: Vec<OsString> = args.iter().map(OsString::from).collect();

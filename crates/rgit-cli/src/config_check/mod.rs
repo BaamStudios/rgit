@@ -138,7 +138,8 @@ pub fn check(config: &ConfigSet, command: &str) -> Result<(), Die> {
                 if name == "format.noprefix" {
                     f.pre.clear();
                 }
-                if name == "core.fsyncobjectfiles" {
+                // Git for Windows reads the bad value without the warning.
+                if name == "core.fsyncobjectfiles" && !cfg!(windows) {
                     f.pre.push(
                         crate::messages::config_check::FSYNC_OBJECT_FILES_DEPRECATED.to_owned(),
                     );
