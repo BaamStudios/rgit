@@ -1192,6 +1192,46 @@ fn run_command_line(args: Vec<String>) -> i32 {
     code
 }
 
+/// The instrumented build of `scripts/pgo-build.sh` names its raw profile
+/// after `RGIT_PROFILE_FILE` (`%p`: the process id): set when the process
+/// ends (the environment is hidden from `LLVM_PROFILE_FILE` at start).
+#[cfg(rgit_pgo)]
+fn set_profile_file() {
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn __llvm_profile_set_filename(name: *const std::ffi::c_char);
+    }
+    if let Some(name) = std::env::var_os("RGIT_PROFILE_FILE") {
+        // `+<command>.profraw` after the name: scripts/pgo-order.py groups the
+        // functions by the commands that ran them.
+        let mut name = name.as_bytes().to_vec();
+        let mut args = std::env::args().skip(1);
+        let mut command = String::new();
+        while let Some(a) = args.next() {
+            if matches!(
+                a.as_str(),
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path"
+            ) {
+                args.next();
+            } else if !a.starts_with('-') {
+                command = a;
+                break;
+            }
+        }
+        name.push(b'+');
+        name.extend(
+            command
+                .bytes()
+                .filter(|b| b.is_ascii_alphanumeric() || *b == b'-'),
+        );
+        name.extend(b".profraw");
+        if let Ok(name) = std::ffi::CString::new(name) {
+            // SAFETY: the runtime copies the name.
+            unsafe { __llvm_profile_set_filename(name.as_ptr()) }
+        }
+    }
+}
+
 fn main() {
     #[cfg(all(
         target_os = "linux",
@@ -1317,6 +1357,8 @@ fn leave(code: i32) -> ! {
 /// whose profile is written by an exit handler that `_exit` would skip.
 #[cfg(not(all(unix, feature = "mimalloc", not(rgit_pgo))))]
 fn leave(code: i32) -> ! {
+    #[cfg(rgit_pgo)]
+    set_profile_file();
     rgit_fs::finish_symlinks();
     rgit_fs::exit(code)
 }

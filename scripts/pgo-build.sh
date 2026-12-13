@@ -113,6 +113,10 @@ rgit=$work/bin/rgit
 
 # ------------------------------------------------------------ 2. training
 
+# One raw profile per process: scripts/pgo-order.py counts the processes
+# that ran each function.
+export RGIT_PROFILE_FILE="$prof/%p-%m"
+
 # Same isolated environment as bench/run.sh. cargo/rustup keep their homes.
 export RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup} CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
 export BENCH_GIT=$git
@@ -204,8 +208,22 @@ done
 
 log "merging $(ls "$prof"/*.profraw | wc -l) raw profiles"
 "$profdata" merge -o "$prof/rgit.profdata" "$prof"/*.profraw
+use_flags=
+if command -v ld.lld >/dev/null && [[ ${RGIT_NO_ORDER:-} != 1 ]]; then
+    # Functions in the order of how many training processes ran them
+    # (scripts/pgo-order.py): a short command touches fewer pages of text.
+    "$root/scripts/pgo-order.py" "$profdata" "$work/symbol-order.txt" "$prof"/*.profraw
+    use_flags="-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--symbol-ordering-file=$work/symbol-order.txt -Clink-arg=-Wl,--no-warn-symbol-ordering"
+    # Packed relative relocations (DT_RELR): 0.5 MB less to read at start,
+    # still position-independent. Needs glibc 2.36 or newer at run time.
+    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')
+    if [[ ${RGIT_NO_RELR:-} != 1 && -n $glibc ]] &&
+        [[ $(printf '%s\n2.36\n' "$glibc" | sort -V | head -1) == 2.36 ]]; then
+        use_flags+=" -Clink-arg=-Wl,-z,pack-relative-relocs"
+    fi
+fi
 log "optimised build (target/pgo-use)"
-(cd "$root" && RUSTFLAGS="$base_flags -Cprofile-use=$prof/rgit.profdata" \
+(cd "$root" && RUSTFLAGS="$base_flags $use_flags -Cprofile-use=$prof/rgit.profdata" \
     cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-use "${tgt_args[@]}")
 cp "$root/target/pgo-use/$tgt_dir/rgit" "$out"
 log "wrote $out (profile: $prof/rgit.profdata)"
