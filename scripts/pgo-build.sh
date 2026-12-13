@@ -86,6 +86,16 @@ done
 log "llvm-profdata: $profdata (LLVM $rustc_major)"
 
 base_flags=${RUSTFLAGS:-}
+# RGIT_NO_PIE=1 links a position-dependent executable: no dynamic relocations
+# to apply at start (about 1 MB less resident memory in short commands) and
+# no ASLR for the executable's own image. The flags then go to the target
+# only (--target), as proc macros cannot be built that way.
+tgt_args=() tgt_dir=release
+if [[ ${RGIT_NO_PIE:-} == 1 ]]; then
+    base_flags+=" -Crelocation-model=static -Clink-arg=-no-pie"
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    tgt_args=(--target "$host") tgt_dir=$host/release
+fi
 [[ -n $target_cpu ]] && base_flags+=" -Ctarget-cpu=$target_cpu"
 prof=$work/profiles
 rm -rf "$prof"
@@ -95,10 +105,10 @@ mkdir -p "$prof"
 
 log "instrumented build (target/pgo-gen)"
 (cd "$root" && RUSTFLAGS="$base_flags --cfg rgit_pgo -Cprofile-generate=$prof" \
-    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-gen)
+    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-gen "${tgt_args[@]}")
 # rgit dispatches on argv[0]: the training binary must be called `rgit`.
 mkdir -p "$work/bin"
-ln -sf "$root/target/pgo-gen/release/rgit" "$work/bin/rgit"
+ln -sf "$root/target/pgo-gen/$tgt_dir/rgit" "$work/bin/rgit"
 rgit=$work/bin/rgit
 
 # ------------------------------------------------------------ 2. training
@@ -196,6 +206,6 @@ log "merging $(ls "$prof"/*.profraw | wc -l) raw profiles"
 "$profdata" merge -o "$prof/rgit.profdata" "$prof"/*.profraw
 log "optimised build (target/pgo-use)"
 (cd "$root" && RUSTFLAGS="$base_flags -Cprofile-use=$prof/rgit.profdata" \
-    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-use)
-cp "$root/target/pgo-use/release/rgit" "$out"
+    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-use "${tgt_args[@]}")
+cp "$root/target/pgo-use/$tgt_dir/rgit" "$out"
 log "wrote $out (profile: $prof/rgit.profdata)"
