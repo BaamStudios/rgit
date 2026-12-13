@@ -35,6 +35,7 @@
 pub mod bitmap;
 mod cache;
 mod data;
+pub mod deflate;
 mod delta;
 mod error;
 mod index;
@@ -59,7 +60,7 @@ pub use index::PackIndex;
 pub use notice::{Notice, NoticeSink};
 pub use pack::{ExternalBase, Pack};
 pub use store::{PackSet, Report};
-pub use stream::EntryReader;
+pub use stream::{EntryPieces, EntryReader};
 
 /// The type of a stored object (the same type as everywhere in rgit).
 pub use rgit_object::ObjectKind;

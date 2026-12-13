@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use flate2::Compression;
-use flate2::write::ZlibEncoder;
 use rgit_hash::{Hasher, ObjectId};
 
 use super::resolve::{Ctx, Graph};
@@ -81,9 +80,10 @@ pub(crate) fn complete(
         // Append the base as a whole object.
         let mut bytes = entry_header(obj.kind.pack_type(), obj.data.len() as u64);
         let data_offset = end + bytes.len() as u64;
-        let mut z = ZlibEncoder::new(Vec::new(), level);
-        z.write_all(&obj.data).map_err(Error::Write)?;
-        bytes.extend_from_slice(&z.finish().map_err(Error::Write)?);
+        // As git feeds it: the whole object at once, drained through 4 KiB.
+        crate::deflate::Deflater::new(level, 4096)
+            .finish(&obj.data, &mut bytes)
+            .map_err(Error::Write)?;
         t.dest.write_all(&bytes).map_err(Error::Write)?;
         let idx = t.entries.len() as u32;
         t.entries.push(Entry {

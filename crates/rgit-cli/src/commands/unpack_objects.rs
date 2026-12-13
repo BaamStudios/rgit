@@ -393,11 +393,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if repo.odb.contains(&id) {
             continue;
         }
-        let mut r = rgit_pack::EntryReader::open(&tmp_path, offset, size)
+        let mut pieces = rgit_pack::EntryPieces::open(&tmp_path, offset, size)
             .map_err(|e| Die::Fatal(e.to_string()))?;
         repo.odb
             .loose()
-            .write_stream(kind, size, &mut r)
+            .write_pieces(kind, size, &mut |piece| pieces.next_piece(piece))
             .map_err(|e| Die::Fatal(e.to_string()))?;
     }
     drop(tmp);

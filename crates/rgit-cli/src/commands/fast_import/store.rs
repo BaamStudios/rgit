@@ -25,7 +25,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use flate2::Compression;
-use flate2::write::ZlibEncoder;
+use rgit_pack::deflate::Deflater;
 use rgit_hash::{HashKind, Hasher, ObjectId};
 use rgit_object::ObjectKind;
 use crate::repo_objects::Repo;
@@ -238,7 +238,6 @@ impl Store {
         let fatal = |e: rgit_odb::Error| Die::Fatal(e.to_string());
         let Some(Known::Open {
             offset,
-            len,
             kind,
             data_at,
             base: None,
@@ -259,15 +258,19 @@ impl Store {
         for (i, b) in header[1..n].iter().enumerate() {
             size |= u64::from(b & 0x7f) << (4 + 7 * i);
         }
-        let mut reader = flate2::read::ZlibDecoder::new(PackReader {
-            file: &open.file,
-            at: offset + u64::from(data_at),
-            end: offset + len,
-        });
-        repo.odb
-            .loose()
-            .write_stream(kind, size, &mut reader)
-            .map_err(fatal)?;
+        // As `unpack-objects` writes it: large blobs in the pieces it
+        // streams them in, the others from memory.
+        if size > repo.odb.big_file_threshold() {
+            let mut pieces = rgit_pack::EntryPieces::open(&open.path, offset + u64::from(data_at), size)
+                .map_err(|e| io_fatal(&open.path, &e))?;
+            repo.odb
+                .loose()
+                .write_pieces(kind, size, &mut |piece| pieces.next_piece(piece))
+                .map_err(fatal)?;
+        } else {
+            let (kind, data) = self.read_open(oid)?.expect("own object");
+            repo.odb.loose().write(kind, &data).map_err(fatal)?;
+        }
         Ok(())
     }
 
@@ -281,10 +284,10 @@ impl Store {
     }
 
     fn compress(&self, payload: &[u8]) -> Result<Vec<u8>, Die> {
-        let mut z = ZlibEncoder::new(Vec::new(), self.level);
-        z.write_all(payload)
+        let mut out = Vec::new();
+        rgit_pack::deflate::deflate_once(payload, self.level, &mut out)
             .map_err(|e| io_fatal(&self.pack_dir, &e))?;
-        z.finish().map_err(|e| io_fatal(&self.pack_dir, &e))
+        Ok(out)
     }
 
     /// Store an object unless it exists already; returns its id. Blobs
@@ -426,17 +429,31 @@ impl Store {
             at: offset,
             crc: crc32fast::Hasher::new(),
         };
-        out.write_all(&header)
-            .map_err(|e| io_fatal(&open.path, &e))?;
         let mut hasher = Hasher::new(self.hash);
         hasher.update(format!("blob {len}\0").as_bytes());
-        let mut z = ZlibEncoder::new(out, self.level);
+        // Fed as git does: pieces of 64 KiB without a flush, the end asked
+        // for with the last piece.
+        const PIECE: usize = 64 * 1024;
+        let mut z = Deflater::carrying(self.level, PIECE, &header);
+        let mut pending: Vec<u8> = Vec::with_capacity(PIECE);
+        let mut left = len;
         let path = &open.path;
-        fill(&mut |chunk: &[u8]| {
+        fill(&mut |mut chunk: &[u8]| {
             hasher.update(chunk);
-            z.write_all(chunk).map_err(|e| io_fatal(path, &e))
+            while !chunk.is_empty() {
+                let take = (PIECE - pending.len()).min(chunk.len());
+                pending.extend_from_slice(&chunk[..take]);
+                chunk = &chunk[take..];
+                left = left.saturating_sub(take as u64);
+                if pending.len() == PIECE && left > 0 {
+                    z.feed(&pending, &mut out).map_err(|e| io_fatal(path, &e))?;
+                    pending.clear();
+                }
+            }
+            Ok(())
         })?;
-        let out = z.finish().map_err(|e| io_fatal(&open.path, &e))?;
+        z.finish(&pending, &mut out)
+            .map_err(|e| io_fatal(&open.path, &e))?;
         let (end, crc) = (out.at, out.crc.finalize());
         let oid = hasher
             .finalize()
@@ -595,28 +612,6 @@ impl Store {
             drop(open.file);
             let _ = std::fs::remove_file(&open.path);
         }
-    }
-}
-
-/// Reads a range of the open pack.
-struct PackReader<'a> {
-    file: &'a File,
-    at: u64,
-    end: u64,
-}
-
-impl Read for PackReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = usize::try_from(self.end - self.at)
-            .unwrap_or(usize::MAX)
-            .min(buf.len())
-            .min(1 << 20);
-        if n == 0 {
-            return Ok(0);
-        }
-        self.file.read_exact_at(&mut buf[..n], self.at)?;
-        self.at += n as u64;
-        Ok(n)
     }
 }
 

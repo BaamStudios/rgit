@@ -1360,29 +1360,13 @@ fn compress_whole<S: ObjectSource + ?Sized>(
     Ok(())
 }
 
-/// Deflate `data` onto `out` in one call, as git does for an object it
-/// holds in memory: all the input at once, the end asked for at the first
-/// call, room for the longest output zlib can give. The compressed bytes
-/// are not the same when the input is given in pieces.
 pub(crate) fn deflate_once(
     data: &[u8],
     level: Compression,
     out: &mut Vec<u8>,
 ) -> Result<(), WriteError> {
-    use flate2::{Compress, FlushCompress, Status};
-    let bound = data.len() + (data.len() >> 12) + (data.len() >> 14) + (data.len() >> 25) + 13;
-    out.reserve(bound);
-    let mut z = Compress::new(level, true);
-    loop {
-        let done = z.total_in() as usize;
-        match z
-            .compress_vec(&data[done..], out, FlushCompress::Finish)
-            .map_err(std::io::Error::other)?
-        {
-            Status::StreamEnd => return Ok(()),
-            _ => out.reserve(bound.max(4096)),
-        }
-    }
+    crate::deflate::deflate_once(data, level, out)?;
+    Ok(())
 }
 
 #[cfg(test)]
