@@ -15,6 +15,14 @@ other two need, what is done and how it is checked.
 | macOS | `macos-latest` (APFS: case-insensitive, normalisation-insensitive) | `cargo clippy --all-targets -D warnings`, `cargo test --all` | build, clippy, and every test target that is not in the baseline |
 | Windows | `windows-latest` (NTFS, MSVC toolchain, Git for Windows as reference) | the same | the same |
 
+Pushes to `main` and `integration/**` run the Linux jobs only. The macOS and
+Windows jobs (`platform` in `ci.yml`, `conformance-macos` and
+`conformance-windows` in `conformance.yml`) run nightly on `main` and on a
+manual run that names them in the `jobs` input, e.g.
+`gh workflow run ci.yml --ref <branch> -f jobs=platform` (owner decision
+2026-12-14). A manual run with `jobs` set runs only the named jobs, so a fix
+is retested without the rest; an empty `jobs` runs every Linux job.
+
 The job `platform` in `.github/workflows/ci.yml` runs the complete test suite
 on macOS and Windows. `scripts/platform-tests.py` builds every test target,
 runs each test executable on its own with a time limit (a test that hangs
