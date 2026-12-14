@@ -105,6 +105,7 @@ fn serve(dir: &Path, config: &str, stateless: bool, input: &[u8]) -> Served {
         refs: &refs,
         config: &config,
         shallow: Vec::new(),
+        attributes: None,
     };
     let mut opts = Options::new(vec!["git".into()]);
     opts.protocol = ProtocolVersion::V2;

@@ -156,24 +156,6 @@ pub const BITMAP_DISABLED_NOT_PACKED: &str =
 pub const BITMAP_DISABLED_SPLIT: &str =
     "disabling bitmap writing, packs are split due to pack.packSizeLimit";
 
-pub fn total_reused(
-    objects: usize,
-    deltas: u32,
-    reused: u32,
-    reused_deltas: u32,
-    pack_reused: usize,
-    packs_reused: usize,
-) -> String {
-    rgit_server::pack_gen::messages::total_reused(
-        objects,
-        deltas,
-        reused,
-        reused_deltas,
-        pack_reused,
-        packs_reused,
-    )
-}
-
 pub fn invalid_missing(value: &str) -> String {
     format!("invalid value for '--missing': '{value}'")
 }

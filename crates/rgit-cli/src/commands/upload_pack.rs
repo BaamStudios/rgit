@@ -202,12 +202,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         &rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default()),
         hash,
     );
+    // `-delta` in the attributes keeps objects out of the delta search.
+    let attributes = crate::housekeeping::delta_attr::inputs(ctx, &setup, &config, hash);
     let repository = service::Repository {
         hash,
         odb: &odb,
         refs: &refs,
         config: &config,
         shallow,
+        attributes: Some(&attributes),
     };
 
     // The pack is made in this process (`pack-objects` as a child only for
@@ -215,7 +218,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // that child must not fetch missing objects from a promisor remote of
     // the served repository (git-upload-pack(1), GIT_NO_LAZY_FETCH).
     crate::promisor::refuse_fetching();
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut opts = service::Options::new(vec![exe.into_os_string()]);
     opts.protocol = protocol;
     opts.stateless_rpc = stateless_rpc.get();
@@ -240,6 +243,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         eprintln!("{}", rgit_messages::prefixed(level, text))
     }));
     opts.message_dir = std::env::current_dir().ok();
+    super::pack_objects::tune_allocator();
+    opts.release_memory = Some(super::pack_objects::release_memory);
+    opts.midx_read_ridx = std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0");
     let seconds = timeout.get().max(0) as u32;
     if seconds > 0 {
         restart_timer(seconds);

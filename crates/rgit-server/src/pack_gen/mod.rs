@@ -19,6 +19,8 @@
 //! behaviour in `Documentation/git-pack-objects.adoc` and
 //! `Documentation/gitprotocol-pack.adoc`.
 
+pub mod bitmap;
+pub mod delta_attr;
 pub mod messages;
 
 use std::collections::{HashMap, HashSet};
@@ -43,13 +45,22 @@ pub enum PackError {
     /// Enumerating or writing failed (an object is missing or corrupt,
     /// the output failed).
     #[error("{0}")]
-    Write(#[from] pw::WriteError),
+    Write(pw::WriteError),
     /// A configuration value is not valid.
     #[error("{0}")]
     Config(String),
     /// The [`Cancel`] token was cancelled.
     #[error("{}", rgit_progress::messages::CANCELLED)]
     Cancelled,
+}
+
+impl From<pw::WriteError> for PackError {
+    fn from(e: pw::WriteError) -> PackError {
+        match e {
+            pw::WriteError::Cancelled => PackError::Cancelled,
+            e => PackError::Write(e),
+        }
+    }
 }
 
 /// Result alias of this module.
@@ -64,6 +75,24 @@ pub struct PackRepo<'a> {
     pub odb: &'a ObjectDatabase,
     /// The configuration (`pack.*`, `uploadpack.blobPackfileUri`).
     pub config: &'a ConfigSet,
+    /// How bitmaps are opened and where their problems go.
+    pub bitmap_env: bitmap::Env<'a>,
+    /// Where the `delta` attribute is read from; without it `-delta` is
+    /// not applied.
+    pub attributes: Option<&'a delta_attr::DeltaAttributes<'a>>,
+}
+
+impl<'a> PackRepo<'a> {
+    /// A repository with quiet bitmaps and without attributes.
+    pub fn new(hash: HashKind, odb: &'a ObjectDatabase, config: &'a ConfigSet) -> PackRepo<'a> {
+        PackRepo {
+            hash,
+            odb,
+            config,
+            bitmap_env: bitmap::Env::QUIET,
+            attributes: None,
+        }
+    }
 }
 
 /// A snapshot of references (name and object), for the parts of pack
@@ -234,8 +263,14 @@ impl<S: pw::ObjectSource + ?Sized> pw::ObjectSource for MissingOk<'_, S> {
 ///
 /// # Errors
 ///
-/// An object cannot be read, or the filter cannot be applied.
-pub fn enumerate<'a>(repo: &PackRepo<'a>, selection: &Selection<'_>) -> Result<Enumerated<'a>> {
+/// An object cannot be read, the filter cannot be applied, or `cancel`
+/// was cancelled ([`PackError::Cancelled`]; it is looked at before each
+/// object is read).
+pub fn enumerate<'a>(
+    repo: &PackRepo<'a>,
+    selection: &Selection<'_>,
+    cancel: Option<&Cancel>,
+) -> Result<Enumerated<'a>> {
     let odb = repo.odb;
     let allow_missing = |id: &ObjectId| match selection.missing {
         Missing::Error => false,
@@ -287,6 +322,7 @@ pub fn enumerate<'a>(repo: &PackRepo<'a>, selection: &Selection<'_>) -> Result<E
             (true, true) => pw::LeaveOut::BestEffort(&in_promisor_packs),
         },
         release: selection.release,
+        cancel,
     };
     let haves = selection
         .tips
@@ -580,7 +616,8 @@ pub struct Request<'a> {
     pub ofs_delta: bool,
     /// `include-tag`.
     pub include_tag: bool,
-    /// The references below `refs/tags/` (for `include-tag`).
+    /// The references below `refs/tags/`: for `include-tag` and for the
+    /// order of the pack (what the tags point to is written first).
     pub tags: Refs,
     /// All references (for `pack.island`; empty without islands).
     pub island_refs: Refs,
@@ -592,6 +629,10 @@ pub struct Request<'a> {
     /// Settings that override the configuration (`None`: the
     /// configuration's [`pack_options`]).
     pub options: Option<WriteOptions>,
+    /// Called now and then to give memory back to the system (the
+    /// allocator's free pages): during the delta search and the writing.
+    /// The walk uses [`Selection::release`].
+    pub release_memory: Option<fn()>,
 }
 
 /// What [`generate`] made.
@@ -599,9 +640,286 @@ pub struct Request<'a> {
 pub struct Generated {
     /// What was written.
     pub summary: PackSummary,
+    /// How many objects were written, reused and sent verbatim.
+    pub stats: Stats,
     /// The `<pack-hash> <uri>` lines for objects left out (they go to the
     /// reader before the pack).
     pub uri_lines: Vec<String>,
+}
+
+/// The numbers of the `Total` line of a pack that was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    /// Objects in the packs.
+    pub objects: usize,
+    /// Of them stored as deltas (of the ones this process searched or
+    /// copied one by one).
+    pub deltas: u32,
+    /// Objects copied from a pack one by one.
+    pub reused: u32,
+    /// Deltas among them.
+    pub reused_deltas: u32,
+    /// Objects sent verbatim from a bitmapped pack.
+    pub pack_reused: usize,
+    /// The number of packs they came from.
+    pub packs_reused: usize,
+}
+
+impl Stats {
+    /// The numbers of `summaries` (the packs one run wrote). Objects sent
+    /// verbatim are not counted as written by the pack writer: git copies
+    /// them before its own entries.
+    pub fn new(summaries: &[PackSummary], reused: &bitmap::Reused) -> Stats {
+        let objects: usize = summaries.iter().map(|s| s.entries.len()).sum();
+        let verbatim_deltas = summaries
+            .iter()
+            .flat_map(|s| &s.entries)
+            .filter(|e| e.delta && reused.ids.contains(&e.id))
+            .count() as u32;
+        let sum = |f: fn(&PackSummary) -> u32| summaries.iter().map(f).sum::<u32>();
+        let pack_reused = reused.ids.len();
+        Stats {
+            objects,
+            deltas: sum(|s| s.deltas).saturating_sub(verbatim_deltas),
+            reused: sum(|s| s.reused).saturating_sub(pack_reused as u32),
+            reused_deltas: sum(|s| s.reused_deltas).saturating_sub(verbatim_deltas),
+            pack_reused,
+            packs_reused: reused.packs,
+        }
+    }
+
+    /// The `Total ...` line.
+    pub fn total_line(&self) -> String {
+        messages::total_reused(
+            self.objects,
+            self.deltas,
+            self.reused,
+            self.reused_deltas,
+            self.pack_reused,
+            self.packs_reused,
+        )
+    }
+
+    /// The numbers as trace2 data of `pack-objects`.
+    pub fn trace(&self) {
+        for (key, value) in [
+            ("written", self.objects),
+            ("written/delta", self.deltas as usize),
+            ("reused", self.reused as usize),
+            ("reused/delta", self.reused_deltas as usize),
+            ("pack-reused", self.pack_reused),
+            ("packs-reused", self.packs_reused),
+        ] {
+            rgit_trace::trace2::data("pack-objects", key, &value.to_string(), true);
+        }
+    }
+}
+
+/// What [`plan`] works from: the objects found, and how the pack is to
+/// be sent.
+pub struct PlanInput<'a> {
+    /// The objects to pack.
+    pub listed: Vec<ListedObject>,
+    /// The objects the reader has that may serve as delta bases.
+    pub bases: Vec<ListedObject>,
+    /// The tips the reader has.
+    pub haves: &'a [ObjectId],
+    /// The tips that were asked for.
+    pub wants: &'a [ObjectId],
+    /// The history is shallow.
+    pub has_shallow: bool,
+    /// The small delta base cache of the walk, given up once the objects
+    /// are in order.
+    pub walk_cache: Option<WalkCache<'a>>,
+    /// The references below `refs/tags/`: what they point to is written
+    /// ahead of the other objects.
+    pub tags: &'a Refs,
+    /// Pack reuse and the bitmap walk may be used (`pack.useBitmaps`,
+    /// `--use-bitmap-index`).
+    pub use_bitmaps: bool,
+    /// The pack goes to standard output (a stream, not files).
+    pub stdout: bool,
+    /// The objects come from a walk of revisions.
+    pub revs: bool,
+    /// Objects were left out of `listed` for being in other packs
+    /// (`--local`, `--incremental`, ...).
+    pub skip_any: bool,
+    /// `--thin`.
+    pub thin: bool,
+    /// A filter was applied.
+    pub filtered: bool,
+    /// Group the objects by path for the delta search (`--path-walk`).
+    pub path_walk: bool,
+    /// The references to take delta islands from, if islands are on and
+    /// the configuration names any.
+    pub islands: Option<&'a Refs>,
+    /// Progress meters to show `Enumerating objects` and `Counting
+    /// objects` on, if progress is shown.
+    pub meters: Option<&'a Meters>,
+}
+
+/// What [`plan`] decided.
+pub struct Plan {
+    /// The objects in the order they are written.
+    pub ordered: Vec<ListedObject>,
+    /// The delta bases of a thin pack (more with a bitmap).
+    pub bases: Vec<ListedObject>,
+    /// The objects sent verbatim from the bitmapped pack.
+    pub reused: bitmap::Reused,
+}
+
+/// What the references under `refs/tags/` point to, and what that peels
+/// to: the objects git writes ahead of the others.
+pub fn tagged_objects(repo: &PackRepo<'_>, tags: &Refs) -> rgit_hash::OidSet {
+    let mut out = rgit_hash::OidSet::default();
+    for (name, start) in &tags.0 {
+        if !name.starts_with("refs/tags/") {
+            continue;
+        }
+        let mut id = *start;
+        out.insert(id);
+        for _ in 0..64 {
+            let Ok(Some(o)) = pw::ObjectSource::read(repo.odb, &id) else {
+                break;
+            };
+            if o.kind != ObjectKind::Tag {
+                break;
+            }
+            match rgit_object::Tag::parse(repo.hash, &o.data).and_then(|t| t.object()) {
+                Ok(next) => id = next,
+                Err(_) => break,
+            }
+        }
+        out.insert(id);
+    }
+    out
+}
+
+/// Decide how the objects found are sent: with a reachability bitmap the
+/// objects of the walk are exactly those reachable from the wanted tips
+/// and not from the excluded ones, in the order of the bitmap, and the
+/// objects it lets git send verbatim from the bitmapped pack come first;
+/// else they are put in pack order. Sets in `opts` what the writer needs
+/// (the objects sent verbatim, the groups of the path walk, delta
+/// islands).
+///
+/// # Errors
+///
+/// An object cannot be read.
+pub fn plan(repo: &PackRepo<'_>, input: PlanInput<'_>, opts: &mut WriteOptions) -> Result<Plan> {
+    let PlanInput {
+        mut listed,
+        mut bases,
+        haves,
+        wants,
+        has_shallow,
+        walk_cache,
+        tags,
+        use_bitmaps,
+        stdout,
+        revs,
+        skip_any,
+        thin,
+        filtered,
+        path_walk,
+        islands,
+        meters,
+    } = input;
+    let env = &repo.bitmap_env;
+    let whole = use_bitmaps && stdout && revs && !skip_any;
+    // With a bitmap the objects of the walk are exactly those reachable
+    // from the wanted tips and not from the excluded ones (a plain walk
+    // also lists objects of older excluded commits that new commits
+    // happen to contain), in the order of the bitmap.
+    let mut bitmap_order: Option<Vec<ObjectId>> = None;
+    if whole && !has_shallow && !filtered {
+        if let Some(found) = bitmap::walk(repo.odb, repo.hash, wants, haves, env) {
+            let have: HashSet<ObjectId> = found.iter().copied().collect();
+            listed.retain(|o| have.contains(&o.id));
+            bitmap_order = Some(found);
+        }
+    }
+    let reused = if whole && !has_shallow {
+        bitmap::reusable(
+            repo.odb,
+            &listed,
+            bitmap::PackReuse::from_config(repo.config),
+            env,
+        )
+    } else {
+        bitmap::Reused::default()
+    };
+    let pack_reused = reused.ids.len();
+    // Like git, a reachability bitmap is preferred to the path walk.
+    let bitmap_walk = whole
+        && repo
+            .odb
+            .packs()
+            .is_some_and(|p| bitmap::open(p.set(), env).is_some());
+    if bitmap_walk {
+        rgit_trace::trace2::data_int("bitmap", "bitmap/hits", 1, true);
+        if thin {
+            bitmap::thin_bases(repo.odb, haves, &listed, &mut bases, env);
+        }
+    }
+    if path_walk && !bitmap_walk {
+        opts.path_groups = Some(path_groups(repo.odb, repo.hash, &listed, &bases)?);
+    }
+    if let Some(refs) = islands {
+        opts.islands = delta_island_sets(refs, repo.config, repo.odb, repo.hash)?;
+    }
+    if let Some(meters) = meters {
+        show_enumerated(&listed, &bases, pack_reused, meters);
+    }
+    let mut ordered = match &bitmap_order {
+        Some(order) => {
+            let mut by_id: HashMap<ObjectId, ListedObject> =
+                listed.iter().map(|o| (o.id, *o)).collect();
+            let mut out: Vec<ListedObject> =
+                order.iter().filter_map(|id| by_id.remove(id)).collect();
+            // Whatever the bitmap walk did not name keeps its place at the end.
+            out.extend(listed.iter().filter(|o| by_id.contains_key(&o.id)).copied());
+            out
+        }
+        None => {
+            let tag_map = pw::tag_targets(repo.odb, &listed);
+            pw::pack_order_tagged(&listed, &tag_map, &tagged_objects(repo, tags))
+        }
+    };
+    // The ordered copy is all the writing needs, and what the walk read
+    // of the trees is not needed again.
+    drop(listed);
+    drop(walk_cache);
+    // Pack reuse: the objects sent verbatim come first, in the order of
+    // the bitmapped pack, followed by the others in their usual order.
+    if !reused.order.is_empty() {
+        let mut by_id: HashMap<ObjectId, ListedObject> = ordered
+            .iter()
+            .filter(|o| reused.ids.contains(&o.id))
+            .map(|o| (o.id, *o))
+            .collect();
+        let mut front: Vec<ListedObject> = Vec::with_capacity(by_id.len());
+        let mut uids: Vec<u64> = Vec::with_capacity(by_id.len());
+        for (id, uid) in &reused.order {
+            if let Some(o) = by_id.remove(id) {
+                front.push(o);
+                uids.push(*uid);
+            }
+        }
+        front.extend(
+            ordered
+                .iter()
+                .filter(|o| !reused.ids.contains(&o.id))
+                .copied(),
+        );
+        ordered = front;
+        opts.verbatim = Some(Arc::new(pw::Verbatim { packs: uids }));
+    }
+    Ok(Plan {
+        ordered,
+        bases,
+        reused,
+    })
 }
 
 /// Wraps a writer so that it fails with [`Cancelled`](rgit_progress::callback::Cancelled)
@@ -623,9 +941,12 @@ impl<W: Write> Write for CancelWriter<W> {
 }
 
 /// Make the pack for `request` and write it to `out` (version 2 pack,
-/// possibly thin). `lines` is called first with the `packfile-uris` lines
-/// (`<pack-hash> <uri>`), before the first byte of the pack, when there
-/// are any.
+/// possibly thin), as `pack-objects --revs --stdout` does: the objects
+/// are found ([`enumerate`]), tags added, the `delta` attribute applied,
+/// then ordered and sent as [`plan`] decides, with a reachability bitmap
+/// where there is one. `lines` is called first with the `packfile-uris`
+/// lines (`<pack-hash> <uri>`), before the first byte of the pack, when
+/// there are any.
 ///
 /// The work runs on the calling thread (the delta search starts threads of
 /// its own and joins them); give the call to a thread of your own to keep
@@ -645,42 +966,75 @@ pub fn generate<W: Write>(
 ) -> Result<(Generated, W)> {
     let check = || cancel.check().map_err(|_| PackError::Cancelled);
     check()?;
-    let mut found = enumerate(repo, &request.selection)?;
-    check()?;
-    if request.include_tag {
-        add_tags(repo, &request.tags, &mut found.listed);
-    }
     let mut opts = match &request.options {
         Some(o) => o.clone(),
         None => pack_options(repo.config).map_err(PackError::Config)?,
     };
     opts.ofs_delta = request.ofs_delta;
     opts.cancel = cancel.clone();
+    opts.release_memory = request.release_memory;
     // As `pack-objects --progress --stdout`: the delta search is shown,
     // writing is not.
+    let show_progress = request.meters.is_shown();
     opts.progress = pw::WriteProgress {
         meters: request.meters.clone(),
-        compress: request.meters.is_shown(),
+        compress: show_progress,
         write: false,
         throughput: false,
     };
-    if request.meters.is_shown() {
-        // `Enumerating objects` and `Counting objects`.
-        crate::pack_gen::show_enumerated(&found.listed, &found.bases, 0, &request.meters);
+    let mut found = enumerate(repo, &request.selection, Some(cancel))?;
+    check()?;
+    if request.include_tag {
+        add_tags(repo, &request.tags, &mut found.listed);
     }
-    if use_path_walk(repo.config) {
-        opts.path_groups = Some(path_groups(
-            repo.odb,
-            repo.hash,
-            &found.listed,
-            &found.bases,
-        )?);
+    // The `delta` attribute matters when deltas are searched.
+    if opts.window > 0
+        && opts.max_depth > 0
+        && let Some(attributes) = repo.attributes
+    {
+        delta_attr::mark(repo.odb, repo.hash, attributes, &mut found.listed);
     }
-    if !request.island_refs.0.is_empty() {
-        opts.islands = delta_island_sets(&request.island_refs, repo.config, repo.odb, repo.hash)?;
-    }
-    let mut ordered = pw::pack_order(&found.listed, &pw::tag_targets(repo.odb, &found.listed));
-    drop(found.listed);
+    let use_bitmaps = repo
+        .config
+        .bool("pack.usebitmaps")
+        .ok()
+        .flatten()
+        .unwrap_or(true);
+    let Enumerated {
+        listed,
+        bases,
+        haves,
+        wants,
+        has_shallow,
+        walk_cache,
+    } = found;
+    let plan = plan(
+        repo,
+        PlanInput {
+            listed,
+            bases,
+            haves: &haves,
+            wants: &wants,
+            has_shallow,
+            walk_cache,
+            tags: &request.tags,
+            use_bitmaps,
+            stdout: true,
+            revs: true,
+            skip_any: false,
+            thin: request.selection.thin,
+            filtered: request.selection.filter.is_some(),
+            path_walk: use_path_walk(repo.config),
+            islands: (!request.island_refs.0.is_empty()).then_some(&request.island_refs),
+            meters: show_progress.then_some(&request.meters),
+        },
+        &mut opts,
+    )?;
+    let Plan {
+        mut ordered,
+        bases,
+        reused,
+    } = plan;
     let uri_lines = if request.uri_protocols.is_empty() {
         Vec::new()
     } else {
@@ -699,16 +1053,18 @@ pub fn generate<W: Write>(
         inner: out,
         cancel: cancel.clone(),
     };
-    let (summary, writer) = pw::write_thin_pack(
-        writer,
-        repo.hash,
-        &ordered,
-        &found.bases,
-        repo.odb,
-        &packs,
-        &opts,
-    )?;
-    Ok((Generated { summary, uri_lines }, writer.inner))
+    let (summary, writer) =
+        pw::write_thin_pack(writer, repo.hash, &ordered, &bases, repo.odb, &packs, &opts)?;
+    let stats = Stats::new(std::slice::from_ref(&summary), &reused);
+    stats.trace();
+    Ok((
+        Generated {
+            summary,
+            stats,
+            uri_lines,
+        },
+        writer.inner,
+    ))
 }
 
 /// The `Enumerating objects` and `Counting objects` meters. Like git,

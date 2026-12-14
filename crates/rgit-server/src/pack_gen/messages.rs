@@ -41,3 +41,11 @@ pub fn total_reused(
          pack-reused {pack_reused} (from {packs_reused})"
     )
 }
+
+/// A multi-pack index bitmap without the reverse index it needs.
+pub const MIDX_BITMAP_NO_REVINDEX: &str = "multi-pack bitmap is missing required reverse index";
+
+/// A pack a multi-pack index lists could not be opened.
+pub fn could_not_open_pack(name: &str) -> String {
+    format!("could not open pack {name}")
+}

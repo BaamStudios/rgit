@@ -451,7 +451,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         source: &odb,
         refs: Refs::new(&setup),
         hash,
-        config: &config,
     };
 
     let stdin = std::io::stdin();
@@ -471,7 +470,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The walk reads many trees; a part of the usual cache serves it as
     // well (set back to the whole when the objects are ordered).
     let mut walk_cache = None;
-    let (listed, mut bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
+    let (listed, bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
         let packs = crate::housekeeping::store::local_packs(&odb, &[]);
         let discarded = crate::housekeeping::cruft::read_pack_list(&mut input, &packs)?;
         let date_ctx = rgit_date::DateContext::from_env();
@@ -576,11 +575,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             release: Some(release_memory),
         };
         let lib = pack_gen::PackRepo {
-            hash,
-            odb: &odb,
-            config: &config,
+            bitmap_env: crate::bitmaps::env(),
+            ..pack_gen::PackRepo::new(hash, &odb, &config)
         };
-        let found = pack_gen::enumerate(&lib, &selection).map_err(|e| Die::from_error(&e))?;
+        let found =
+            pack_gen::enumerate(&lib, &selection, None).map_err(|e| Die::from_error(&e))?;
         haves = found.haves;
         wants = found.wants;
         has_shallow = found.has_shallow;
@@ -672,15 +671,29 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         Vec::new()
     };
+    // The references below `refs/tags/`: `--include-tag` adds the tags
+    // that point to what is packed, and what they point to goes first.
+    let tags = pack_gen::Refs::read_prefix(&repo.refs.common, "refs/tags/");
+    // The `delta` attribute matters when deltas are searched; git applies
+    // it to the objects of a walk of revisions only, not to an object list.
+    let attributes = if search_wanted && from_revs && !cruft.get() && !listed.is_empty() {
+        Some(crate::housekeeping::delta_attr::inputs(ctx, &setup, &config, hash))
+    } else {
+        None
+    };
+    let lib = pack_gen::PackRepo {
+        bitmap_env: crate::bitmaps::env(),
+        attributes: attributes.as_ref(),
+        ..pack_gen::PackRepo::new(hash, &odb, &config)
+    };
     if include_tag.get() {
-        add_tags(&repo, &mut listed);
+        pack_gen::add_tags(&lib, &tags, &mut listed);
     }
-    if search_wanted && from_revs && !cruft.get() {
-        crate::housekeeping::delta_attr::mark(ctx, &setup, &odb, hash, &mut listed)?;
+    if let Some(attributes) = &attributes {
+        pack_gen::delta_attr::mark(&odb, hash, attributes, &mut listed);
     }
     // Objects a reachability bitmap lets git send verbatim from the
-    // bitmapped pack ("pack-reused"); only counted, the pack is written
-    // the same way.
+    // bitmapped pack ("pack-reused").
     let use_bitmaps = match use_bitmap.get() {
         -1 => {
             stdout.get()
@@ -692,96 +705,45 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         v => v > 0,
     };
-    // With a bitmap the objects of the walk are exactly those reachable
-    // from the wanted tips and not from the excluded ones (a plain walk
-    // also lists objects of older excluded commits that new commits
-    // happen to contain), in the order of the bitmap.
-    let mut bitmap_order: Option<Vec<ObjectId>> = None;
-    if use_bitmaps
-        && stdout.get()
-        && revs.get()
-        && !skip.any()
-        && !has_shallow
-        && filter.is_none()
-    {
-        if let Some(found) = crate::history::bitmap::walk(ctx, &setup, &wants, &haves) {
-            let have: std::collections::HashSet<ObjectId> = found.iter().copied().collect();
-            listed.retain(|o| have.contains(&o.id));
-            bitmap_order = Some(found);
-        }
-    }
-    let reuse_mode = crate::bitmaps::PackReuse::from_config(&config);
-    let reused = if use_bitmaps && stdout.get() && revs.get() && !skip.any() && !has_shallow {
-        crate::bitmaps::reusable(&odb, &listed, reuse_mode)
-    } else {
-        crate::bitmaps::Reused::default()
-    };
-    let pack_reused = reused.ids.len();
-    // Like git, a reachability bitmap is preferred to the path walk.
-    let bitmap_walk = use_bitmaps
-        && stdout.get()
-        && revs.get()
-        && !skip.any()
-        && odb
-            .packs()
-            .is_some_and(|p| crate::bitmaps::open(p.set()).is_some());
-    if bitmap_walk {
-        rgit_trace::trace2::data_int("bitmap", "bitmap/hits", 1, true);
-        if thin.get() {
-            bitmap_thin_bases(&odb, &haves, &listed, &mut bases);
-        }
-    }
     let path_walk = match path_walk.get() {
         -1 => use_path_walk(&config),
         v => v > 0,
     };
-    if path_walk && from_revs && !bitmap_walk {
-        opts.path_groups = Some(path_groups(repo.source, hash, &listed, &bases)?);
-    }
-    if delta_islands.get() && from_revs {
-        opts.islands = delta_island_sets(&setup, &config, repo.source, hash)?;
-    }
-    if show_progress {
-        show_enumerated_reused(&listed, &bases, pack_reused);
-    }
-    let mut ordered = match &bitmap_order {
-        Some(order) => {
-            let mut by_id: std::collections::HashMap<ObjectId, ListedObject> =
-                listed.iter().map(|o| (o.id, *o)).collect();
-            let mut out: Vec<ListedObject> = order.iter().filter_map(|id| by_id.remove(id)).collect();
-            // Whatever the bitmap walk did not name keeps its place at the end.
-            out.extend(listed.iter().filter(|o| by_id.contains_key(&o.id)).copied());
-            out
-        }
-        None => {
-            let tag_map = pw::tag_targets(repo.source, &listed);
-            pw::pack_order_tagged(&listed, &tag_map, &tagged_objects(&repo))
-        }
+    // Delta islands over the references, when the configuration names any.
+    let island_refs = if delta_islands.get() && from_revs && config.get("pack.island").is_some() {
+        Some(pack_gen::Refs::read(&crate::refs_support::ref_store(&setup, &config)))
+    } else {
+        None
     };
-    // The ordered copy is all the writing needs.
-    drop(listed);
-    // What the walk read of the trees is not needed again.
-    drop(walk_cache);
-    // Pack reuse: the objects sent verbatim come first, in the order of
-    // the bitmapped pack, followed by the others in their usual order.
-    if !reused.order.is_empty() {
-        let mut by_id: std::collections::HashMap<ObjectId, ListedObject> = ordered
-            .iter()
-            .filter(|o| reused.ids.contains(&o.id))
-            .map(|o| (o.id, *o))
-            .collect();
-        let mut front: Vec<ListedObject> = Vec::with_capacity(by_id.len());
-        let mut uids: Vec<u64> = Vec::with_capacity(by_id.len());
-        for (id, uid) in &reused.order {
-            if let Some(o) = by_id.remove(id) {
-                front.push(o);
-                uids.push(*uid);
-            }
-        }
-        front.extend(ordered.iter().filter(|o| !reused.ids.contains(&o.id)).copied());
-        ordered = front;
-        opts.verbatim = Some(std::sync::Arc::new(pw::Verbatim { packs: uids }));
-    }
+    let progress_meters = show_progress.then(|| opts.progress.meters.clone());
+    let plan = pack_gen::plan(
+        &lib,
+        pack_gen::PlanInput {
+            listed,
+            bases,
+            haves: &haves,
+            wants: &wants,
+            has_shallow,
+            walk_cache,
+            tags: &tags,
+            use_bitmaps,
+            stdout: stdout.get(),
+            revs: revs.get(),
+            skip_any: skip.any(),
+            thin: thin.get(),
+            filtered: filter.is_some(),
+            path_walk: path_walk && from_revs,
+            islands: island_refs.as_ref(),
+            meters: progress_meters.as_ref(),
+        },
+        &mut opts,
+    )
+    .map_err(|e| Die::from_error(&e))?;
+    let pack_gen::Plan {
+        mut ordered,
+        bases,
+        reused,
+    } = plan;
     // `--uri-protocol`: blobs of `uploadpack.blobPackfileUri` with a URI
     // of these protocols are left out; the client fetches their packs.
     let uri_lines = if stdout.get() && !uri_protocols.borrow().is_empty() {
@@ -883,41 +845,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if let Some(expiry) = unpack_expiry {
         loosen_unreachable(&odb, &setup, &skip, &reachable, expiry)?;
     }
-    // Objects sent verbatim are not counted as written by the pack
-    // writer (git copies them before its own entries).
-    let objects: usize = summaries.iter().map(|s| s.entries.len()).sum();
-    let verbatim_deltas = summaries
-        .iter()
-        .flat_map(|s| &s.entries)
-        .filter(|e| e.delta && reused.ids.contains(&e.id))
-        .count() as u32;
-    let sum = |f: fn(&pw::PackSummary) -> u32| summaries.iter().map(f).sum::<u32>();
-    let deltas = sum(|s| s.deltas).saturating_sub(verbatim_deltas);
-    let reused_objects = sum(|s| s.reused).saturating_sub(pack_reused as u32);
-    let reused_deltas = sum(|s| s.reused_deltas).saturating_sub(verbatim_deltas);
+    let stats = pack_gen::Stats::new(&summaries, &reused);
     if show_progress {
-        eprintln!(
-            "{}",
-            msg::total_reused(
-                objects,
-                deltas,
-                reused_objects,
-                reused_deltas,
-                pack_reused,
-                reused.packs,
-            )
-        );
+        eprintln!("{}", stats.total_line());
     }
-    for (key, value) in [
-        ("written", objects),
-        ("written/delta", deltas as usize),
-        ("reused", reused_objects as usize),
-        ("reused/delta", reused_deltas as usize),
-        ("pack-reused", pack_reused),
-        ("packs-reused", reused.packs),
-    ] {
-        rgit_trace::trace2::data("pack-objects", key, &value.to_string(), true);
-    }
+    stats.trace();
     Ok(0)
 }
 
@@ -1003,49 +935,6 @@ pub(crate) fn path_groups<S: pw::ObjectSource + ?Sized>(
     bases: &[ListedObject],
 ) -> Result<std::sync::Arc<pw::PathGroups>, Die> {
     pack_gen::path_groups(source, hash, listed, bases).map_err(|e| Die::Fatal(e.to_string()))
-}
-
-/// With a reachability bitmap the reader's objects are known beyond the
-/// edge of the walk: a stored delta against any object reachable from a
-/// bitmapped excluded commit can be sent as it is in a thin pack. Those
-/// bases join `bases`.
-fn bitmap_thin_bases(
-    odb: &ObjectDatabase,
-    haves: &[ObjectId],
-    listed: &[ListedObject],
-    bases: &mut Vec<ListedObject>,
-) {
-    let Some(store) = odb.packs() else { return };
-    let Some(index) = crate::bitmaps::open(store.set()) else {
-        return;
-    };
-    let mut have = rgit_pack::bitmap::Bitmap::new();
-    for id in haves {
-        if let Ok(Some(b)) = index.commit_bitmap(id) {
-            have.or(&b);
-        }
-    }
-    if have.is_empty() {
-        return;
-    }
-    let wanted: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
-    let mut known: std::collections::HashSet<ObjectId> = bases.iter().map(|o| o.id).collect();
-    for o in listed {
-        let Some((pack, offset)) = index.position(&o.id).and_then(|bit| index.location(bit))
-        else {
-            continue;
-        };
-        let Ok(Some(base)) = pack.delta_base(offset) else {
-            continue;
-        };
-        if wanted.contains(&base) || known.contains(&base) {
-            continue;
-        }
-        if index.position(&base).is_some_and(|bit| have.get(bit)) {
-            known.insert(base);
-            bases.push(ListedObject::new(base, o.kind));
-        }
-    }
 }
 
 /// The `<pack-hash> <uri>` lines for `--uri-protocol` (see
@@ -1344,7 +1233,6 @@ struct Repo<'a> {
     source: &'a ObjectDatabase,
     refs: Refs,
     hash: HashKind,
-    config: &'a ConfigSet,
 }
 
 /// The shallow commits of the repository: the file of `git
@@ -1696,47 +1584,6 @@ pub(crate) fn tune_allocator() {
             libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
         }
     }
-}
-
-/// What the references under `refs/tags/` point to, and what that peels
-/// to: the objects git writes ahead of the others.
-fn tagged_objects(repo: &Repo<'_>) -> rgit_hash::OidSet {
-    let mut out = rgit_hash::OidSet::default();
-    let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {
-        return out;
-    };
-    for item in items {
-        let IterItem::Ref(r) = item else { continue };
-        let Some(mut id) = r.oid else { continue };
-        out.insert(id);
-        for _ in 0..64 {
-            let Ok(Some(o)) = pw::ObjectSource::read(&repo.source, &id) else {
-                break;
-            };
-            if o.kind != ObjectKind::Tag {
-                break;
-            }
-            match rgit_object::Tag::parse(repo.hash, &o.data).and_then(|t| t.object()) {
-                Ok(next) => id = next,
-                Err(_) => break,
-            }
-        }
-        out.insert(id);
-    }
-    out
-}
-
-/// `--include-tag`: annotated tags under `refs/tags/` whose target
-/// (through any further tags) is packed, with the tags in between (see
-/// [`pack_gen::add_tags`]).
-fn add_tags(repo: &Repo<'_>, listed: &mut Vec<ListedObject>) {
-    let tags = pack_gen::Refs::read_prefix(&repo.refs.common, "refs/tags/");
-    let lib = pack_gen::PackRepo {
-        hash: repo.hash,
-        odb: repo.source,
-        config: repo.config,
-    };
-    pack_gen::add_tags(&lib, &tags, listed);
 }
 
 /// The only object whose id starts with `hex`.

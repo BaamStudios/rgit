@@ -1286,11 +1286,13 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "regex",
+ "rgit-attr",
  "rgit-bstr",
  "rgit-config",
  "rgit-difftest",
  "rgit-fs",
  "rgit-hash",
+ "rgit-index",
  "rgit-ingest",
  "rgit-messages",
  "rgit-object",

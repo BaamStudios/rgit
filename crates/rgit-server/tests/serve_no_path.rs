@@ -45,6 +45,7 @@ fn serving_with_an_empty_path() {
         refs: &refs,
         config: &config,
         shallow: Vec::new(),
+        attributes: None,
     };
     let mut opts = Options::in_process();
     opts.protocol = ProtocolVersion::V2;

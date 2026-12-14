@@ -144,10 +144,14 @@ struct Walker<'a, S: ObjectSource + ?Sized> {
     last_bytes: std::cell::Cell<usize>,
     ticks: std::cell::Cell<u32>,
     release: Option<fn()>,
+    cancel: Option<&'a rgit_progress::callback::Cancel>,
 }
 
 impl<S: ObjectSource + ?Sized> Walker<'_, S> {
     fn read(&self, id: &ObjectId) -> Result<crate::Object, WriteError> {
+        if self.cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(WriteError::Cancelled);
+        }
         match self.source.read(id) {
             Ok(Some(o)) => Ok(o),
             Ok(None) => Err(WriteError::Missing(*id)),
@@ -697,6 +701,9 @@ pub struct EnumerateOptions<'a> {
     /// Called now and then during the walk, to let the caller give memory
     /// back (the allocator's free pages, say).
     pub release: Option<fn()>,
+    /// Checked before each object is read: the walk then ends with
+    /// [`WriteError::Cancelled`].
+    pub cancel: Option<&'a rgit_progress::callback::Cancel>,
 }
 
 /// Objects [`enumerate_with`] leaves out.
@@ -777,6 +784,7 @@ pub fn enumerate_with<S: ObjectSource + ?Sized>(
         opts.leave_out,
         opts.tip_names,
         opts.release,
+        opts.cancel,
     )?;
     if let Some(f) = &filter {
         let trees = f.keeps_all_trees();
@@ -803,6 +811,7 @@ fn walk_objects<S: ObjectSource + ?Sized>(
         None,
         &[],
         LeaveOut::Nothing,
+        None,
         None,
         None,
     )
@@ -966,6 +975,7 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     leave_out: LeaveOut<'_>,
     tip_names: Option<&HashMap<ObjectId, Vec<u8>>>,
     release: Option<fn()>,
+    cancel: Option<&rgit_progress::callback::Cancel>,
 ) -> Result<Vec<ListedObject>, WriteError> {
     let (omit, stop) = match leave_out {
         LeaveOut::Nothing => (None, None),
@@ -982,6 +992,7 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         last_bytes: Default::default(),
         ticks: Default::default(),
         release,
+        cancel,
     };
 
     // Sort the tips by type after peeling tags.

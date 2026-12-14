@@ -121,6 +121,7 @@ fn serve(fx: &Fixture, config: &str, protocol: ProtocolVersion, input: &[u8]) ->
         refs: &refs,
         config: &config,
         shallow: Vec::new(),
+        attributes: None,
     };
     let mut opts = Options::in_process();
     assert!(opts.pack_objects.git.is_empty(), "no command to start");
@@ -352,11 +353,7 @@ fn cancelled_generation_stops() {
         &rgit_odb::ObjectDirs::default(),
     );
     let config = ConfigSet::default();
-    let repo = PackRepo {
-        hash: HashKind::Sha1,
-        odb: &odb,
-        config: &config,
-    };
+    let repo = PackRepo::new(HashKind::Sha1, &odb, &config);
     let main = rgit_hash::ObjectId::from_hex(HashKind::Sha1, rev(&fx, "main").as_bytes()).unwrap();
     let request = Request {
         selection: Selection {
@@ -373,6 +370,7 @@ fn cancelled_generation_stops() {
         uri_protocols: Vec::new(),
         meters: rgit_progress::Meters::hidden(),
         options: None,
+        release_memory: None,
     };
     let cancel = Cancel::new();
     let mut lines = |_: &[String]| Ok(());

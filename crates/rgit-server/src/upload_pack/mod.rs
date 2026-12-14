@@ -66,6 +66,9 @@ pub struct Repository<'a> {
     pub config: &'a ConfigSet,
     /// The repository's own shallow commits (its `shallow` file).
     pub shallow: Vec<ObjectId>,
+    /// Where the `delta` attribute is read from (`-delta` keeps objects
+    /// out of the delta search); without it the attribute is not applied.
+    pub attributes: Option<&'a crate::pack_gen::delta_attr::DeltaAttributes<'a>>,
 }
 
 /// How to start `pack-objects`.
@@ -142,6 +145,14 @@ pub struct Options {
     /// the fetch then fails. A failed write to the client cancels it too,
     /// so give each request a token of its own.
     pub cancel: Option<rgit_progress::callback::Cancel>,
+    /// Called now and then while a pack is made in this process, to give
+    /// memory back to the system (the allocator's free pages). The command
+    /// line sets one.
+    pub release_memory: Option<fn()>,
+    /// Read the reverse index of a multi-pack index bitmap from the
+    /// index (`false` is the `GIT_TEST_MIDX_READ_RIDX=0` knob of git's
+    /// test suite).
+    pub midx_read_ridx: bool,
 }
 
 impl Options {
@@ -164,6 +175,8 @@ impl Options {
             on_diagnostic: None,
             message_dir: None,
             cancel: None,
+            release_memory: None,
+            midx_read_ridx: true,
         }
     }
 

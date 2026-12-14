@@ -77,6 +77,7 @@
 //! ```
 
 use std::io::{Read, Write};
+use std::path::Path;
 
 use rgit_odb::LooseOptions;
 use rgit_refs::RefStore;
@@ -188,6 +189,26 @@ fn namespace(repo: &Repository) -> Option<&str> {
     repo.namespace.as_deref().filter(|n| !n.is_empty())
 }
 
+/// Where the attributes of the repository come from, for the `delta`
+/// attribute of the packs a fetch gets: the files outside the work tree
+/// (as the handle's environment names them), the work tree and its index.
+fn delta_attributes(repo: &Repository) -> rgit_server::pack_gen::delta_attr::DeltaAttributes<'_> {
+    let options = rgit_porcelain::worktree_content::attribute_options(
+        &repo.config,
+        Some(repo.common_dir()),
+        &*repo.env,
+    );
+    let work_tree = repo.work_dir().map(Path::to_path_buf);
+    let hash = repo.object_format();
+    rgit_server::pack_gen::delta_attr::DeltaAttributes::new(options, work_tree, move || {
+        let index = match repo.work_dir() {
+            Some(_) => repo.read_index().ok(),
+            None => None,
+        };
+        index.unwrap_or_else(|| rgit_index::Index::new(hash))
+    })
+}
+
 /// Answers a fetch (`git-upload-pack`): reads the request from `input`
 /// and writes the response (the advertisement, the negotiation, the pack)
 /// to `output`.
@@ -217,12 +238,15 @@ pub fn upload_pack<R: Read, W: Write>(
         &rgit_fetch::shallow::file_for(repo.common_dir(), &*repo.env),
         hash,
     );
+    // `-delta` in the attributes keeps objects out of the delta search.
+    let attributes = delta_attributes(repo);
     let served = up::Repository {
         hash,
         odb: &repo.odb,
         refs: &repo.refs,
         config: &repo.config,
         shallow,
+        attributes: Some(&attributes),
     };
     let mut opts = up::Options::in_process();
     opts.protocol = options.protocol.wire();

@@ -369,9 +369,16 @@ fn library_request(
             .iter()
             .map(|&id| pw::Tip { id, exclude: true }),
     );
+    // `--shallow-file ""` of the child: a client with a shallow history
+    // replaces the repository's own shallow commits.
+    let shallow: std::collections::HashSet<ObjectId> = if request.shallow.is_empty() {
+        s.repo.shallow.iter().copied().collect()
+    } else {
+        request.shallow.iter().copied().collect()
+    };
     let selection = pack_gen::Selection {
         tips,
-        shallow: request.shallow.iter().copied().collect(),
+        shallow,
         shallow_reader: !request.shallow.is_empty(),
         thin: request.thin,
         missing: if request.allow_promisor {
@@ -379,6 +386,7 @@ fn library_request(
         } else {
             pack_gen::Missing::Error
         },
+        release: s.opts.release_memory,
         ..Default::default()
     };
     let config = s.repo.config;
@@ -386,11 +394,9 @@ fn library_request(
         selection,
         ofs_delta: request.ofs_delta,
         include_tag: request.include_tag,
-        tags: if request.include_tag {
-            pack_gen::Refs::read_prefix(s.repo.refs, "refs/tags/")
-        } else {
-            pack_gen::Refs::default()
-        },
+        // What the tags point to is written ahead of the other objects,
+        // with `include-tag` or without.
+        tags: pack_gen::Refs::read_prefix(s.repo.refs, "refs/tags/"),
         island_refs: if config.get("pack.island").is_some() {
             pack_gen::Refs::read(s.repo.refs)
         } else {
@@ -399,6 +405,7 @@ fn library_request(
         uri_protocols: request.uri_protocols.clone(),
         meters,
         options: None,
+        release_memory: s.opts.release_memory,
     }
 }
 
@@ -428,10 +435,16 @@ fn send_in_process<R: Read, W: Write>(
     };
     let mut lib_request = library_request(s, request, meters);
     lib_request.selection.filter = filter.as_ref();
+    // Problems with a bitmap are told like the other diagnostics.
+    let opts = s.opts;
+    let report = move |level: rgit_messages::Level, text: &str| opts.diagnostic(level, text);
     let repo = pack_gen::PackRepo {
-        hash: s.repo.hash,
-        odb: s.repo.odb,
-        config: s.repo.config,
+        bitmap_env: pack_gen::bitmap::Env {
+            read_ridx: opts.midx_read_ridx,
+            report: &report,
+        },
+        attributes: s.repo.attributes,
+        ..pack_gen::PackRepo::new(s.repo.hash, s.repo.odb, s.repo.config)
     };
     let cancel = s.opts.cancel.clone().unwrap_or_default();
     let progress = request.progress;
@@ -455,13 +468,7 @@ fn send_in_process<R: Read, W: Write>(
                 Ok((generated, mut out)) => match out.flush() {
                     Ok(()) => {
                         if progress {
-                            let sum = &generated.summary;
-                            let total = pack_gen::messages::total(
-                                sum.entries.len(),
-                                sum.deltas,
-                                sum.reused,
-                                sum.reused_deltas,
-                            );
+                            let total = generated.stats.total_line();
                             let _ = tx.send(Event::Progress(format!("{total}\n").into_bytes()));
                         }
                         Ok(())
