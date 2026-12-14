@@ -1160,6 +1160,19 @@ pub fn region(category: &str, label: &str, repo: bool) -> RegionGuard {
     RegionGuard(on)
 }
 
+/// Runs `f` with the events it emits carrying the session id of a child
+/// of this process (`<sid>/<new>`): work a command does in this process
+/// that git does in a child process (`pack-objects` under `upload-pack`).
+pub fn as_child<R>(f: impl FnOnce() -> R) -> R {
+    let child = new_sid();
+    let previous = with_state(|s| std::mem::replace(&mut s.sid, child));
+    let result = f();
+    if let Some(sid) = previous {
+        with_state(|s| s.sid = sid);
+    }
+    result
+}
+
 /// `data`: a key/value pair in the current region.
 #[track_caller]
 pub fn data(category: &str, key: &str, value: &str, repo: bool) {

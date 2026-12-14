@@ -746,10 +746,30 @@ impl Backend for CliBackend {
             Ok(()) => true,
             Err(e) => {
                 // What `rev-list` says about a tip that is not there.
-                if let rgit_ingest::Disconnected::Missing(id) = e {
-                    if tips.contains(&id) {
+                match e {
+                    rgit_ingest::Disconnected::Missing(id) if tips.contains(&id) => {
                         eprintln!("fatal: bad object {id}");
                     }
+                    rgit_ingest::Disconnected::Parents {
+                        commit,
+                        parent,
+                        missing,
+                    } => {
+                        let parent = parent.to_hex();
+                        if missing {
+                            eprintln!("error: {}", crate::messages::rev_list::could_not_read(&parent));
+                        } else {
+                            eprintln!(
+                                "error: {}",
+                                crate::messages::rev_list::object_not_a_commit(&parent)
+                            );
+                        }
+                        eprintln!(
+                            "fatal: {}",
+                            crate::messages::rev_list::failed_to_traverse_parents(&commit.to_hex())
+                        );
+                    }
+                    _ => {}
                 }
                 false
             }

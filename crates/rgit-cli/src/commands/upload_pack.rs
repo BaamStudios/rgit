@@ -153,6 +153,9 @@ fn restart_timer(seconds: u32) {
 #[cfg(not(unix))]
 fn restart_timer(_seconds: u32) {}
 
+/// The served repository is a partial clone.
+static PARTIAL_CLONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let stateless_rpc = Cell::new(false);
     let advertise_refs = Cell::new(false);
@@ -248,13 +251,18 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }));
     opts.message_dir = std::env::current_dir().ok();
     super::pack_objects::tune_allocator();
-    // With the caller's own `GIT_NO_LAZY_FETCH`, a pack may fetch missing
-    // promisor objects unless it leaves them out.
-    if std::env::var_os("GIT_NO_LAZY_FETCH").is_some() {
-        opts.lazy_fetch = Some(|on| {
-            crate::promisor::lazy().set_enabled(on);
-        });
-    }
+    // Whether a pack may fetch missing promisor objects: only in a partial
+    // clone, and as `pack-objects` decides for itself when it is a child (not
+    // when it leaves them out). Without the caller's own `GIT_NO_LAZY_FETCH`
+    // the fetch is refused (see above), which reports the promisor object.
+    PARTIAL_CLONE.store(
+        crate::promisor::has_remote(&config),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    opts.lazy_fetch = Some(|on| {
+        let partial = PARTIAL_CLONE.load(std::sync::atomic::Ordering::SeqCst);
+        crate::promisor::lazy().set_enabled(on && partial);
+    });
     opts.release_memory = Some(super::pack_objects::release_memory);
     opts.midx_read_ridx = std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0");
     let seconds = timeout.get().max(0) as u32;

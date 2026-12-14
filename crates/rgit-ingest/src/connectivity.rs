@@ -10,7 +10,7 @@ use rgit_hash::{HashKind, ObjectId};
 use rgit_object::ObjectKind;
 use rgit_odb::ObjectDatabase;
 use rgit_revwalk::walk::objects::{ItemKind, ObjectLister, TreeItem, TreeSource};
-use rgit_revwalk::walk::{CommitInfo, CommitSource, Walk, WalkOptions};
+use rgit_revwalk::walk::{CommitInfo, CommitSource, TraverseFailure, Walk, WalkOptions};
 
 /// Why the tips are not connected.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -22,6 +22,17 @@ pub enum Disconnected {
     /// An object that should be a commit or tree is damaged.
     #[error("bad object {0}")]
     Bad(ObjectId),
+    /// The walk over the commits stopped: reading the parents of `commit`
+    /// failed because `parent` is missing (`missing`) or is no commit.
+    #[error("cannot read parent {parent} of commit {commit}")]
+    Parents {
+        /// The commit whose parents were being read.
+        commit: ObjectId,
+        /// The parent that could not be read.
+        parent: ObjectId,
+        /// The parent is not in the database (else it is no commit).
+        missing: bool,
+    },
 }
 
 /// Checks that everything reachable from `tips` is present in `odb`,
@@ -57,7 +68,7 @@ pub fn check_connected(
             walk.push(&id, true)?;
         }
     }
-    let commits = walk.collect_all()?;
+    let commits = collect(&mut walk, odb)?;
     let edges = walk.edges();
     let mut lister = ObjectLister::new(Trees { odb, hash });
     for edge in &edges {
@@ -112,7 +123,24 @@ pub fn unreached(
             walk.push(&id, true)?;
         }
     }
+    collect(&mut walk, odb)
+}
+
+/// All commits of `walk`; a failure to read a parent says which one, as
+/// `rev-list` does.
+fn collect(
+    walk: &mut Walk<Commits<'_>>,
+    odb: &ObjectDatabase,
+) -> Result<Vec<ObjectId>, Disconnected> {
     walk.collect_all()
+        .map_err(|e| match walk.traverse_failure() {
+            Some(TraverseFailure::Parents { commit, parent }) => Disconnected::Parents {
+                commit,
+                parent,
+                missing: !odb.contains(&parent),
+            },
+            _ => e,
+        })
 }
 
 /// Follows tags from `id`. `Ok(None)` for a value that is not there (only

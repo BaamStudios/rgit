@@ -964,6 +964,18 @@ pub fn generate<W: Write>(
     lines: &mut dyn FnMut(&[String]) -> std::io::Result<()>,
     out: W,
 ) -> Result<(Generated, W)> {
+    // The trace2 events of the work are those of git's `pack-objects`
+    // child.
+    rgit_trace::trace2::as_child(|| generate_traced(repo, request, cancel, lines, out))
+}
+
+fn generate_traced<W: Write>(
+    repo: &PackRepo<'_>,
+    request: &Request<'_>,
+    cancel: &Cancel,
+    lines: &mut dyn FnMut(&[String]) -> std::io::Result<()>,
+    out: W,
+) -> Result<(Generated, W)> {
     let check = || cancel.check().map_err(|_| PackError::Cancelled);
     check()?;
     let mut opts = match &request.options {
@@ -1056,6 +1068,7 @@ pub fn generate<W: Write>(
     let (summary, writer) =
         pw::write_thin_pack(writer, repo.hash, &ordered, &bases, repo.odb, &packs, &opts)?;
     let stats = Stats::new(std::slice::from_ref(&summary), &reused);
+    stats.trace();
     Ok((
         Generated {
             summary,
