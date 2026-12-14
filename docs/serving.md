@@ -59,14 +59,14 @@ snapshot (read on the calling thread, so the work can move to another one),
 a `rgit_progress::Meters` for the progress (hidden meters draw nothing), and
 a `rgit_progress::callback::Cancel`. Nothing reads the environment or the
 current directory, prints, exits or keeps global state; errors are the
-typed `PackError`. A cancelled token stops the delta search at its next
-object and the writing at its next entry (`WriteError::Cancelled`).
+typed `PackError`. A cancelled token stops the enumeration of objects, the delta search at
+its next object and the writing at its next entry (`WriteError::Cancelled`).
 
-What the library path leaves to the caller or does not do: the `delta`
-attribute (`-delta` in `.gitattributes`) is not applied (a server rarely
-has a work tree), reachability bitmaps are not used to reuse packs, and the
-enumeration itself is not interruptible (the token is checked before and
-after it).
+The library path is the one `rgit pack-objects --revs --stdout` and
+`rgit upload-pack` use, so it does everything they do: reachability
+bitmaps (walk, order and reuse of packed objects), the `delta` attribute
+(`-delta` in `.gitattributes`, read from the index when there is one) and
+the pack order of git.
 
 ## Push
 
@@ -189,8 +189,8 @@ several pushes to one reference have exactly one winner (the others get
 repository stays consistent. Give each call a `Cancel` of its own: a
 failed write to the client cancels the token the fetch got.
 
-Cancelling stops a fetch at the next object of the delta search or the
-next entry written, and a push at the next read of the pack. Both return
+Cancelling stops a fetch during the enumeration of objects, at the next
+object of the delta search or at the next entry written, and a push at the next read of the pack. Both return
 `Error::Cancelled`. A cancelled push has changed nothing: the quarantine
 is removed with its temporary files, no reference moved. (A token
 cancelled after a push was complete also makes the call return
