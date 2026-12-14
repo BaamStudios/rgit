@@ -5,8 +5,19 @@ name: Conformance
 on:
   push:
     branches: [main, 'integration/**']
-  # Manual runs ("Run workflow").
+  # Manual runs ("Run workflow"). `jobs`: comma-separated job ids to run,
+  # e.g. "check,conformance"; empty runs every Linux job. Platform jobs
+  # (Windows, macOS) run only when named here or in the nightly run.
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Job ids to run (comma-separated, empty = all Linux jobs)"
+        type: string
+        default: ""
+  # Nightly on main: Windows and macOS conformance (owner decision
+  # 2026-12-14), plus the Linux jobs.
+  schedule:
+    - cron: "29 1 * * *" # nightly, 01:29 UTC
 
 # One run per branch: a new push to an integration branch cancels the
 # running one; runs on main always finish (#957).
@@ -74,6 +85,7 @@ jobs:
           test -x ~/.cache/rgit-conformance/git-${{ steps.pin.outputs.version }}-norust/t/helper/test-tool
 
   conformance:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',conformance,'))
     name: Conformance (fallback + strict)
     needs: reference
     runs-on: ubuntu-latest
@@ -167,6 +179,7 @@ jobs:
   # rgit-conformance has none, `--check` reports that and the job only shows
   # the results.
   conformance-sha256:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',conformance-sha256,'))
     name: Conformance, SHA-256 (fallback + strict)
     needs: reference
     runs-on: ubuntu-latest
@@ -252,6 +265,7 @@ jobs:
   # only regressions (pass -> fail) fail the job, as on Linux. See
   # rgit-conformance README, "Platform baselines".
   conformance-macos:
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && contains(format(',{0},', inputs.jobs), ',conformance-macos,')))
     name: Conformance (macOS, fallback + strict)
     needs: reference
     runs-on: macos-latest
@@ -348,6 +362,7 @@ jobs:
   # holds and git's Makefile builds the native Windows port, like Git for
   # Windows); rgit.exe is the MSVC build. The scripts run in that MSYS2 bash.
   conformance-windows:
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && contains(format(',{0},', inputs.jobs), ',conformance-windows,')))
     name: Conformance (Windows, fallback + strict)
     needs: reference
     runs-on: windows-latest
@@ -436,6 +451,7 @@ jobs:
   # (#237). RGIT_REQUIRE_REFERENCE=1 turns a missing reference into a failure
   # instead of a silent skip or a fallback to the runner's git.
   difftest:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',difftest,'))
     name: Differential tests (pinned reference git)
     needs: reference
     runs-on: ubuntu-latest

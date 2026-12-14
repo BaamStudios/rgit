@@ -2,8 +2,19 @@ name: CI
 on:
   push:
     branches: [main, 'integration/**']
-  # Manual runs ("Run workflow").
+  # Manual runs ("Run workflow"). `jobs`: comma-separated job ids to run,
+  # e.g. "check,conformance"; empty runs every Linux job. Platform jobs
+  # (Windows, macOS) run only when named here or in the nightly run.
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Job ids to run (comma-separated, empty = all Linux jobs)"
+        type: string
+        default: ""
+  # Nightly on main: the platform jobs (owner decision 2026-12-14: Windows
+  # and macOS only nightly, pushes run Linux only).
+  schedule:
+    - cron: "17 1 * * *" # nightly, 01:17 UTC
 
 # One run per branch: a new push to an integration branch cancels the
 # running one; runs on main always finish (#957).
@@ -13,6 +24,7 @@ concurrency:
 
 jobs:
   check:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',check,'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +41,7 @@ jobs:
   # issue reference in ci/platform/<platform>.txt, any other failure fails
   # the job (scripts/platform-tests.py, docs/platforms.md).
   platform:
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && contains(format(',{0},', inputs.jobs), ',platform,')))
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
@@ -56,6 +69,7 @@ jobs:
   # MSRV (#237): the workspace must build and pass its tests on the
   # `rust-version` declared in Cargo.toml, not only on stable.
   msrv:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',msrv,'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,6 +86,7 @@ jobs:
 
   # License guards (#83, #84): SPDX headers and ADR 0002 dependency bans.
   license-headers:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',license-headers,'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,6 +100,7 @@ jobs:
   # (scripts/lfs-interop). git-lfs is MIT licensed; the release binary is
   # only downloaded for the check, pinned to a version and a SHA-256.
   lfs-interop:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',lfs-interop,'))
     runs-on: ubuntu-latest
     env:
       LFS_VERSION: "3.6.1"
@@ -111,6 +127,7 @@ jobs:
   # directory or process-wide state in the library crates beyond
   # ci/lib-purity-allow.txt (docs/library/purity.md).
   lib-purity:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',lib-purity,'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -120,6 +137,7 @@ jobs:
   # Advisories may appear at any time for unchanged code, so they are reported
   # but do not block a pull request.
   cargo-deny:
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',cargo-deny,'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -138,7 +156,7 @@ jobs:
   # branch that is not on main carries a Signed-off-by trailer matching its
   # author.
   dco:
-    if: github.ref != 'refs/heads/main'
+    if: (github.ref != 'refs/heads/main') && (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',dco,'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
