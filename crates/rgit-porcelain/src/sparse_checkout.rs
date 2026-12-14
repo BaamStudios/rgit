@@ -117,9 +117,11 @@ pub fn worktree_config(
             let mut diagnostics = Diagnostic::permission_notes(&e);
             diagnostics.extend(e.report().into_iter().map(|(_, m)| Diagnostic::error(m)));
             diagnostics.push(Diagnostic::error(
-                "failed to set extensions.worktreeConfig setting",
+                crate::messages::sparse_checkout::SET_WORKTREE_CONFIG_FAILED,
             ));
-            diagnostics.push(Diagnostic::error("failed to initialize worktree config"));
+            diagnostics.push(Diagnostic::error(
+                crate::messages::sparse_checkout::INIT_WORKTREE_CONFIG_FAILED,
+            ));
             return Err(ConfigError {
                 diagnostics,
                 fatal: None,

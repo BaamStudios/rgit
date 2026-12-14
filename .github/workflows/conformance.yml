@@ -290,6 +290,11 @@ jobs:
       - name: Run conformance suite (record or gate)
         run: |
           export PATH="$(brew --prefix)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          # macOS allows few processes per user; the pack and daemon scripts
+          # ran into "fork: Resource temporarily unavailable".
+          sudo sysctl -w kern.maxproc=8000 kern.maxprocperuid=6000 || true
+          ulimit -u 6000 || true
+          echo "process limit: $(ulimit -u)"
           mkdir -p "$RUNNER_TEMP/out"
           if test -f conformance/baseline-macos.txt; then
             gate="--baseline conformance/baseline-macos.txt --check"
@@ -297,8 +302,12 @@ jobs:
             echo "::notice::no baseline-macos.txt in rgit-conformance: recording one (artifact), not gating"
             gate="--baseline $RUNNER_TEMP/out/baseline-macos.txt --update-baseline"
           fi
+          status=0
           conformance/run --mode both --rgit target/debug/rgit \
-            --status "$RUNNER_TEMP/out/STATUS-macos.md" $gate
+            --status "$RUNNER_TEMP/out/STATUS-macos.md" $gate || status=$?
+          # Processes left behind (a leak shows up here).
+          ps -axo user=,comm= | awk '$1 == ENVIRON["USER"]' | sort | uniq -c | sort -rn | head -15
+          exit $status
       - name: Summary
         if: always()
         run: |

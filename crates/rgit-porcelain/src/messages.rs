@@ -2164,6 +2164,11 @@ pub mod add {
 /// The words of `git sparse-checkout` shared by the command line and the
 /// library.
 pub mod sparse_checkout {
+    /// `extensions.worktreeConfig` could not be written.
+    pub const SET_WORKTREE_CONFIG_FAILED: &str = "failed to set extensions.worktreeConfig setting";
+    /// The worktree configuration could not be set up.
+    pub const INIT_WORKTREE_CONFIG_FAILED: &str = "failed to initialize worktree config";
+
     pub const NOT_SPARSE: &str = "this worktree is not sparse";
     pub const NOT_SPARSE_NO_FILE: &str =
         "this worktree is not sparse (sparse-checkout file may not exist)";
