@@ -18,6 +18,7 @@ use rgit_pack::bitmap::{BitmapError, BitmapIndex};
 
 use crate::messages::bitmap as msg;
 use crate::prelude::*;
+use rgit_server::pack_gen::bitmap as pack_bitmap;
 
 /// `pack.writeBitmapHashCache`, `pack.writeBitmapLookupTable` and
 /// `pack.threads`.
@@ -284,6 +285,19 @@ pub fn write_file(path: &Path, bytes: &[u8], shared: rgit_fs::SharedRepository) 
     })
 }
 
+/// How the command line opens bitmaps: the problems with one are printed,
+/// `GIT_TEST_MIDX_READ_RIDX=0` keeps the reverse index of a multi-pack
+/// index bitmap from being read from the index.
+pub fn env() -> pack_bitmap::Env<'static> {
+    fn report(level: rgit_messages::Level, text: &str) {
+        eprintln!("{}{text}", level.prefix());
+    }
+    pack_bitmap::Env {
+        read_ridx: std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0"),
+        report: &report,
+    }
+}
+
 /// Print the errors of a bitmap that could not be loaded.
 pub fn report(e: &BitmapError) {
     for m in &e.0 {
@@ -295,174 +309,7 @@ pub fn report(e: &BitmapError) {
 /// first pack (newest first) with a `.bitmap`. Problems are printed;
 /// `None` means there is no usable bitmap.
 pub fn open(set: &rgit_pack::PackSet) -> Option<BitmapIndex> {
-    let packs: Vec<Arc<Pack>> = set.packs();
-    if let Some(chain) = set.midx()
-        && chain.is_incremental()
-    {
-        return match open_chain(set, chain, &packs) {
-            Ok(Some(b)) => Some(b),
-            Ok(None) => open_pack_bitmaps(&packs),
-            Err(()) => None,
-        };
-    }
-    if let Some(chain) = set.midx()
-        && !chain.is_incremental()
-    {
-        let mut errors = Vec::new();
-        if let Ok(Some(midx)) =
-            rgit_pack::midx::MultiPackIndex::open(chain.tip().path(), set.hash_kind(), &mut errors)
-        {
-            let read_ridx = std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0");
-            // A MIDX listing a pack that is gone is stale: git warns once
-            // for the bitmap and once for the MIDX, then uses the packs.
-            let missing = midx.pack_names().iter().find(|n| {
-                let idx = set.dir().join(n);
-                !packs.iter().any(|p| p.index().path() == idx)
-            });
-            let has_bitmap =
-                rgit_pack::bitmap::midx_bitmap_path(set.dir(), &midx.checksum()).exists();
-            // A RIDX chunk of the wrong size (and no `.rev` file): git
-            // reports it and uses no bitmap.
-            if has_bitmap
-                && read_ridx
-                && midx.reverse_index_wrong_size()
-                && !rgit_pack::bitmap::midx_rev_path(set.dir(), &midx.checksum()).exists()
-            {
-                eprintln!("error: {}", rgit_pack::midx::messages::RIDX_SIZE);
-                eprintln!("warning: {}", msg::MIDX_BITMAP_NO_REVINDEX);
-                return None;
-            }
-            if let Some(name) = missing {
-                if has_bitmap {
-                    eprintln!("warning: {}", msg::could_not_open_pack(name));
-                    eprintln!("warning: {}", msg::could_not_open_pack(name));
-                }
-                return open_pack_bitmaps(&packs);
-            }
-            match BitmapIndex::open_midx(set.dir(), midx, &packs, read_ridx) {
-                Ok(Some(b)) => {
-                    if let Some(src) = b.revindex_source() {
-                        rgit_trace::trace2::data("load_midx_revindex", "source", src, true);
-                    }
-                    rgit_trace::trace2::data(
-                        "bitmap",
-                        "opened bitmap file",
-                        &b.path().display().to_string(),
-                        true,
-                    );
-                    return Some(b);
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    report(&e);
-                    return None;
-                }
-            }
-        }
-    }
-    open_pack_bitmaps(&packs)
-}
-
-/// The bitmap of an incremental MIDX chain: the files of all layers read
-/// together. `Ok(None)`: the newest layer has no bitmap (pack bitmaps may
-/// be used); `Err`: there is no usable bitmap (reported).
-fn open_chain(
-    set: &rgit_pack::PackSet,
-    chain: &rgit_pack::midx::MidxChain,
-    packs: &[Arc<Pack>],
-) -> Result<Option<BitmapIndex>, ()> {
-    let dir = set.dir().join(rgit_pack::midx::CHAIN_DIR);
-    let tip = chain.tip().checksum();
-    if !rgit_pack::bitmap::midx_bitmap_path(&dir, &tip).exists() {
-        return Ok(None);
-    }
-    let base_missing = chain
-        .layers()
-        .iter()
-        .any(|l| !rgit_pack::bitmap::midx_bitmap_path(&dir, &l.checksum()).exists());
-    if base_missing {
-        eprintln!("warning: {}", rgit_pack::bitmap::messages::NO_BASE_BITMAP);
-        return Err(());
-    }
-    // A layer listing a pack that is gone: the packs are used instead.
-    let missing = chain.layers().iter().any(|l| {
-        l.pack_names().iter().any(|n| {
-            let idx = set.dir().join(n);
-            !packs.iter().any(|p| p.index().path() == idx)
-        })
-    });
-    if missing {
-        return Ok(None);
-    }
-    let mut layers = Vec::with_capacity(chain.layers().len());
-    for l in chain.layers() {
-        let mut errors = Vec::new();
-        match rgit_pack::midx::MultiPackIndex::open(l.path(), set.hash_kind(), &mut errors) {
-            Ok(Some(m)) => layers.push(m),
-            _ => return Ok(None),
-        }
-    }
-    let read_ridx = std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0");
-    match BitmapIndex::open_midx_layers(set.dir(), &dir, layers, packs, read_ridx) {
-        Ok(Some(b)) => {
-            if let Some(src) = b.revindex_source() {
-                rgit_trace::trace2::data("load_midx_revindex", "source", src, true);
-            }
-            rgit_trace::trace2::data(
-                "bitmap",
-                "opened bitmap file",
-                &b.path().display().to_string(),
-                true,
-            );
-            Ok(Some(b))
-        }
-        Ok(None) => Ok(None),
-        Err(e) => {
-            report(&e);
-            Err(())
-        }
-    }
-}
-
-/// The first pack (by name) with a usable `.bitmap`.
-fn open_pack_bitmaps(packs: &[Arc<Pack>]) -> Option<BitmapIndex> {
-    let mut found: Option<BitmapIndex> = None;
-    // git looks at the packs in the order it loaded them (oldest name
-    // first); the first one with a bitmap wins.
-    let mut ordered = packs.to_vec();
-    ordered.sort_by(|a, b| a.path().cmp(b.path()));
-    for p in ordered {
-        if !rgit_pack::bitmap::pack_bitmap_path(p.index().path()).exists() {
-            continue;
-        }
-        if let Some(f) = &found {
-            rgit_trace::trace2::data(
-                "bitmap",
-                "ignoring extra bitmap file",
-                &p.path().display().to_string(),
-                true,
-            );
-            let _ = f;
-            continue;
-        }
-        match BitmapIndex::open_pack(p.clone()) {
-            Ok(Some(b)) => {
-                rgit_trace::trace2::data(
-                    "bitmap",
-                    "opened bitmap file",
-                    &p.path().display().to_string(),
-                    true,
-                );
-                found = Some(b);
-            }
-            Ok(None) => {}
-            Err(e) => {
-                report(&e);
-                return None;
-            }
-        }
-    }
-    found
+    pack_bitmap::open(set, &env())
 }
 
 /// The name hashes stored in the bitmaps of `pack_dir` (pack bitmaps and
@@ -726,137 +573,4 @@ pub fn write_for_midx(
         &written.bytes,
         config.shared_repository(),
     )
-}
-
-/// `pack.allowPackReuse`: which packs objects may be sent verbatim from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PackReuse {
-    /// No verbatim reuse.
-    Off,
-    /// Only the bitmapped pack, or the preferred pack of a MIDX bitmap.
-    Single,
-    /// Every pack of a MIDX bitmap.
-    Multi,
-}
-
-impl PackReuse {
-    /// From `pack.allowPackReuse`; unset is "single", or "multi" with
-    /// `feature.experimental`.
-    pub fn from_config(config: &ConfigSet) -> PackReuse {
-        let v = config.string("pack.allowpackreuse").ok().flatten();
-        match v.map(|v| v.to_string().to_ascii_lowercase()) {
-            None => {
-                if config
-                    .bool("feature.experimental")
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false)
-                {
-                    PackReuse::Multi
-                } else {
-                    PackReuse::Single
-                }
-            }
-            Some(v) => match v.as_str() {
-                "multi" => PackReuse::Multi,
-                "false" | "no" | "off" | "0" => PackReuse::Off,
-                _ => PackReuse::Single,
-            },
-        }
-    }
-}
-
-/// The objects sent verbatim from bitmapped packs, and from how many packs.
-#[derive(Default)]
-pub struct Reused {
-    /// The objects.
-    pub ids: HashSet<ObjectId>,
-    /// The packs they come from.
-    pub packs: usize,
-    /// The objects in bitmap order (the order they are copied in), each
-    /// with the uid of the pack it is copied from.
-    pub order: Vec<(ObjectId, u64)>,
-}
-
-/// Which of `objects` git sends verbatim from the bitmapped packs: those
-/// whose copy the bitmap selects in a reusable pack (`mode`), unless they
-/// are deltas whose base is not sent verbatim from the same pack.
-pub fn reusable(
-    odb: &ObjectDatabase,
-    objects: &[rgit_pack::write::ListedObject],
-    mode: PackReuse,
-) -> Reused {
-    let mut out = Reused::default();
-    if mode == PackReuse::Off {
-        return out;
-    }
-    let Some(store) = odb.packs() else {
-        return out;
-    };
-    let Some(index) = open(store.set()) else {
-        return out;
-    };
-    let first = (index.num_objects() > 0)
-        .then(|| index.location(0))
-        .flatten()
-        .map(|(p, _)| p.uid());
-    let single = mode == PackReuse::Single || !index.is_midx();
-    let wanted: HashSet<ObjectId> = objects.iter().map(|o| o.id).collect();
-    // The pack and offset of a candidate: wanted, selected by the bitmap
-    // in a reusable pack.
-    let candidate = |id: &ObjectId| -> Option<(Arc<Pack>, u64)> {
-        if !wanted.contains(id) {
-            return None;
-        }
-        let (pack, off) = index.location(index.position(id)?)?;
-        (!single || Some(pack.uid()) == first).then_some((pack, off))
-    };
-    let mut memo: std::collections::HashMap<ObjectId, bool> = std::collections::HashMap::new();
-    let mut packs: HashSet<u64> = HashSet::new();
-    for o in objects {
-        // Follow the delta chain down to a decided object or a full one.
-        let mut chain: Vec<ObjectId> = Vec::new();
-        let mut id = o.id;
-        let verdict = loop {
-            if let Some(&v) = memo.get(&id) {
-                break v;
-            }
-            let Some((pack, off)) = candidate(&id) else {
-                break false;
-            };
-            chain.push(id);
-            match pack.delta_base(off) {
-                Ok(None) => break true,
-                Ok(Some(base)) => {
-                    // The base must be sent verbatim from the same pack.
-                    let same = candidate(&base).is_some_and(|(p, _)| p.uid() == pack.uid());
-                    if !same || chain.contains(&base) {
-                        break false;
-                    }
-                    id = base;
-                }
-                Err(_) => break false,
-            }
-        };
-        // Each object of the chain is a delta on the next one.
-        for c in chain {
-            memo.insert(c, verdict);
-        }
-    }
-    let mut order: Vec<(usize, ObjectId, u64)> = Vec::new();
-    for o in objects {
-        if memo.get(&o.id) == Some(&true) {
-            if let Some((p, _)) = candidate(&o.id) {
-                packs.insert(p.uid());
-                if let Some(bit) = index.position(&o.id) {
-                    order.push((bit, o.id, p.uid()));
-                }
-            }
-            out.ids.insert(o.id);
-        }
-    }
-    order.sort_by_key(|o| o.0);
-    out.order = order.into_iter().map(|(_, id, uid)| (id, uid)).collect();
-    out.packs = packs.len();
-    out
 }

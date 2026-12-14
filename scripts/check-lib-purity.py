@@ -62,7 +62,22 @@ RULES = {
     "cwd": "uses the current directory",
     "signal": "installs a signal handler or exit hook",
     "static": "mutable process-wide state",
+    "spawn": "starts a child process on the serving path (no allowlist)",
 }
+
+# The serving path (docs/serving.md) starts no child process: pack
+# ingestion, pack generation, the library receive-pack backend and the
+# facade's `serve` module. A `spawn` finding is only reported below these
+# paths, and cannot be allowed. (`upload_pack/pack.rs` keeps the optional
+# `pack-objects` child of git's process model and is not in the list.)
+SPAWN_FREE = (
+    "crates/rgit-ingest/src/",
+    "crates/rgit-server/src/pack_gen/",
+    "crates/rgit-server/src/receive_pack/library.rs",
+    "crates/rgit-server/src/receive_pack/ingest.rs",
+    "crates/rgit-server/src/receive_pack/refs.rs",
+    "crates/rgit-lib/src/serve.rs",
+)
 
 PRINT_MACROS = {"print", "println", "eprint", "eprintln", "dbg"}
 
@@ -395,6 +410,12 @@ def scan_file(path, src):
             called = j < n and toks[j][1] == "("
             key = "::".join(full)
             rule = STD_PATHS.get(key)
+            if rule is None and (
+                key.startswith(("std::process::Command", "std::process::Child"))
+                or key.startswith("rgit_fs::spawn::")
+                or key.startswith("rgit_hook::")
+            ):
+                rule = "spawn"
             if rule:
                 findings.append((rule, key, off))
             elif full[0] in SIGNAL_CRATES:
@@ -443,6 +464,8 @@ def scan():
         lines += [m.end() for m in re.finditer("\n", src)]
         rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
         for rule, pattern, off in found:
+            if rule == "spawn" and not rel.startswith(SPAWN_FREE):
+                continue
             results.append((rel, bisect_right(lines, off), rule, pattern))
     results.sort()
     return results

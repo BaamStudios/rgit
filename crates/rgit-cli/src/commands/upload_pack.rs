@@ -6,8 +6,9 @@
 //! This file finds the repository and connects standard input and output
 //! to the service in `rgit_server::upload_pack`, which speaks protocol
 //! v0, v1 and v2 (`GIT_PROTOCOL` says which one the client asks for).
-//! The pack is made by `rgit pack-objects`, started as a child process
-//! (or by `uploadpack.packObjectsHook`).
+//! The pack is made in this process (`rgit_server::pack_gen`, the code
+//! `rgit pack-objects` uses); `rgit pack-objects` is started as a child
+//! only for `uploadpack.packObjectsHook` and `sparse:oid=` filters.
 //!
 //! `<directory>` may be the repository's work tree or git directory; like
 //! git, `<directory>/.git`, `<directory>`, `<directory>.git/.git` and
@@ -152,6 +153,9 @@ fn restart_timer(seconds: u32) {
 #[cfg(not(unix))]
 fn restart_timer(_seconds: u32) {}
 
+/// The served repository is a partial clone.
+static PARTIAL_CLONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let stateless_rpc = Cell::new(false);
     let advertise_refs = Cell::new(false);
@@ -201,14 +205,26 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         &rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default()),
         hash,
     );
+    // `-delta` in the attributes keeps objects out of the delta search.
+    let attributes = crate::housekeeping::delta_attr::inputs(ctx, &setup, &config, hash);
     let repository = service::Repository {
         hash,
         odb: &odb,
         refs: &refs,
         config: &config,
         shallow,
+        attributes: Some(&attributes),
     };
 
+    // The pack is made in this process (`pack-objects` as a child only for
+    // `uploadpack.packObjectsHook` and `sparse:oid=` filters), which like
+    // that child must not fetch missing objects from a promisor remote of
+    // the served repository (git-upload-pack(1), GIT_NO_LAZY_FETCH).
+    // An explicit `GIT_NO_LAZY_FETCH` (even `0`) is the caller's choice,
+    // as it was for the child.
+    if std::env::var_os("GIT_NO_LAZY_FETCH").is_none() {
+        crate::promisor::refuse_fetching();
+    }
     let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut opts = service::Options::new(vec![exe.into_os_string()]);
     opts.protocol = protocol;
@@ -234,6 +250,22 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         eprintln!("{}", rgit_messages::prefixed(level, text))
     }));
     opts.message_dir = std::env::current_dir().ok();
+    super::pack_objects::tune_allocator();
+    // Whether a pack may fetch missing promisor objects: only in a partial
+    // clone, and as `pack-objects` decides for itself when it is a child (not
+    // when it leaves them out). Without the caller's own `GIT_NO_LAZY_FETCH`
+    // the fetch is refused (see above), which reports the promisor object.
+    PARTIAL_CLONE.store(
+        crate::promisor::has_remote(&config),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    opts.refusals = Some(crate::promisor::take_refusals);
+    opts.lazy_fetch = Some(|on| {
+        let partial = PARTIAL_CLONE.load(std::sync::atomic::Ordering::SeqCst);
+        crate::promisor::lazy().set_enabled(on && partial);
+    });
+    opts.release_memory = Some(super::pack_objects::release_memory);
+    opts.midx_read_ridx = std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0");
     let seconds = timeout.get().max(0) as u32;
     if seconds > 0 {
         restart_timer(seconds);

@@ -139,16 +139,51 @@ pub fn install(ctx: &Context, command: &str) {
     lazy().set_enabled(!NO_FETCH.contains(&command));
 }
 
+/// Forbid lazy fetches for packs made in this process (`upload-pack`
+/// does what `pack-objects` under `GIT_NO_LAZY_FETCH` does: a missing
+/// promisor object is not fetched). What `pack-objects` would print about
+/// it goes to [`take_refusals`] instead of standard error, for the caller
+/// to send to the client.
+pub fn refuse_fetching() {
+    *REFUSALS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+    lazy().set_fetcher(Arc::new(|objects: &Path, ids: &[ObjectId]| {
+        refuse(objects, ids)
+    }));
+}
+
+/// The messages [`refuse_fetching`] collected (`warning: ...`, `fatal: ...`
+/// lines without newline), oldest first; empty afterwards.
+pub fn take_refusals() -> Vec<String> {
+    REFUSALS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .map(std::mem::take)
+        .unwrap_or_default()
+}
+
+/// Where [`refuse_fetching`] collects its messages (`None`: print them and
+/// stop the process, as `pack-objects` does).
+static REFUSALS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
 /// The fetcher when lazy fetching is forbidden.
 fn refuse(objects: &Path, ids: &[ObjectId]) -> bool {
     use crate::messages::promisor as msg;
     let Some(hash) = ids.first().map(|i| i.kind()) else {
         return false;
     };
-    eprintln!("warning: {}", msg::LAZY_FETCH_DISABLED);
+    let mut collected = REFUSALS.lock().unwrap_or_else(|e| e.into_inner());
+    match collected.as_mut() {
+        Some(lines) => lines.push(format!("warning: {}", msg::LAZY_FETCH_DISABLED)),
+        None => eprintln!("warning: {}", msg::LAZY_FETCH_DISABLED),
+    }
     let odb = crate::odb_env::open_with_packs(objects, hash, rgit_odb::LooseOptions::default());
     if let Some(id) = ids.iter().find(|id| odb.is_promisor_object(id)) {
-        crate::convert::die_now(&msg::could_not_fetch(&id.to_hex()));
+        let text = msg::could_not_fetch(&id.to_hex());
+        match collected.as_mut() {
+            Some(lines) => lines.push(format!("fatal: {text}")),
+            None => crate::convert::die_now(&text),
+        }
     }
     false
 }

@@ -192,3 +192,8 @@ pub fn bundle_uri_unexpected_argument(arg: &str) -> String {
 pub fn config_has_no_value(key: &str) -> String {
     format!("config '{key}' has no value")
 }
+
+/// rgit: a `sparse:oid=` filter needs a `pack-objects` child, and the
+/// service was given no command to start.
+pub const SPARSE_FILTER_NEEDS_CHILD: &str =
+    "filter 'sparse:oid' is not supported without a pack-objects command";

@@ -9,16 +9,6 @@ and the repository exists.";
 /// The reflog message of remote-tracking refs updated by a push.
 pub const REFLOG_MESSAGE: &str = "update by push";
 
-/// git: progress meter while listing the objects to send.
-pub const PROGRESS_ENUMERATING: &str = "Enumerating objects";
-/// git: progress meter while looking up the objects to send.
-pub const PROGRESS_COUNTING: &str = "Counting objects";
-
-/// `pack.compression` / `core.compression` out of range.
-pub fn bad_compression(level: i64) -> String {
-    format!("bad pack compression level {level}")
-}
-
 /// The `Total` line of a written pack.
 pub fn total(objects: usize, deltas: u32, reused: u32, reused_deltas: u32) -> String {
     format!(

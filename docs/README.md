@@ -15,6 +15,7 @@ Milestones:
 Topics:
 
 - [Platforms: Linux, Windows, macOS; what CI checks on each](platforms.md)
+- [Serving fetch and push from the library](serving.md)
 - [Hooks: runner, call sites and owners](hooks.md)
 - [HTTP configuration: what rgit supports](http-config.md)
 - [rgit-only modes: `rgit.correctness`, `rgit.performance`](modes/README.md)

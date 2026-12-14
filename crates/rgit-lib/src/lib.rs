@@ -232,6 +232,7 @@ mod refs;
 mod remote;
 mod repository;
 mod revision;
+pub mod serve;
 mod shortlog;
 mod signature;
 mod signing;

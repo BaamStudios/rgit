@@ -12,10 +12,11 @@
 //! when `ready` is sent, what `pack-objects` is given) follows
 //! observations of the git 2.56 binary.
 //!
-//! The pack itself is made by a `pack-objects` child process (or by the
-//! command in `uploadpack.packObjectsHook`), as git does: its standard
-//! output goes to the client on sideband 1, its standard error (progress)
-//! on sideband 2. See [`PackObjectsCommand`].
+//! The pack is made in this process ([`crate::pack_gen`]) and streamed
+//! to the client on sideband 1, the progress on sideband 2. With
+//! [`PackBackend::Child`] (or for `uploadpack.packObjectsHook`, see
+//! [`PackBackend::InProcess`]) a `pack-objects` child makes it, as in git;
+//! see [`PackObjectsCommand`].
 //!
 //! ```no_run
 //! # fn demo(repo: &rgit_server::upload_pack::Repository<'_>) {
@@ -65,6 +66,9 @@ pub struct Repository<'a> {
     pub config: &'a ConfigSet,
     /// The repository's own shallow commits (its `shallow` file).
     pub shallow: Vec<ObjectId>,
+    /// Where the `delta` attribute is read from (`-delta` keeps objects
+    /// out of the delta search); without it the attribute is not applied.
+    pub attributes: Option<&'a crate::pack_gen::delta_attr::DeltaAttributes<'a>>,
 }
 
 /// How to start `pack-objects`.
@@ -84,6 +88,20 @@ pub struct PackObjectsCommand {
     pub env: Vec<(OsString, OsString)>,
 }
 
+/// Who makes the pack of a fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PackBackend {
+    /// This process, on a thread of its own ([`crate::pack_gen`]); no
+    /// child process is started. Two requests are only served by a child,
+    /// and only when [`PackObjectsCommand::git`] is set: the command of
+    /// `uploadpack.packObjectsHook` (ignored without a command to start)
+    /// and a `sparse:oid=` filter (refused without one).
+    #[default]
+    InProcess,
+    /// A `pack-objects` child process, as git does.
+    Child,
+}
+
 /// A callback, see [`Options::on_activity`].
 pub type Activity = Box<dyn Fn() + Send + Sync>;
 
@@ -99,7 +117,10 @@ pub struct Options {
     /// `--http-backend-info-refs` / `--advertise-refs`: only the
     /// advertisement.
     pub advertise_refs: bool,
-    /// How to start `pack-objects`.
+    /// Who makes the pack.
+    pub pack_backend: PackBackend,
+    /// How to start `pack-objects` where a child is used (see
+    /// [`PackBackend`]); an empty [`PackObjectsCommand::git`] starts none.
     pub pack_objects: PackObjectsCommand,
     /// Called whenever the client or `pack-objects` sent something
     /// (`--timeout`: the caller restarts its timer).
@@ -120,15 +141,41 @@ pub struct Options {
     /// messages (git names them relative to its current directory).
     /// `None` names them as they were loaded.
     pub message_dir: Option<PathBuf>,
+    /// Stops making a pack (the delta search, the writing) once cancelled;
+    /// the fetch then fails. A failed write to the client cancels it too,
+    /// so give each request a token of its own.
+    pub cancel: Option<rgit_progress::callback::Cancel>,
+    /// Called now and then while a pack is made in this process, to give
+    /// memory back to the system (the allocator's free pages). The command
+    /// line sets one.
+    pub release_memory: Option<fn()>,
+    /// Called with `true` before a pack is made in this process if the
+    /// objects of promisor remotes missing here may be fetched for it, with
+    /// `false` if they are left out (`--missing=allow-promisor`), as
+    /// `pack-objects` decides for itself when it is a child.
+    pub lazy_fetch: Option<fn(bool)>,
+    /// Called after a pack was made in this process for the messages the
+    /// fetching of missing promisor objects was refused with (`warning: ...`
+    /// and `fatal: ...` lines); they go to the client on the progress
+    /// channel like the standard error of a `pack-objects` child, and a
+    /// `fatal:` line replaces the failure's own message.
+    pub refusals: Option<fn() -> Vec<String>>,
+    /// Read the reverse index of a multi-pack index bitmap from the
+    /// index (`false` is the `GIT_TEST_MIDX_READ_RIDX=0` knob of git's
+    /// test suite).
+    pub midx_read_ridx: bool,
 }
 
 impl Options {
-    /// Protocol v0, stateful, with `git` as the command that runs git.
+    /// Protocol v0, stateful, packs made in this process, with `git` as
+    /// the command that runs git where a child is still needed (see
+    /// [`PackBackend::InProcess`]).
     pub fn new(git: Vec<OsString>) -> Options {
         Options {
             protocol: ProtocolVersion::V0,
             stateless_rpc: false,
             advertise_refs: false,
+            pack_backend: PackBackend::InProcess,
             pack_objects: PackObjectsCommand {
                 git,
                 env: Vec::new(),
@@ -138,7 +185,18 @@ impl Options {
             namespace: None,
             on_diagnostic: None,
             message_dir: None,
+            cancel: None,
+            release_memory: None,
+            lazy_fetch: None,
+            refusals: None,
+            midx_read_ridx: true,
         }
+    }
+
+    /// Protocol v0, stateful, and no child process at all: the packs are
+    /// made in this process.
+    pub fn in_process() -> Options {
+        Options::new(Vec::new())
     }
 
     pub(crate) fn diagnostic(&self, level: Level, text: &str) {

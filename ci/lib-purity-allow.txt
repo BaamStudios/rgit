@@ -124,6 +124,7 @@ crates/rgit-trace/src/trace2/dest.rs:std::io::stderr  #734 trace2 output: tracin
 crates/rgit-trace/src/trace2/mod.rs:static ENABLED  #734 trace2 session of the process (git's model: one session per process)
 crates/rgit-trace/src/trace2/mod.rs:static SID  #734 trace2 session id of the process
 crates/rgit-trace/src/trace2/mod.rs:static STATE  #734 trace2 session of the process (git's model: one session per process)
+crates/rgit-trace/src/trace2/mod.rs:thread_local! SID_OVERRIDE  #734 trace2 session id of work done in this process that git does in a child (as_child), per thread, restored on exit
 crates/rgit-trace/src/trace2/mod.rs:std::env::set_var  #734 trace2 hands its session id to children through GIT_TRACE2_PARENT_SID, at start-up only
 crates/rgit-trace/src/trace2/mod.rs:std::env::set_var  #734 trace2 hands its session id to children through GIT_TRACE2_PARENT_SID, at start-up only
 crates/rgit-trace/src/trace2/stats.rs:thread_local! LOCAL  #734 per-thread trace2 counters and timers, merged at exit

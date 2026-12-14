@@ -363,24 +363,5 @@ pub fn show_enumerated(
     reused: usize,
     meters: &Meters,
 ) {
-    use rgit_object::ObjectKind;
-    let paths: std::collections::HashSet<u32> = listed
-        .iter()
-        .filter(|o| matches!(o.kind, ObjectKind::Tree | ObjectKind::Blob))
-        .map(|o| o.name_hash)
-        .collect();
-    let n = (listed.len()
-        + bases
-            .iter()
-            .filter(|b| paths.contains(&b.name_hash))
-            .count()) as u64;
-    let mut meter = rgit_progress::Progress::start(messages::PROGRESS_ENUMERATING, 0, meters);
-    meter.set(n);
-    meter.stop();
-    let counted = n.saturating_sub(reused as u64);
-    let mut meter = rgit_progress::Progress::start(messages::PROGRESS_COUNTING, counted, meters);
-    for i in 1..=counted {
-        meter.set(i);
-    }
-    meter.stop();
+    rgit_server::pack_gen::show_enumerated(listed, bases, reused, meters);
 }

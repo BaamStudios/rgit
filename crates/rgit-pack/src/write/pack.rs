@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use rgit_hash::{HashKind, ObjectId, OidMap};
+use rgit_progress::callback::Cancel;
 use rgit_progress::{Meters, Progress};
 
 use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entry_header};
@@ -69,6 +70,10 @@ pub struct WriteOptions {
     /// Delta islands (`--delta-islands`): deltas only against bases in
     /// all islands of the object, also when copied from a pack.
     pub islands: Option<Arc<Islands>>,
+    /// Stops the delta search at its next object and the writing at its
+    /// next entry with [`WriteError::Cancelled`]. A token that is never
+    /// cancelled (the default) costs one atomic load per object.
+    pub cancel: Cancel,
     /// Objects sent verbatim from a bitmapped pack (pack reuse): the
     /// first [`Verbatim::packs`]`.len()` objects of the list are copied
     /// as they are stored in the named packs, in list order, and take part
@@ -118,6 +123,7 @@ impl Default for WriteOptions {
             path_groups: None,
             islands: None,
             verbatim: None,
+            cancel: Cancel::default(),
         }
     }
 }
@@ -515,6 +521,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             level,
             id_len: hash.byte_len(),
             islands: opts.islands.clone(),
+            cancel: opts.cancel.clone(),
         };
         let mut threads_shown = !(opts.progress.write && search_opts.threads > 1);
         let mut run = |cands: Vec<Candidate>, title: &str, total: Option<u64>| {
@@ -663,6 +670,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             for p in packs {
                 p.release_pages();
             }
+        }
+        if opts.cancel.is_cancelled() {
+            return Err(WriteError::Cancelled);
         }
         todo.push(first);
         while let Some(&i) = todo.last() {

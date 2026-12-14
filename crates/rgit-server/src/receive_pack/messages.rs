@@ -184,5 +184,8 @@ pub fn proc_receive_bad_status(status: &str, name: &str) -> String {
 /// message; kept here with the other fixed strings).
 pub const BASE_CAPABILITIES: &str =
     "report-status report-status-v2 delete-refs side-band-64k quiet";
-pub const CANNOT_CREATE_QUARANTINE: &str = "unable to create temporary object directory";
-pub const CANNOT_MIGRATE: &str = "unable to migrate objects to permanent storage";
+pub use rgit_ingest::messages::{CANNOT_CREATE_QUARANTINE, CANNOT_MIGRATE};
+
+/// Library backend: `receive.denyCurrentBranch=updateInstead` needs a
+/// work tree that only the command line's backend can update.
+pub const REASON_UPDATE_INSTEAD_UNSUPPORTED: &str = "updateInstead is not supported";

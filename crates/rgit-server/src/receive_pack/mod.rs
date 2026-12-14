@@ -28,8 +28,11 @@
 //! 7. Send the status report, run `post-receive` and `post-update`, then
 //!    the automatic maintenance and `update-server-info` if configured.
 
+pub mod ingest;
+mod library;
 pub mod messages;
 mod proc_receive;
+pub mod refs;
 pub mod settings;
 
 use std::collections::HashSet;
@@ -41,6 +44,10 @@ use rgit_protocol::pktline::{self, Packet, Reader, Writer};
 use rgit_protocol::sideband::{self, SidebandMode};
 use rgit_refs::name::{RefNameFlags, check_refname_format};
 
+pub use library::{
+    AcceptAll, HookContext, HookUpdate, HookVerdict, LibraryBackend, LibraryConfig, ReceiveHooks,
+    RefHooksFactory,
+};
 use messages as m;
 pub use proc_receive::ProcReceive;
 pub use settings::{Deny, Settings};
@@ -67,6 +74,10 @@ pub struct Options {
     pub session_id: Option<String>,
     /// The push certificate nonce to advertise (`receive.certNonceSeed`).
     pub push_cert_nonce: Option<String>,
+    /// Stops the push while the pack is read and stored: the push fails
+    /// as `unpack failed` and the quarantine is removed. Nothing is
+    /// changed in the repository.
+    pub cancel: Option<rgit_progress::callback::Cancel>,
 }
 
 /// A fatal error: `fatal: <msg>`, exit 128.
@@ -107,6 +118,8 @@ pub struct IngestOptions {
     /// Pack version and object count from the header.
     pub version: u32,
     pub objects: u32,
+    /// Stops reading and storing the pack (see [`Options::cancel`]).
+    pub cancel: Option<rgit_progress::callback::Cancel>,
 }
 
 /// A reference change handed to [`Backend::update_refs`].
@@ -899,6 +912,7 @@ impl<B: Backend, W: Write + Send> Push<'_, B, W> {
             max_input_size: self.settings.max_input_size,
             version,
             objects,
+            cancel: self.opts.cancel.clone(),
         };
         self.backend.ingest(input, &opts, &self.out)
     }

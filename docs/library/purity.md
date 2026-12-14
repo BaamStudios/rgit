@@ -100,3 +100,11 @@ macros, does not follow re-exports between crates and ignores `use` scoping
 (an alias declared anywhere in a file applies to the whole file). A static
 whose state hides behind a type alias or a wrapper struct is not recognised.
 The check catches the usual forms; review still has to look at the rest.
+
+## The serving path
+
+`rgit::serve` and what it calls (`rgit-ingest`, `rgit_server::pack_gen`, the
+library receive-pack backend) start no child process. The `spawn` rule of
+the script reports `std::process::Command`, `std::process::Child`,
+`rgit_fs::spawn::*` and `rgit_hook::*` in these files; it has no allowlist
+(see `SPAWN_FREE` in the script and `docs/serving.md`).

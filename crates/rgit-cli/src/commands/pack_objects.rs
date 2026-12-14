@@ -50,6 +50,8 @@ use rgit_refs::files::FilesStore;
 use rgit_refs::name::{RefNameFlags, is_valid_refname};
 use rgit_refs::{IterItem, IterOptions, MAX_SYMREF_DEPTH, RefStore, Target};
 
+use rgit_server::pack_gen::{self, Missing};
+
 use crate::messages::pack_objects as msg;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
@@ -431,7 +433,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.release_memory = Some(release_memory);
 
     let odb = repo::odb_with_config(&setup, &config)?;
-    let cache_limit = odb.delta_base_cache_limit();
     let missing_action = match missing.borrow().as_deref() {
         // `--exclude-promisor-objects-best-effort` implies `allow-any`.
         None if best_effort.get() => Missing::AllowAny,
@@ -445,11 +446,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if missing_action != Missing::Error || omit_promisor {
         crate::promisor::lazy().set_enabled(false);
     }
-    let allow_missing = |id: &ObjectId| match missing_action {
-        Missing::Error => false,
-        Missing::AllowAny => true,
-        Missing::AllowPromisor => odb.is_promisor_object(id),
-    };
     let repo = Repo {
         ctx,
         source: &odb,
@@ -471,7 +467,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut haves: Vec<ObjectId> = Vec::new();
     let mut wants: Vec<ObjectId> = Vec::new();
     let mut has_shallow = false;
-    let (listed, mut bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
+    // The walk reads many trees; a part of the usual cache serves it as
+    // well (set back to the whole when the objects are ordered).
+    let mut walk_cache = None;
+    let (listed, bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
         let packs = crate::housekeeping::store::local_packs(&odb, &[]);
         let discarded = crate::housekeeping::cruft::read_pack_list(&mut input, &packs)?;
         let date_ctx = rgit_date::DateContext::from_env();
@@ -548,64 +547,44 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             &mut shallow_commits,
             &mut tip_names,
         )?;
-        let sparse = match sparse.get() {
-            -1 => config.bool("pack.usesparse").ok().flatten().unwrap_or(true),
-            v => v > 0,
-        };
-        has_shallow = !shallow_commits.is_empty();
-        let source = pw::ShallowSource {
-            inner: repo.source,
-            shallow: shallow_commits,
-        };
-        // For a reader with a shallow history the edge also holds the
-        // trees of the excluded tips (see `--shallow`).
-        let aggressive = shallow.get() && thin.get();
-        let source = MissingOk {
-            inner: &source,
-            allow: &allow_missing,
-        };
-        // Blobs in promisor packs are packed all the same (as observed).
-        let in_promisor_packs: std::collections::HashSet<ObjectId> = if best_effort.get() {
-            odb.promisor_pack_objects()
-                .into_iter()
-                .filter(|id| !matches!(odb.header(id), Ok(Some(h)) if h.kind == ObjectKind::Blob))
-                .collect()
-        } else {
-            Default::default()
-        };
         // The patterns of `sparse:oid=<blob-ish>` filters.
         let patterns = match &filter {
             Some(f) => sparse_patterns(ctx, f)?,
             None => Vec::new(),
         };
-        let pattern_refs: Vec<&dyn pw::SparsePatterns> =
-            patterns.iter().map(|p| p as &dyn pw::SparsePatterns).collect();
-        let walk = pw::EnumerateOptions {
-            sparse: sparse && !aggressive,
-            aggressive,
+        let pattern_refs: Vec<&(dyn pw::SparsePatterns + Sync)> = patterns
+            .iter()
+            .map(|p| p as &(dyn pw::SparsePatterns + Sync))
+            .collect();
+        let selection = pack_gen::Selection {
+            tips: tips.clone(),
+            shallow: shallow_commits,
+            shallow_reader: shallow.get(),
+            thin: thin.get(),
+            tip_names,
+            unnamed_tips: from_sets,
             filter: filter.as_ref(),
-            unnamed_tips: &from_sets,
             sparse_patterns: &pattern_refs,
-            tip_names: Some(&tip_names),
-            leave_out: match (omit_promisor, best_effort.get()) {
-                (false, _) => pw::LeaveOut::Nothing,
-                (true, false) => pw::LeaveOut::Objects(odb.promisor_objects()),
-                (true, true) => pw::LeaveOut::BestEffort(&in_promisor_packs),
+            sparse: match sparse.get() {
+                -1 => None,
+                v => Some(v > 0),
             },
+            missing: missing_action,
+            omit_promisor,
+            best_effort: best_effort.get(),
             release: Some(release_memory),
         };
-        haves = tips.iter().filter(|t| t.exclude).map(|t| t.id).collect();
-        // The walk reads many trees; a part of the usual cache serves it as
-        // well (set back to the whole when the walk is over).
-        odb.set_delta_base_cache_limit(cache_limit.min(WALK_CACHE));
-        wants = tips.iter().filter(|t| !t.exclude).map(|t| t.id).collect();
-        let (mut listed, bases) = pw::enumerate_with(&source, hash, &tips, &walk)
-            .map_err(|e| Die::from_error(&e))?;
-        // `--missing=allow-*`: the missing objects allowed are left out.
-        if missing_action != Missing::Error {
-            listed.retain(|o| odb.contains(&o.id) || !allow_missing(&o.id));
-        }
-        (listed, if thin.get() { bases } else { Vec::new() })
+        let lib = pack_gen::PackRepo {
+            bitmap_env: crate::bitmaps::env(),
+            ..pack_gen::PackRepo::new(hash, &odb, &config)
+        };
+        let found =
+            pack_gen::enumerate(&lib, &selection, None).map_err(|e| Die::from_error(&e))?;
+        haves = found.haves;
+        wants = found.wants;
+        has_shallow = found.has_shallow;
+        walk_cache = found.walk_cache;
+        (found.listed, found.bases)
     } else {
         let (list, edges) = read_object_list(&mut input, hash)?;
         let ids: Vec<ObjectId> = list.iter().map(|(id, _, _)| *id).collect();
@@ -692,15 +671,29 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         Vec::new()
     };
+    // The references below `refs/tags/`: `--include-tag` adds the tags
+    // that point to what is packed, and what they point to goes first.
+    let tags = pack_gen::Refs::read_prefix(&repo.refs.common, "refs/tags/");
+    // The `delta` attribute matters when deltas are searched; git applies
+    // it to the objects of a walk of revisions only, not to an object list.
+    let attributes = if search_wanted && from_revs && !cruft.get() && !listed.is_empty() {
+        Some(crate::housekeeping::delta_attr::inputs(ctx, &setup, &config, hash))
+    } else {
+        None
+    };
+    let lib = pack_gen::PackRepo {
+        bitmap_env: crate::bitmaps::env(),
+        attributes: attributes.as_ref(),
+        ..pack_gen::PackRepo::new(hash, &odb, &config)
+    };
     if include_tag.get() {
-        add_tags(&repo, &mut listed);
+        pack_gen::add_tags(&lib, &tags, &mut listed);
     }
-    if search_wanted && from_revs && !cruft.get() {
-        crate::housekeeping::delta_attr::mark(ctx, &setup, &odb, hash, &mut listed)?;
+    if let Some(attributes) = &attributes {
+        pack_gen::delta_attr::mark(&odb, hash, attributes, &mut listed);
     }
     // Objects a reachability bitmap lets git send verbatim from the
-    // bitmapped pack ("pack-reused"); only counted, the pack is written
-    // the same way.
+    // bitmapped pack ("pack-reused").
     let use_bitmaps = match use_bitmap.get() {
         -1 => {
             stdout.get()
@@ -712,96 +705,45 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         v => v > 0,
     };
-    // With a bitmap the objects of the walk are exactly those reachable
-    // from the wanted tips and not from the excluded ones (a plain walk
-    // also lists objects of older excluded commits that new commits
-    // happen to contain), in the order of the bitmap.
-    let mut bitmap_order: Option<Vec<ObjectId>> = None;
-    if use_bitmaps
-        && stdout.get()
-        && revs.get()
-        && !skip.any()
-        && !has_shallow
-        && filter.is_none()
-    {
-        if let Some(found) = crate::history::bitmap::walk(ctx, &setup, &wants, &haves) {
-            let have: std::collections::HashSet<ObjectId> = found.iter().copied().collect();
-            listed.retain(|o| have.contains(&o.id));
-            bitmap_order = Some(found);
-        }
-    }
-    let reuse_mode = crate::bitmaps::PackReuse::from_config(&config);
-    let reused = if use_bitmaps && stdout.get() && revs.get() && !skip.any() && !has_shallow {
-        crate::bitmaps::reusable(&odb, &listed, reuse_mode)
-    } else {
-        crate::bitmaps::Reused::default()
-    };
-    let pack_reused = reused.ids.len();
-    // Like git, a reachability bitmap is preferred to the path walk.
-    let bitmap_walk = use_bitmaps
-        && stdout.get()
-        && revs.get()
-        && !skip.any()
-        && odb
-            .packs()
-            .is_some_and(|p| crate::bitmaps::open(p.set()).is_some());
-    if bitmap_walk {
-        rgit_trace::trace2::data_int("bitmap", "bitmap/hits", 1, true);
-        if thin.get() {
-            bitmap_thin_bases(&odb, &haves, &listed, &mut bases);
-        }
-    }
     let path_walk = match path_walk.get() {
         -1 => use_path_walk(&config),
         v => v > 0,
     };
-    if path_walk && from_revs && !bitmap_walk {
-        opts.path_groups = Some(path_groups(repo.source, hash, &listed, &bases)?);
-    }
-    if delta_islands.get() && from_revs {
-        opts.islands = delta_island_sets(&setup, &config, repo.source, hash)?;
-    }
-    if show_progress {
-        show_enumerated_reused(&listed, &bases, pack_reused);
-    }
-    let mut ordered = match &bitmap_order {
-        Some(order) => {
-            let mut by_id: std::collections::HashMap<ObjectId, ListedObject> =
-                listed.iter().map(|o| (o.id, *o)).collect();
-            let mut out: Vec<ListedObject> = order.iter().filter_map(|id| by_id.remove(id)).collect();
-            // Whatever the bitmap walk did not name keeps its place at the end.
-            out.extend(listed.iter().filter(|o| by_id.contains_key(&o.id)).copied());
-            out
-        }
-        None => {
-            let tag_map = pw::tag_targets(repo.source, &listed);
-            pw::pack_order_tagged(&listed, &tag_map, &tagged_objects(&repo))
-        }
+    // Delta islands over the references, when the configuration names any.
+    let island_refs = if delta_islands.get() && from_revs && config.get("pack.island").is_some() {
+        Some(pack_gen::Refs::read(&crate::refs_support::ref_store(&setup, &config)))
+    } else {
+        None
     };
-    // The ordered copy is all the writing needs.
-    drop(listed);
-    // What the walk read of the trees is not needed again.
-    odb.set_delta_base_cache_limit(cache_limit);
-    // Pack reuse: the objects sent verbatim come first, in the order of
-    // the bitmapped pack, followed by the others in their usual order.
-    if !reused.order.is_empty() {
-        let mut by_id: std::collections::HashMap<ObjectId, ListedObject> = ordered
-            .iter()
-            .filter(|o| reused.ids.contains(&o.id))
-            .map(|o| (o.id, *o))
-            .collect();
-        let mut front: Vec<ListedObject> = Vec::with_capacity(by_id.len());
-        let mut uids: Vec<u64> = Vec::with_capacity(by_id.len());
-        for (id, uid) in &reused.order {
-            if let Some(o) = by_id.remove(id) {
-                front.push(o);
-                uids.push(*uid);
-            }
-        }
-        front.extend(ordered.iter().filter(|o| !reused.ids.contains(&o.id)).copied());
-        ordered = front;
-        opts.verbatim = Some(std::sync::Arc::new(pw::Verbatim { packs: uids }));
-    }
+    let progress_meters = show_progress.then(|| opts.progress.meters.clone());
+    let plan = pack_gen::plan(
+        &lib,
+        pack_gen::PlanInput {
+            listed,
+            bases,
+            haves: &haves,
+            wants: &wants,
+            has_shallow,
+            walk_cache,
+            tags: &tags,
+            use_bitmaps,
+            stdout: stdout.get(),
+            revs: revs.get(),
+            skip_any: skip.any(),
+            thin: thin.get(),
+            filtered: filter.is_some(),
+            path_walk: path_walk && from_revs,
+            islands: island_refs.as_ref(),
+            meters: progress_meters.as_ref(),
+        },
+        &mut opts,
+    )
+    .map_err(|e| Die::from_error(&e))?;
+    let pack_gen::Plan {
+        mut ordered,
+        bases,
+        reused,
+    } = plan;
     // `--uri-protocol`: blobs of `uploadpack.blobPackfileUri` with a URI
     // of these protocols are left out; the client fetches their packs.
     let uri_lines = if stdout.get() && !uri_protocols.borrow().is_empty() {
@@ -903,41 +845,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if let Some(expiry) = unpack_expiry {
         loosen_unreachable(&odb, &setup, &skip, &reachable, expiry)?;
     }
-    // Objects sent verbatim are not counted as written by the pack
-    // writer (git copies them before its own entries).
-    let objects: usize = summaries.iter().map(|s| s.entries.len()).sum();
-    let verbatim_deltas = summaries
-        .iter()
-        .flat_map(|s| &s.entries)
-        .filter(|e| e.delta && reused.ids.contains(&e.id))
-        .count() as u32;
-    let sum = |f: fn(&pw::PackSummary) -> u32| summaries.iter().map(f).sum::<u32>();
-    let deltas = sum(|s| s.deltas).saturating_sub(verbatim_deltas);
-    let reused_objects = sum(|s| s.reused).saturating_sub(pack_reused as u32);
-    let reused_deltas = sum(|s| s.reused_deltas).saturating_sub(verbatim_deltas);
+    let stats = pack_gen::Stats::new(&summaries, &reused);
     if show_progress {
-        eprintln!(
-            "{}",
-            msg::total_reused(
-                objects,
-                deltas,
-                reused_objects,
-                reused_deltas,
-                pack_reused,
-                reused.packs,
-            )
-        );
+        eprintln!("{}", stats.total_line());
     }
-    for (key, value) in [
-        ("written", objects),
-        ("written/delta", deltas as usize),
-        ("reused", reused_objects as usize),
-        ("reused/delta", reused_deltas as usize),
-        ("pack-reused", pack_reused),
-        ("packs-reused", reused.packs),
-    ] {
-        rgit_trace::trace2::data("pack-objects", key, &value.to_string(), true);
-    }
+    stats.trace();
     Ok(0)
 }
 
@@ -1005,200 +917,56 @@ pub(crate) fn show_enumerated(listed: &[ListedObject], bases: &[ListedObject]) {
 /// [`show_enumerated`]; `reused` objects sent verbatim from a bitmapped
 /// pack are not counted.
 fn show_enumerated_reused(listed: &[ListedObject], bases: &[ListedObject], reused: usize) {
-    rgit_porcelain::push::send::show_enumerated(listed, bases, reused, &crate::callbacks::meters(true));
+    pack_gen::show_enumerated(listed, bases, reused, &crate::callbacks::meters(true));
 }
 
 /// `pack.usePathWalk`: group objects by path for the delta search (also
 /// used by push and repack).
 pub(crate) fn use_path_walk(config: &ConfigSet) -> bool {
-    config.bool("pack.usepathwalk").ok().flatten().unwrap_or(false)
+    pack_gen::use_path_walk(config)
 }
 
-/// The objects grouped by path for `--path-walk`
-/// ([`pw::path_groups`]), traced like git's path walk: region
-/// `pack-objects/path-walk` holding `path-walk/commit-walk` (data
-/// `commits`) and `path-walk/path-walk` (data `paths`).
+/// The objects grouped by path for `--path-walk` (see
+/// [`pack_gen::path_groups`]).
 pub(crate) fn path_groups<S: pw::ObjectSource + ?Sized>(
     source: &S,
     hash: HashKind,
     listed: &[ListedObject],
     bases: &[ListedObject],
 ) -> Result<std::sync::Arc<pw::PathGroups>, Die> {
-    use rgit_trace::trace2;
-    let _region = trace2::region("pack-objects", "path-walk", true);
-    // The commits were walked by the enumeration already; the region is
-    // reported all the same.
-    {
-        let _commits = trace2::region("path-walk", "commit-walk", true);
-        let n = listed.iter().filter(|o| o.kind == ObjectKind::Commit).count();
-        trace2::data_int("path-walk", "commits", n as i64, true);
-    }
-    let _walk = trace2::region("path-walk", "path-walk", true);
-    let groups =
-        pw::path_groups(source, hash, listed, bases).map_err(|e| Die::from_error(&e))?;
-    trace2::data_int("path-walk", "paths", groups.paths as i64, true);
-    Ok(std::sync::Arc::new(groups))
+    pack_gen::path_groups(source, hash, listed, bases).map_err(|e| Die::Fatal(e.to_string()))
 }
 
-/// With a reachability bitmap the reader's objects are known beyond the
-/// edge of the walk: a stored delta against any object reachable from a
-/// bitmapped excluded commit can be sent as it is in a thin pack. Those
-/// bases join `bases`.
-fn bitmap_thin_bases(
-    odb: &ObjectDatabase,
-    haves: &[ObjectId],
-    listed: &[ListedObject],
-    bases: &mut Vec<ListedObject>,
-) {
-    let Some(store) = odb.packs() else { return };
-    let Some(index) = crate::bitmaps::open(store.set()) else {
-        return;
-    };
-    let mut have = rgit_pack::bitmap::Bitmap::new();
-    for id in haves {
-        if let Ok(Some(b)) = index.commit_bitmap(id) {
-            have.or(&b);
-        }
-    }
-    if have.is_empty() {
-        return;
-    }
-    let wanted: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
-    let mut known: std::collections::HashSet<ObjectId> = bases.iter().map(|o| o.id).collect();
-    for o in listed {
-        let Some((pack, offset)) = index.position(&o.id).and_then(|bit| index.location(bit))
-        else {
-            continue;
-        };
-        let Ok(Some(base)) = pack.delta_base(offset) else {
-            continue;
-        };
-        if wanted.contains(&base) || known.contains(&base) {
-            continue;
-        }
-        if index.position(&base).is_some_and(|bit| have.get(bit)) {
-            known.insert(base);
-            bases.push(ListedObject::new(base, o.kind));
-        }
-    }
-}
-
-/// The `<pack-hash> <uri>` lines for `--uri-protocol`: each value of
-/// `uploadpack.blobPackfileUri` is `<object> <pack-hash> <uri>`; a blob
-/// of `ordered` with such a value whose URI has one of `protocols` is
-/// taken out of `ordered`.
+/// The `<pack-hash> <uri>` lines for `--uri-protocol` (see
+/// [`pack_gen::blob_packfile_uris`]).
 fn blob_packfile_uris(
     config: &ConfigSet,
     hash: HashKind,
     protocols: &[String],
     ordered: &mut Vec<ListedObject>,
 ) -> Result<Vec<String>, Die> {
-    let mut by_blob: std::collections::HashMap<ObjectId, String> =
-        std::collections::HashMap::new();
-    for entry in config.get_all("uploadpack.blobpackfileuri") {
-        let value = entry.string().map(|v| v.to_string()).unwrap_or_default();
-        let mut parts = value.splitn(3, ' ');
-        let (Some(oid), Some(pack), Some(uri)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return Err(Die::Fatal(msg::bad_blob_packfile_uri(&value)));
-        };
-        let id = ObjectId::from_hex(hash, oid.as_bytes())
-            .map_err(|_| Die::Fatal(msg::bad_blob_packfile_uri(&value)))?;
-        if pack.len() != hash.hex_len() {
-            return Err(Die::Fatal(msg::bad_blob_packfile_uri(&value)));
-        }
-        let scheme = uri.split_once(':').map_or("", |(s, _)| s);
-        if protocols.iter().any(|p| p == scheme) {
-            by_blob.insert(id, format!("{pack} {uri}"));
-        }
-    }
-    let mut lines = Vec::new();
-    ordered.retain(|o| match by_blob.get(&o.id) {
-        Some(line) if o.kind == ObjectKind::Blob => {
-            lines.push(line.clone());
-            false
-        }
-        _ => true,
-    });
-    Ok(lines)
+    pack_gen::blob_packfile_uris(config, hash, protocols, ordered)
+        .map_err(|e| Die::Fatal(e.to_string()))
 }
 
 /// `--delta-islands`: the islands of `pack.island` over the references
-/// of the repository (also used by repack). Each value is a regular
-/// expression anchored at the start of the reference name; the island is
-/// named by its capture groups joined with `-`, and of several matching
-/// expressions the last one counts. `pack.islandCore` names the island
-/// written first. `None` when no reference is in an island.
+/// of the repository (also used by repack); see
+/// [`pack_gen::delta_island_sets`].
 pub(crate) fn delta_island_sets<S: pw::ObjectSource + ?Sized>(
     setup: &rgit_repo::Setup,
     config: &ConfigSet,
     source: &S,
     hash: HashKind,
 ) -> Result<Option<std::sync::Arc<pw::Islands>>, Die> {
-    let mut patterns = Vec::new();
-    for entry in config.get_all("pack.island") {
-        let Ok(value) = entry.string() else { continue };
-        let value = value.to_string();
-        let re = regex::bytes::Regex::new(&format!("^(?:{value})"))
-            .map_err(|_| Die::Fatal(msg::island_regex(&value)))?;
-        patterns.push(re);
-    }
-    if patterns.is_empty() {
-        return Ok(None);
-    }
-    let mut names: Vec<Vec<u8>> = Vec::new();
-    let mut tips: Vec<(ObjectId, usize)> = Vec::new();
     let store = crate::refs_support::ref_store(setup, config);
-    if let Ok(items) = store.iter(&IterOptions::default()) {
-        for item in items {
-            let IterItem::Ref(r) = item else { continue };
-            let Some(oid) = r.oid else { continue };
-            let Some(caps) = patterns
-                .iter()
-                .rev()
-                .find_map(|re| re.captures(r.name.as_bytes()))
-            else {
-                continue;
-            };
-            let name = caps
-                .iter()
-                .skip(1)
-                .flatten()
-                .map(|m| m.as_bytes())
-                .collect::<Vec<_>>()
-                .join(&b'-');
-            let island = match names.iter().position(|n| *n == name) {
-                Some(i) => i,
-                None => {
-                    names.push(name);
-                    names.len() - 1
-                }
-            };
-            tips.push((oid, island));
-        }
-    }
-    if tips.is_empty() {
-        return Ok(None);
-    }
-    let core = config
-        .string("pack.islandcore")
-        .ok()
-        .flatten()
-        .and_then(|c| names.iter().position(|n| n.as_slice() == c.as_ref() as &[u8]));
-    Ok(Some(std::sync::Arc::new(pw::Islands::compute(
-        source,
-        hash,
-        &tips,
-        names.len(),
-        core,
-    ))))
+    let refs = pack_gen::Refs::read(&store);
+    pack_gen::delta_island_sets(&refs, config, source, hash).map_err(|e| Die::Fatal(e.to_string()))
 }
 
-/// The pack settings from configuration: `pack.window`, `pack.depth`,
-/// `pack.windowMemory`, `pack.threads`, `pack.compression` (else
-/// `core.compression`) and `core.bigFileThreshold`. Also used by `push`.
+/// The pack settings from configuration (see [`pack_gen::pack_options`]).
+/// Also used by `push`.
 pub(crate) fn config_options(config: &ConfigSet) -> Result<WriteOptions, Die> {
-    rgit_porcelain::push::pack_options(config).map_err(Die::Fatal)
+    pack_gen::pack_options(config).map_err(Die::Fatal)
 }
 
 /// `--index-version=<version>[,<offset>]`.
@@ -1382,7 +1150,7 @@ impl Drop for TempFiles {
 
 /// `pack.compression`, else `core.compression`; `-1` is zlib's default.
 fn check_level(level: i64) -> Result<Option<u32>, Die> {
-    rgit_porcelain::push::compression_level(level).map_err(Die::Fatal)
+    pack_gen::compression_level(level).map_err(Die::Fatal)
 }
 
 fn read_line(input: &mut dyn BufRead) -> Result<Option<String>, Die> {
@@ -1738,15 +1506,6 @@ impl Skip {
     }
 }
 
-/// Bytes of the delta base cache the walk of `--revs` keeps: it reads each
-/// tree once or twice, and more only holds memory (the full cache is set
-/// again for the writing).
-const WALK_CACHE: usize = 32 << 20;
-
-/// `--include-tag`: annotated tags under `refs/tags/` whose target
-/// (through any further tags) is packed, with the tags in between.
-/// What the references under `refs/tags/` point to, and what that peels to: the
-/// objects git writes ahead of the others.
 /// Give the allocator's free pages back: the walk and the search leave
 /// much freed memory behind that the next phase would otherwise keep
 /// next to its own.
@@ -1823,68 +1582,6 @@ pub(crate) fn tune_allocator() {
         const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
         if libmimalloc_sys::mi_version() / 10000 >= 2 {
             libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
-        }
-    }
-}
-
-fn tagged_objects(repo: &Repo<'_>) -> rgit_hash::OidSet {
-    let mut out = rgit_hash::OidSet::default();
-    let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {
-        return out;
-    };
-    for item in items {
-        let IterItem::Ref(r) = item else { continue };
-        let Some(mut id) = r.oid else { continue };
-        out.insert(id);
-        for _ in 0..64 {
-            let Ok(Some(o)) = pw::ObjectSource::read(&repo.source, &id) else {
-                break;
-            };
-            if o.kind != ObjectKind::Tag {
-                break;
-            }
-            match rgit_object::Tag::parse(repo.hash, &o.data).and_then(|t| t.object()) {
-                Ok(next) => id = next,
-                Err(_) => break,
-            }
-        }
-        out.insert(id);
-    }
-    out
-}
-
-fn add_tags(repo: &Repo<'_>, listed: &mut Vec<ListedObject>) {
-    let mut have: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
-    let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {
-        return;
-    };
-    for item in items {
-        let IterItem::Ref(r) = item else { continue };
-        let Some(mut id) = r.oid else { continue };
-        let mut chain = Vec::new();
-        let peeled = loop {
-            if chain.len() > 64 {
-                break None;
-            }
-            let Ok(Some(o)) = pw::ObjectSource::read(&repo.source, &id) else {
-                break None;
-            };
-            if o.kind != ObjectKind::Tag {
-                break Some(id);
-            }
-            chain.push(id);
-            match rgit_object::Tag::parse(repo.hash, &o.data).and_then(|t| t.object()) {
-                Ok(next) => id = next,
-                Err(_) => break None,
-            }
-        };
-        if chain.is_empty() || !peeled.is_some_and(|p| have.contains(&p)) {
-            continue;
-        }
-        for t in chain {
-            if have.insert(t) {
-                listed.push(ListedObject::new(t, ObjectKind::Tag));
-            }
         }
     }
 }
@@ -1997,45 +1694,4 @@ mod tests {
         assert!(check_level(10).is_err());
     }
 
-}
-
-/// `--missing=<action>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Missing {
-    Error,
-    AllowAny,
-    AllowPromisor,
-}
-
-/// An object source on which the missing objects `allow` accepts look
-/// like blobs too large for any `blob:limit` filter, so that a filtered
-/// walk leaves them out instead of failing (`--missing=allow-*`).
-struct MissingOk<'a, S: pw::ObjectSource + ?Sized> {
-    inner: &'a S,
-    allow: &'a dyn Fn(&ObjectId) -> bool,
-}
-
-impl<S: pw::ObjectSource + ?Sized> pw::ObjectSource for MissingOk<'_, S> {
-    fn read(&self, id: &ObjectId) -> Result<Option<rgit_pack::Object>, pw::SourceError> {
-        self.inner.read(id)
-    }
-
-    fn stream(&self, id: &ObjectId) -> Result<Option<pw::SourceStream<'_>>, pw::SourceError> {
-        self.inner.stream(id)
-    }
-
-    fn kind(&self, id: &ObjectId) -> Result<Option<ObjectKind>, pw::SourceError> {
-        self.inner.kind(id)
-    }
-
-    fn header(&self, id: &ObjectId) -> Result<Option<(ObjectKind, u64)>, pw::SourceError> {
-        match self.inner.header(id)? {
-            None if (self.allow)(id) => Ok(Some((ObjectKind::Blob, u64::MAX))),
-            h => Ok(h),
-        }
-    }
-
-    fn is_shallow(&self, id: &ObjectId) -> bool {
-        self.inner.is_shallow(id)
-    }
 }
