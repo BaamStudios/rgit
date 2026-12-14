@@ -248,9 +248,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }));
     opts.message_dir = std::env::current_dir().ok();
     super::pack_objects::tune_allocator();
-    opts.lazy_fetch = Some(|on| {
-        crate::promisor::lazy().set_enabled(on);
-    });
+    // With the caller's own `GIT_NO_LAZY_FETCH`, a pack may fetch missing
+    // promisor objects unless it leaves them out.
+    if std::env::var_os("GIT_NO_LAZY_FETCH").is_some() {
+        opts.lazy_fetch = Some(|on| {
+            crate::promisor::lazy().set_enabled(on);
+        });
+    }
     opts.release_memory = Some(super::pack_objects::release_memory);
     opts.midx_read_ridx = std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0");
     let seconds = timeout.get().max(0) as u32;
