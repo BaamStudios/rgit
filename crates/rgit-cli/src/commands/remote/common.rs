@@ -47,7 +47,7 @@ impl Repo {
     }
 
     pub fn remotes(&self) -> Result<Remotes, Die> {
-        let remotes = Remotes::from_config(&self.config).map_err(|e| Die::Fatal(e.to_string()))?;
+        let remotes = Remotes::from_config(&self.config).map_err(|e| Die::from_error(&e))?;
         if !self.warned.replace(true) {
             for w in remotes.warnings() {
                 eprintln!("warning: {w}");
@@ -84,7 +84,7 @@ impl Repo {
     pub fn remote(&self, remotes: &Remotes, name: &str) -> Result<Remote, Die> {
         let remote = remotes
             .get(name.as_bytes(), Some(&self.setup.git_dir))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         for w in &remote.warnings {
             eprintln!("warning: {w}");
         }
@@ -109,19 +109,23 @@ impl Repo {
             all,
             comment: None,
         };
-        config_write::set_in_file(&self.config_path(), &Default::default(), &req)
+        config_write::set_in_file(
+            &self.config_path(),
+            &rgit_fs::LockOptions::new(self.config.shared_repository()),
+            &req,
+        )
     }
 
     /// `git config <key> <value>`.
     pub fn set(&self, key: &str, value: &str) -> Result<(), Die> {
         self.set_request(key, Some(value), &ValuePattern::Any, false)
-            .map_err(write_die)
+            .map_err(|e| could_not_set(e, key, value))
     }
 
     /// `git config --add <key> <value>`.
     pub fn add(&self, key: &str, value: &str) -> Result<(), Die> {
         self.set_request(key, Some(value), &ValuePattern::Never, false)
-            .map_err(write_die)
+            .map_err(|e| could_not_set(e, key, value))
     }
 
     /// `git config --unset-all <key>`; `Ok(false)` when there was nothing
@@ -139,7 +143,7 @@ impl Repo {
     pub fn rename_section(&self, old: &str, new: Option<&str>) -> Result<(), Die> {
         match config_write::rename_section_in_file(
             &self.config_path(),
-            &Default::default(),
+            &rgit_fs::LockOptions::new(self.config.shared_repository()),
             &rgit_bstr::to_bytes(old),
             new.map(rgit_bstr::to_bytes).as_deref(),
         ) {
@@ -186,7 +190,7 @@ impl Repo {
             cancel: None,
             credentials: rgit_transport::credential::CredentialSource::Interactive,
         };
-        let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
+        let fatal = |e: rgit_fetch::Error| Die::from_error(&e);
         let mut session = Session::connect(&url, &settings, "remote").map_err(fatal)?;
         let refs = session.ls_refs(&[], &[]).map_err(fatal)?;
         let _ = session.close();
@@ -204,10 +208,21 @@ pub fn is_nothing_to_unset(e: &WriteError) -> bool {
 }
 
 /// Print a configuration write error like git and exit with its code.
+/// A failed write of `key`: the reasons, then git's `fatal: could not set`.
+fn could_not_set(e: WriteError, key: &str, value: &str) -> Die {
+    let _ = write_die(e);
+    Die::Fatal(crate::messages::remote::could_not_set(key, value))
+}
+
 pub fn write_die(e: WriteError) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
+    let mut notes = rgit_fs::permission_failures(&e);
     for (level, line) in e.report() {
+        // The note of a lock whose permission bits could not be fixed
+        // comes out first, as `error: cannot fix permission bits on ...`.
+        let line = crate::argv::absolute_chmod_path(&e, crate::argv::permission_notes(&notes, line));
         let _ = writeln!(err, "{} {line}", level.prefix());
+        notes.clear();
     }
     Die::Exit(e.exit_code())
 }

@@ -145,7 +145,7 @@ fn parse(argv: &[String]) -> Result<Args, Die> {
 /// `--diag-url`: the URL as a native transport splits it.
 fn diag(url: &str) -> CmdResult {
     let c = rgit_remote::url::parse_connect_url(url.as_bytes())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let mut out = rgit_fs::stdio::stdout().lock();
     let mut s = format!("Diag: url={url}\nDiag: protocol={}\n", c.protocol.name());
     if c.protocol == rgit_remote::Protocol::Ssh {
@@ -189,8 +189,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return diag(&args.url);
     }
     let config = repo::config(ctx, &setup);
-    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
-    let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
+    let fatal = |e: rgit_fetch::Error| Die::from_error(&e);
 
     // The refs asked for, duplicates dropped.
     let mut sought: Vec<String> = Vec::new();
@@ -205,7 +205,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if args.stdin {
         let stdin = std::io::stdin();
         for line in stdin.lock().split(b'\n') {
-            let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+            let line = line.map_err(|e| Die::from_error(&e))?;
             add(line.trim().to_str_lossy().as_ref());
         }
     }
@@ -229,7 +229,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;
     let mut session = Session::connect(&args.url, &connect, "fetch-pack").map_err(fatal)?;
     let refs = session.ls_refs(&[], &[]).map_err(fatal)?;
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     if args.verbose && session.version() != ProtocolVersion::V2 {
         let caps = session.capabilities();
         if let Some(agent) = caps.agent() {
@@ -373,32 +373,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             new_shallow = Some(shallow::apply(&current, info));
         }
     }
-    let boundary: HashSet<ObjectId> = match &new_shallow {
-        Some(set) => set.iter().copied().collect(),
-        None => current.iter().copied().collect(),
-    };
-    let received: HashSet<ObjectId> = pack.as_ref().map(|p| p.objects.clone()).unwrap_or_default();
     let connected = !filtered;
-    if !filtered {
-        let mut tips: Vec<ObjectId> = matched.iter().map(|(_, id)| *id).collect();
-        if let (Some(_), Some(info)) = (&new_shallow, &shallow_info) {
-            for id in &info.unshallow {
-                tips.extend(
-                    graph::commit_info(&repo.odb, id)
-                        .map(|c| c.parents)
-                        .unwrap_or_default(),
-                );
-            }
-        }
-        if graph::check_connected(&repo.odb, &tips, &received, &boundary, false).is_err() {
-            if let Some(p) = &pack {
-                p.release();
-            }
-            return Err(Die::Fatal(rgit_fetch::messages::did_not_send_all(&args.url)));
-        }
-    }
+    // git's `fetch-pack` does not check that the pack completes the
+    // objects it fetched: it reports the refs and exits 0.
     if let Some(set) = &new_shallow {
-        shallow::write(&repo.shallow_file(), set).map_err(fatal)?;
+        shallow::write(&repo.shallow_file(), set, repo.shared()).map_err(fatal)?;
     }
 
     let mut out = rgit_fs::stdio::stdout().lock();

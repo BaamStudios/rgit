@@ -173,6 +173,18 @@ fn entry_for_pre(
 /// Fewer candidate files than this are hashed one by one, as before.
 const PREHASH_MIN: usize = 64;
 
+/// What the conversion of each of `paths` comes to (see
+/// [`rgit_porcelain::add::KeepPlan`]); none when there is no converter.
+fn keep_plans(repo: &Repo, paths: &[&[u8]]) -> Vec<Option<rgit_porcelain::add::KeepPlan>> {
+    match repo.converter() {
+        Ok(conv) => paths
+            .iter()
+            .map(|p| rgit_porcelain::add::KeepPlan::of(&crate::convert::Shared(conv.clone()), p))
+            .collect(),
+        Err(_) => vec![None; paths.len()],
+    }
+}
+
 /// Threads for hashing ahead: like `core.preloadIndex`.
 fn prehash_threads(repo: &Repo) -> usize {
     if repo.config.bool("core.preloadindex").ok().flatten() == Some(false) {
@@ -189,7 +201,7 @@ fn intent_entry(repo: &Repo, checker: &Checker, path: &[u8]) -> Result<Option<En
     let Some(mode) = mode_from_metadata(&meta, checker.options(), None) else {
         return Ok(None);
     };
-    let id = rgit_hash::hash_object(repo.hash, "blob", b"").map_err(|e| Die::Fatal(e.to_string()))?;
+    let id = rgit_hash::hash_object(repo.hash, "blob", b"").map_err(|e| Die::from_error(&e))?;
     let mut entry = Entry::new(path.to_vec(), Stage::MERGED, mode, id);
     entry.flags.intent_to_add = true;
     Ok(Some(entry))
@@ -210,11 +222,12 @@ fn read_pathspec_file(name: &str, full: &Path, nul: bool) -> Result<Vec<Vec<u8>>
         std::fs::File::open(full).and_then(|mut f| f.read_to_end(&mut data).map(|_| ()))
     };
     read.map_err(|e| Die::Fatal(msg::could_not_open(name, &crate::global::strerror(&e))))?;
-    rgit_pathspec::parse_pathspec_file(&data, nul).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_pathspec::parse_pathspec_file(&data, nul).map_err(|e| Die::from_error(&e))
 }
 
 #[allow(clippy::too_many_lines)]
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
+    super::pack_objects::tune_allocator();
     let dry_run = Cell::new(false);
     let verbose = Cell::new(false);
     let force = Cell::new(false);
@@ -402,7 +415,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         implicit_base: rgit_pathspec::ImplicitBase::Top,
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::from_error(&e))?;
     // A pathspec whose literal leading directories pass a symbolic link.
     for item in pathspec.items() {
         let literal = &item.pattern()[..item.nowildcard_len()];
@@ -430,8 +443,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if refresh_only.get()
         || sparse.get()
         || attr_tree.is_some()
-        || (repo.ignore_case() && crate::sparse_index::pathspec_reaches_inside_folded(&index, &pathspec))
-        || crate::sparse_index::pathspec_reaches_inside(&index, &pathspec)
+        || crate::sparse_index::wildcards_reach_inside(&index, &pathspec, repo.ignore_case())
     {
         crate::sparse_index::expand(&repo, &mut index)?;
     }
@@ -486,7 +498,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let write_empty_blob = || {
         repo.odb()
             .write(ObjectKind::Blob, b"")
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     };
 
     // Paths outside the sparse checkout are left alone without --sparse;
@@ -552,9 +564,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let odb = std::sync::Arc::clone(&repo.odb);
         let root = root.clone();
         let jobs: Vec<Vec<u8>> = tracked_jobs.iter().map(|p| p.to_vec()).collect();
+        let plans = keep_plans(&repo, &tracked_jobs);
         std::thread::spawn(move || {
             let jobs: Vec<&[u8]> = jobs.iter().map(Vec::as_slice).collect();
-            rgit_porcelain::add::Prehashed::compute(&odb, &root, &jobs, threads)
+            rgit_porcelain::add::Prehashed::compute(
+                &odb,
+                &root,
+                &jobs,
+                &plans,
+                threads,
+                &super::pack_objects::release_memory,
+            )
         })
     });
     if !update {
@@ -693,7 +713,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .collect();
         let mut pre = tracked_pre.unwrap_or_default();
         if jobs.len() >= PREHASH_MIN {
-            pre.extend(rgit_porcelain::add::Prehashed::compute(repo.odb(), &root, &jobs, threads));
+            let plans = keep_plans(&repo, &jobs);
+            pre.extend(rgit_porcelain::add::Prehashed::compute(
+                repo.odb(),
+                &root,
+                &jobs,
+                &plans,
+                threads,
+                &super::pack_objects::release_memory,
+            ));
         }
         pre
     });
@@ -1095,7 +1123,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 eprintln!("error: {}", msg::unable_to_add(&lossy(&p)));
                 return Err(Die::Fatal(msg::ADDING_FAILED.to_string()));
             }
-            Err(err) => return Err(Die::Fatal(err.to_string())),
+            Err(err) => return Err(Die::from_error(&err)),
         }
     }
 
@@ -1158,7 +1186,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, &index)?;
         crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
+    } else {
+        // git takes the index lock even when nothing changes, and gives it
+        // back without writing.
+        let path = repo.setup.cwd.join(repo.index_path());
+        let lock = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
+            .map_err(|e| Die::from_error(&e))?;
+        lock.rollback();
     }
     Ok(code)
 }
@@ -1231,7 +1266,7 @@ fn refresh(
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, index)?;
         crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     }
     Ok(0)
 }

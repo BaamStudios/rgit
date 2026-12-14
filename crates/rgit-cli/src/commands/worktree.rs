@@ -100,7 +100,11 @@ fn write_file(path: &Path, data: &[u8]) -> Result<(), Die> {
 /// Relative links need `extensions.relativeWorktrees` (and repository
 /// format version 1).
 fn enable_relative_extension(_ctx: &Context, repo: &Repo) -> Result<(), Die> {
-    worktrees::enable_relative_extension(&repo.setup.absolute_common_dir(), &repo.config)
+    worktrees::enable_relative_extension(
+        &repo.setup.absolute_common_dir(),
+        &repo.config,
+        repo.shared(),
+    )
         .map_err(crate::repo_objects::die)
 }
 
@@ -113,7 +117,7 @@ struct Child {
 
 impl Child {
     fn in_repo(ctx: &Context, repo: &Repo) -> Result<Child, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
         env.push(("GIT_DIR".into(), repo.setup.absolute_git_dir().into()));
@@ -125,7 +129,7 @@ impl Child {
     }
 
     fn in_worktree(ctx: &Context, admin: &Path, wt: &Path) -> Result<Child, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
         env.push(("GIT_DIR".into(), admin.into()));
@@ -158,7 +162,7 @@ impl Child {
         if quiet {
             c.stdout(Stdio::null());
         }
-        let status = c.status().map_err(|e| fatal(e.to_string()))?;
+        let status = c.status().map_err(|e| Die::from_error(&e))?;
         if status.success() {
             Ok(())
         } else {
@@ -230,6 +234,7 @@ fn unique_remote_branch(
     let trepo = crate::tracking::Repo {
         setup: &repo.setup,
         config: &repo.config,
+        shared: repo.shared(),
         store: &store,
         revs: &revs,
     };
@@ -614,9 +619,21 @@ fn add_worktree(
     let common = repo.setup.absolute_common_dir();
     let id = new_id(&common, &path);
     let admin = common.join_git("worktrees").join_git(&id);
-    std::fs::create_dir_all(&path)
+    // The new directories get the `core.sharedRepository` permissions, also
+    // the root of the new work tree (as in git); what checkout makes below
+    // it does not.
+    rgit_fs::create_dir_all_shared(&path, repo.shared())
         .map_err(|e| fatal(msg::could_not_create_dir(path_arg, &strerror(&e))))?;
-    std::fs::create_dir_all(admin.join_git("refs"))
+    // The directory of the work tree's private files itself keeps what the
+    // umask gives (git makes it with a plain `mkdir`); `refs` below it is
+    // adjusted.
+    if let Some(parent) = admin.parent() {
+        rgit_fs::create_dir_all_shared(parent, repo.shared())
+            .map_err(|e| fatal(msg::could_not_create_dir(&display(&admin), &strerror(&e))))?;
+    }
+    std::fs::create_dir_all(&admin)
+        .map_err(|e| fatal(msg::could_not_create_dir(&display(&admin), &strerror(&e))))?;
+    rgit_fs::create_dir_all_shared(&admin.join_git("refs"), repo.shared())
         .map_err(|e| fatal(msg::could_not_create_dir(&display(&admin), &strerror(&e))))?;
     let lock_text = if opts.lock {
         match &opts.reason {
@@ -704,7 +721,12 @@ fn add_worktree(
 /// With `extensions.worktreeConfig`, the new worktree starts with the main
 /// worktree's `config.worktree`, without `core.bare` and `core.worktree`.
 fn copy_worktree_config(_ctx: &Context, repo: &Repo, common: &Path, admin: &Path) -> Result<(), Die> {
-    worktrees::copy_worktree_config(repo.setup.format.worktree_config, common, admin)
+    worktrees::copy_worktree_config(
+        repo.setup.format.worktree_config,
+        common,
+        admin,
+        repo.shared(),
+    )
         .map_err(|(path, e)| fatal(format!("could not write '{}': {}", path.display(), strerror(&e))))
 }
 
@@ -715,7 +737,7 @@ fn copy_sparse_checkout(repo: &Repo, admin: &Path) -> Result<(), Die> {
     worktrees::copy_sparse_checkout(enabled, &crate::sparse::file_path(repo), admin).map_err(
         |(path, e)| {
             if path.ends_with("info") {
-                Die::Fatal(e.to_string())
+                Die::from_error(&e)
             } else {
                 fatal(format!("could not write '{}': {}", path.display(), strerror(&e)))
             }
@@ -907,7 +929,7 @@ fn parse_expire(v: Option<&str>) -> Result<Option<u64>, Die> {
     let Some(v) = v else { return Ok(None) };
     rgit_date::parse_expiry_date(v, &rgit_date::DateContext::from_env())
         .map(Some)
-        .map_err(|e| fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 // ------------------------------------------------------- lock / unlock

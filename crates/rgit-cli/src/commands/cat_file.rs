@@ -409,7 +409,7 @@ fn single(repo: &mut Repo, opt: i32, name: &str, mailmap: Option<&Mailmap>) -> C
         Ok(Some(h)) => h,
         Ok(None) if opt == MODE_P => return Err(Die::Fatal(msg::not_valid_object_name(name))),
         Ok(None) => return Err(Die::Fatal(msg::COULD_NOT_GET_INFO.into())),
-        Err(e) if is_invalid_type(&e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) if is_invalid_type(&e) => return Err(Die::from_error(&e)),
         Err(e) => {
             report(&e);
             return Err(Die::Fatal(if opt == MODE_P {
@@ -458,7 +458,7 @@ fn stream_blob(repo: &Repo, oid: &ObjectId, name: &str) -> Result<(), Die> {
     let mut reader = match repo.odb.stream(oid) {
         Ok(Some(r)) => r,
         Ok(None) => return Err(Die::Fatal(msg::bad_file(name))),
-        Err(e) if is_invalid_type(&e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) if is_invalid_type(&e) => return Err(Die::from_error(&e)),
         Err(e) => {
             report(&e);
             return Err(Die::Fatal(msg::bad_file(name)));
@@ -499,7 +499,7 @@ fn read_data(repo: &Repo, oid: &ObjectId, name: &str) -> Result<Vec<u8>, Die> {
     match repo.odb.read(oid) {
         Ok(Some(raw)) => Ok(raw.data),
         Ok(None) => Err(Die::Fatal(msg::bad_file(name))),
-        Err(e) if is_invalid_type(&e) => Err(Die::Fatal(e.to_string())),
+        Err(e) if is_invalid_type(&e) => Err(Die::from_error(&e)),
         Err(e) => {
             report(&e);
             Err(Die::Fatal(msg::bad_file(name)))
@@ -548,7 +548,7 @@ fn show_typed(
         let raw = match repo.odb.read(&real) {
             Ok(Some(raw)) => raw,
             Ok(None) => return Err(Die::Fatal(msg::bad_file(name))),
-            Err(e) if is_invalid_type(&e) => return Err(Die::Fatal(e.to_string())),
+            Err(e) if is_invalid_type(&e) => return Err(Die::from_error(&e)),
             Err(e) => {
                 // git looks the object up three times before it gives up
                 // on a damaged loose copy, reporting each attempt.
@@ -947,7 +947,7 @@ fn remote_object_info(
     let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);
     let remote = remotes
         .get(remote.as_bytes(), Some(&git_dir))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let url = remote
         .fetch_url()
         .map(|u| u.to_str_lossy().into_owned())
@@ -967,7 +967,7 @@ fn remote_object_info(
         cancel: None,
         credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
-    let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
+    let fatal = |e: rgit_fetch::Error| Die::from_error(&e);
     let mut session = rgit_fetch::Session::connect(&url, &settings, "git").map_err(fatal)?;
     if session.version() != rgit_protocol::ProtocolVersion::V2 {
         // Said before the connection closes (and the server complains).
@@ -1081,7 +1081,7 @@ fn show_object(
             out.end();
             return Ok(());
         }
-        Err(e) if is_invalid_type(&e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) if is_invalid_type(&e) => return Err(Die::from_error(&e)),
         Err(e) => {
             report(&e);
             out.put(req.name);
@@ -1229,16 +1229,28 @@ fn show_object(
 /// alternates, sorted by id (with `--unordered` in pack order), without
 /// replacements.
 fn batch_all(repo: &mut Repo, opts: &BatchOptions) -> CmdResult {
+    if crate::promisor::has_remote(&repo.config) {
+        eprintln!("warning: {}", msg::PROMISOR_WARNING);
+    }
     // Every stored object is shown as it is, replace refs play no part.
     repo.no_replace();
-    let ids = if opts.unordered {
-        repo.odb.all_objects_unordered()
+    // The ids are not copied into a second vector with their headers.
+    let ids: Box<dyn Iterator<Item = (ObjectId, Option<rgit_object::ObjectHeader>)>> = if opts.unordered {
+        Box::new(
+            repo.odb
+                .all_objects_unordered()
+                .map_err(|e| Die::from_error(&e))?
+                .into_iter(),
+        )
     } else {
-        repo.odb
-            .all_object_ids()
-            .map(|ids| ids.into_iter().map(|oid| (oid, None)).collect())
-    }
-    .map_err(|e| Die::Fatal(e.to_string()))?;
+        Box::new(
+            repo.odb
+                .all_object_ids()
+                .map_err(|e| Die::from_error(&e))?
+                .into_iter()
+                .map(|oid| (oid, None)),
+        )
+    };
     let mut out = Out::new(if opts.output_nul { 0 } else { b'\n' }, opts.buffer);
     let contents = opts.kind == Batch::Contents;
     for (oid, known) in ids {

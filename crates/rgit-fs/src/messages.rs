@@ -15,7 +15,7 @@ pub const LOCK_EXISTS_HINT: &str =
     "Another git process seems to be running in this repository, or the lock file may be stale";
 
 /// The path as git prints it: `/` between the components on Windows too.
-fn shown(path: &Path) -> String {
+pub fn shown(path: &Path) -> String {
     crate::path::to_slash(path.to_path_buf())
         .display()
         .to_string()
@@ -68,6 +68,17 @@ pub fn shared_repository_owner_perms(value: &str) -> String {
 /// understood; `name` is the variable (`arg` for `git init --shared=`).
 pub fn bad_boolean(value: &str, name: &str) -> String {
     format!("bad boolean config value '{value}' for '{name}'")
+}
+
+/// The text of `ELOOP`: Git for Windows (the MinGW C library) words it
+/// differently from glibc.
+#[must_use]
+pub fn too_many_links() -> &'static str {
+    if cfg!(windows) {
+        "too many symbolic link levels"
+    } else {
+        "Too many levels of symbolic links"
+    }
 }
 
 /// The C library's text for an I/O error (`strerror`), i.e. Rust's

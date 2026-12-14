@@ -139,6 +139,7 @@ pub enum TransactionError {
         /// The name as given in the update.
         name: String,
         /// Why.
+        #[source]
         reason: LockReason,
     },
     /// A conflict with a packed reference, found after locking.
@@ -169,7 +170,7 @@ pub enum TransactionError {
     },
     /// `packed-refs` could not be locked.
     #[error("{0}")]
-    PackedLock(LockError),
+    PackedLock(#[source] LockError),
     /// Reading failed.
     #[error("{0}")]
     Read(#[from] Error),

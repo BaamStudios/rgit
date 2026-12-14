@@ -209,7 +209,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         shallow,
     };
 
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut opts = service::Options::new(vec![exe.into_os_string()]);
     opts.protocol = protocol;
     opts.stateless_rpc = stateless_rpc.get();
@@ -225,7 +225,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.namespace = ctx
         .namespace
         .clone()
-        .or_else(|| std::env::var("GIT_NAMESPACE").ok())
+        .or_else(|| crate::argv::env_string("GIT_NAMESPACE"))
         .filter(|n| !n.is_empty());
     opts.sideband_all = std::env::var("GIT_TEST_SIDEBAND_ALL")
         .ok()
@@ -246,10 +246,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let flushed = stdout.flush();
     match served {
         Ok(()) => {
-            flushed.map_err(|e| Die::Fatal(e.to_string()))?;
+            flushed.map_err(|e| Die::from_error(&e))?;
             Ok(0)
         }
         Err(service::Error::Refused(m)) => Err(Die::Error(m, 128)),
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }

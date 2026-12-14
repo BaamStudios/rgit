@@ -27,14 +27,23 @@ pub struct EarlyConfig {
 
 impl EarlyConfig {
     pub fn load(ctx: &Context) -> Result<EarlyConfig, Die> {
-        repo::check_command_line(ctx)?;
+        Self::load_with(ctx, true)
+    }
+
+    /// Like [`EarlyConfig::load`] without printing any problem.
+    pub fn load_quiet(ctx: &Context) -> Result<EarlyConfig, Die> {
+        Self::load_with(ctx, false)
+    }
+
+    fn load_with(ctx: &Context, report: bool) -> Result<EarlyConfig, Die> {
+        repo::check_command_line_with(ctx, report)?;
         let env = SystemEnv::default();
         let setup = SetupOptions::from_process().ok().and_then(|mut opts| {
             if let Some(d) = &ctx.git_dir {
-                opts.git_dir = Some(d.into());
+                opts.git_dir = Some(crate::argv::path(d).into_owned());
             }
             if let Some(w) = &ctx.work_tree {
-                opts.work_tree = Some(w.into());
+                opts.work_tree = Some(crate::argv::path(w).into_owned());
             }
             if ctx.bare {
                 opts.implicit_work_tree = false;
@@ -92,8 +101,10 @@ impl EarlyConfig {
             ),
         };
         if let Err(e) = result {
-            for (level, m) in e.report() {
-                eprintln!("{} {m}", level.prefix());
+            if report {
+                for (level, m) in e.report() {
+                    eprintln!("{} {m}", level.prefix());
+                }
             }
             return Err(Die::Exit(rgit_messages::EXIT_FATAL));
         }
@@ -139,7 +150,7 @@ pub fn lookup(config: &ConfigSet, cmd: &str) -> Result<Option<String>, Die> {
     match entry.string() {
         Ok(v) => Ok(Some(v.to_str_lossy().into_owned())),
         Err(err) => {
-            eprintln!("error: {err}");
+            eprintln!("error: {}", crate::argv::noted(&err, err.to_string()));
             Err(Die::Fatal(crate::messages::config::bad_config_line(
                 entry.line,
                 &entry.source.origin.describe(),

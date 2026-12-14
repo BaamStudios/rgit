@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockError, LockFile, LockOptions};
+use rgit_fs::{LockError, LockFile};
 use rgit_hash::ObjectId;
 use rgit_index::{AddOptions, CacheTree, Entry, Index, TreeNode};
 use rgit_object::ObjectKind;
@@ -53,7 +53,7 @@ pub fn lock_failed(e: LockError) -> Die {
     if let Some(w) = e.warning() {
         eprintln!("warning: {w}");
     }
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// Maps an engine error to git's output: `error:` lines exit with 128.
@@ -66,9 +66,9 @@ pub fn unpack_failed(e: rgit_unpack::Error) -> Die {
             Die::Exit(128)
         }
         e @ (rgit_unpack::Error::InvalidPath(_) | rgit_unpack::Error::MissingBlob(_)) => {
-            Die::Error(e.to_string(), 128)
+            Die::Error(e.to_string(), 128).noted_by(&e)
         }
-        e => Die::Fatal(e.to_string()),
+        e => Die::from_error(&e),
     }
 }
 
@@ -192,7 +192,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let mut lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let mut lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Without -m the old index does not matter (an empty file is fine).
     let (old, old_mtime) = if mode == MODE_NONE {
         let path = repo.setup.cwd.join(repo.index_path());
@@ -200,8 +200,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Ok(m) if m.len() == 0 => (Index::new(repo.hash), None),
             _ => repo.read_index()?,
         }
-    } else {
+    } else if mode == MODE_PREFIX {
         repo.read_index()?
+    } else {
+        // Unpacking keeps the sparse directory entries the trees agree with.
+        repo.read_index_sparse()?
     };
     let paths = path_options(&repo);
 
@@ -252,10 +255,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         } else {
             crate::sparse::load(&repo)
         };
+        let sparse_dirs = crate::sparse_index::sparse_dirs();
         let mut opts = Options {
             sparse: sparse_patterns.as_ref(),
             reset: mode == MODE_RESET,
             discard_unmerged: false,
+            keep_folded_directory_entries: false,
             update,
             index_only,
             show_all_errors: false,
@@ -265,7 +270,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             excludes: excludes.as_mut(),
             submodules: None,
             visible: &[],
-            sparse_dirs: &[],
+            sparse_dirs: &sparse_dirs,
         };
         let updater = if recurse {
             crate::recurse_submodules::Updater::new(&repo, super_prefix.as_deref())
@@ -299,7 +304,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             crate::sparse_index::unpacked();
         }
         if let Merge::OneWay(t) = &merge {
-            if opts.reset && check_cache_tree() {
+            if opts.reset && check_cache_tree() && !plan.index().is_sparse_index() {
                 let listed = rgit_unpack::tree_entries(repo.odb(), t).map_err(unpack_failed)?;
                 if listed.len() != plan.index().len() {
                     eprintln!("error: {}", msg::CORRUPTED_CACHE_TREE);
@@ -377,7 +382,7 @@ fn write_index(
     match output {
         Some(path) => {
             let path: PathBuf = repo.setup.cwd.join(Path::new(path));
-            crate::sparse_index::write_file(index, &path, &LockOptions::default(), &opts)
+            crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
                 .map_err(|_| fail())
         }
         None => crate::sparse_index::write_locked(index, lock, &opts).map_err(|_| fail()),
@@ -428,7 +433,7 @@ fn bind(index: &mut Index, e: Entry) -> Result<(), Die> {
         skip_path_check: true,
         ..AddOptions::default()
     };
-    index.add(e, opts).map_err(|err| Die::Fatal(err.to_string()))
+    index.add(e, opts).map_err(|err| Die::from_error(&err))
 }
 
 /// `read-tree <tree> <tree>...` without `-m`: the trees one over the other
@@ -476,7 +481,7 @@ fn read_prefix(
     dir: &str,
     paths: PathOptions,
 ) -> Result<(Index, Vec<Vec<u8>>), Die> {
-    let mut dir = dir.as_bytes().to_vec();
+    let mut dir = crate::argv::bytes(dir);
     if !dir.is_empty() && !dir.ends_with(b"/") {
         dir.push(b'/');
     }
@@ -528,7 +533,7 @@ fn check_out_new(
             Vec::new()
         } else {
             let blob = rgit_unpack::read_blob(repo.odb(), &entry.id)
-                .map_err(|e| Die::Error(e.to_string(), 128))?;
+                .map_err(|e| Die::Error(e.to_string(), 128).noted_by(&e))?;
             if entry.mode.is_file() {
                 conv.to_worktree(entry.path(), &entry.id, blob)
             } else {
@@ -588,7 +593,7 @@ fn read_plain(
     let listed = entries.len();
     let untracked = index.take_untracked_cache();
     for e in entries {
-        index.add(e, add).map_err(|err| Die::Fatal(err.to_string()))?;
+        index.add(e, add).map_err(|err| Die::from_error(&err))?;
     }
     index.set_untracked_cache(untracked);
     // git primes the cache tree from the tree object; a tree with duplicate

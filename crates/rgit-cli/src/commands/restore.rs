@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_index::Stage;
 use rgit_object::ObjectKind;
@@ -83,7 +83,7 @@ pub(crate) fn read_pathspec_file(repo: &Repo, name: &str, nul: bool) -> Result<V
         std::fs::File::open(full).and_then(|mut f| f.read_to_end(&mut data).map(|_| ()))
     };
     read.map_err(|e| Die::Fatal(rmsg::could_not_open(name, &crate::global::strerror(&e))))?;
-    rgit_pathspec::parse_pathspec_file(&data, nul).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_pathspec::parse_pathspec_file(&data, nul).map_err(|e| Die::from_error(&e))
 }
 
 /// The tree of the tree-ish `id`.
@@ -114,10 +114,35 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
         globals,
         ..Default::default()
     };
-    let ps = Pathspec::parse(specs, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let ps = Pathspec::parse(specs, &opts).map_err(|e| Die::from_error(&e))?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-    let (mut index, mtime) = repo.read_index()?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
+    // Sparse directory entries stay: they are outside the checkout, and
+    // what a pathspec names inside them is not found (as in git).
+    let (mut index, mtime) = repo.read_index_sparse()?;
+    if how.ignore_skip_worktree {
+        crate::sparse_index::expand(repo, &mut index)?;
+    } else if how.overlay && how.source.is_some() {
+        // Overlaying keeps what the source lacks, which only the files
+        // of a differing directory tell.
+        // Only a pathspec that names or reaches into a sparse directory
+        // needs the comparison (`deep/deeper1` in the cone does not).
+        let reaches = ps.is_empty()
+            || crate::sparse_index::pathspec_reaches_inside(&index, &ps)
+            || index.entries().iter().any(|e| {
+                e.mode.is_dir()
+                    && ps.matches(e.path().strip_suffix(b"/").unwrap_or(e.path()))
+            });
+        if index.is_sparse()
+            && reaches
+            && !rgit_porcelain::sparse::same_as_tree(&index, how.source, |id| repo.read_tree_data(id))
+        {
+            // git expands the index (and says so) to compare it with the
+            // source.
+            crate::sparse_index::ensure_full();
+            crate::sparse_index::expand(repo, &mut index)?;
+        }
+    }
     let ps = ps.strip_gitlink_slashes(|p| {
         index
             .entries()
@@ -162,8 +187,27 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
         meters: meters.as_ref(),
         attr_check: attrs.is_some().then_some(&attr_check as _),
     };
+    // The files of the source the pathspec can reach; not those inside
+    // the sparse directories the index keeps.
+    let sdirs: std::collections::HashSet<Vec<u8>> = index
+        .entries()
+        .iter()
+        .filter(|e| e.mode.is_dir())
+        .map(|e| e.path().to_vec())
+        .collect();
+    let plain = ps
+        .items()
+        .iter()
+        .all(|i| !i.is_exclude() && i.attr().is_none());
+    let skip = |dir: &[u8]| {
+        sdirs.contains(dir)
+            || (plain
+                && !ps.is_empty()
+                && ps.dir_interest(dir.strip_suffix(b"/").unwrap_or(dir))
+                    == rgit_pathspec::DirInterest::None)
+    };
     let source_entries = match &how.source {
-        Some(t) => rgit_unpack::tree_entries(repo.odb(), t).map_err(unpack_failed)?,
+        Some(t) => rgit_unpack::tree_entries_skipping(repo.odb(), t, &skip).map_err(unpack_failed)?,
         None => Vec::new(),
     };
     let restored =
@@ -418,7 +462,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let repo = Repo::open(ctx, Mode::Required)?;
     let objects = Objects::open(&repo.setup);
-    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    let mut revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    revs.use_commit_graph(&repo.setup);
     let staged = staged.get();
     // Without -S/-W, the work tree; -S alone restores only the index.
     let worktree = worktree.get() || !staged;

@@ -214,6 +214,12 @@ pub mod branch {
     pub fn copied_reflog(old: &str, new: &str) -> String {
         format!("Branch: copied {old} to {new}")
     }
+    pub fn unable_to_delete_old(refname: &str) -> String {
+        format!("unable to delete old {refname}")
+    }
+    pub fn unable_to_lock_for_rollback(refname: &str, reason: &str) -> String {
+        format!("unable to lock {refname} for rollback: {reason}")
+    }
     pub fn being_rebased(refname: &str, path: &str) -> String {
         format!("branch {refname} is being rebased at {path}")
     }
@@ -756,6 +762,9 @@ pub mod merge {
     pub const ALREADY_UP_TO_DATE: &str = "Already up to date.";
     /// A fast-forward (also its reflog subject).
     pub const FAST_FORWARD: &str = "Fast-forward";
+    /// A fast-forward with `-m`: no commit is made to carry the message.
+    pub const FAST_FORWARD_MESSAGE_IGNORED: &str =
+        "Fast-forward (no commit created; -m option ignored)";
     /// `--squash` leaves `HEAD` where it is.
     pub const SQUASH_NOT_UPDATING: &str = "Squash commit -- not updating HEAD";
     /// The merge stopped on conflicts.
@@ -1093,6 +1102,7 @@ pub mod signing {
         Diagnostic {
             level: Level::Fatal,
             text: format!("cannot exec '{program}': {reason}"),
+            permission_path: None,
         }
     }
 
@@ -2154,6 +2164,11 @@ pub mod add {
 /// The words of `git sparse-checkout` shared by the command line and the
 /// library.
 pub mod sparse_checkout {
+    /// `extensions.worktreeConfig` could not be written.
+    pub const SET_WORKTREE_CONFIG_FAILED: &str = "failed to set extensions.worktreeConfig setting";
+    /// The worktree configuration could not be set up.
+    pub const INIT_WORKTREE_CONFIG_FAILED: &str = "failed to initialize worktree config";
+
     pub const NOT_SPARSE: &str = "this worktree is not sparse";
     pub const NOT_SPARSE_NO_FILE: &str =
         "this worktree is not sparse (sparse-checkout file may not exist)";
@@ -2283,4 +2298,9 @@ pub mod am {
     pub fn could_not_parse(path: &str) -> String {
         format!("could not parse {path}")
     }
+}
+
+/// Fatal text when a submodule of another hash algorithm is added.
+pub fn submodule_other_hash(path: &str) -> String {
+    format!("cannot add a submodule of a different hash algorithm: cannot hash {path}")
 }

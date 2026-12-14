@@ -239,7 +239,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::load_config(ctx, &setup)?;
-    let int_config = |key: &str| config.int(key).map_err(|e| Die::Fatal(e.to_string()));
+    let int_config = |key: &str| config.int(key).map_err(|e| Die::from_error(&e));
     let midx_split_factor = int_config("repack.midxsplitfactor")?.unwrap_or(2);
     if midx_split_factor < 2 {
         return Err(Die::Fatal(msg::midx_bad_split_factor(midx_split_factor)));
@@ -300,6 +300,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None => None,
     };
     let mut opts = store::PackOptions::from_config(&config)?;
+    // `--window`, `--window-memory` and `--threads` go to the pack-objects
+    // that writes the pack.
+    if let Some(v) = window.borrow().as_deref() {
+        if let Ok(n) = rgit_config::value::parse_int(v.as_bytes(), rgit_config::value::IntWidth::I32) {
+            opts.write.window = n.max(0) as usize;
+        }
+    }
+    if let Some(v) = window_memory.borrow().as_deref() {
+        if let Ok(n) = rgit_config::value::parse_int(v.as_bytes(), rgit_config::value::IntWidth::U64) {
+            opts.write.window_memory = n.max(0) as u64;
+        }
+    }
+    if let Some(v) = threads.borrow().as_deref() {
+        if let Ok(n) = rgit_config::value::parse_int(v.as_bytes(), rgit_config::value::IntWidth::I32) {
+            opts.write.threads = n.max(0) as usize;
+        }
+    }
     opts.write.reuse_delta = !no_reuse_delta.get() && !no_reuse_object.get();
     opts.write.reuse_object = !no_reuse_object.get();
     if let Some(d) = depth.borrow().as_deref() {
@@ -320,7 +337,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let size_limit = match max_pack_size.get() {
         u64::MAX => config
             .int64("pack.packsizelimit")
-            .map_err(|e| Die::Fatal(e.to_string()))?
+            .map_err(|e| Die::from_error(&e))?
             .filter(|&v| v > 0)
             .map(|v| v as u64),
         0 => None,
@@ -522,7 +539,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let walk = &selection.walk;
     let chosen = selection.chosen();
     let promisor_name = selection.promisor_pack.clone();
-    let mut ordered = rgit_pack::write::pack_order(chosen, &selection.tag_targets(&odb));
+    let mut ordered =
+        rgit_pack::write::pack_order_tagged(chosen, &selection.tag_targets(&odb), &selection.tagged);
     if opts.write.window > 0 && opts.write.max_depth > 0 {
         crate::housekeeping::delta_attr::mark(ctx, &setup, &odb, kind, &mut ordered)?;
     }
@@ -537,7 +555,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     if islands.get() {
         opts.write.islands = super::pack_objects::delta_island_sets(&setup, &config, &odb, kind)?;
-        super::pack_objects::island_core_first(&mut ordered, opts.write.islands.as_deref());
     }
     // With --filter, pack-objects writes the pack(s) (and its bitmap).
     let filtered = !filters.is_empty() && !drop_filtered;
@@ -915,9 +932,13 @@ impl LayerPlan {
             }
             let bytes = mw::compact_bytes(kind, &layers[g.clone()]).map_err(map_err)?;
             let sum = ObjectId::from_bytes(kind, &bytes[bytes.len() - kind.byte_len()..])
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-            mw::write_file(&rgit_pack::midx::layer_path(pack_dir, &sum), &bytes)
-                .map_err(map_err)?;
+                .map_err(|e| Die::from_error(&e))?;
+            mw::write_file(
+                &rgit_pack::midx::layer_path(pack_dir, &sum),
+                &bytes,
+                config.shared_repository(),
+            )
+            .map_err(map_err)?;
             chain.push(sum);
         }
         let staying = absorbed;
@@ -954,7 +975,15 @@ impl LayerPlan {
             };
             let display = pack_dir.display().to_string();
             let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
-            let outcome = mw::write(pack_dir, &display, kind, &opts, &mut notice).map_err(map_err)?;
+            let outcome = mw::write(
+                pack_dir,
+                &display,
+                kind,
+                &opts,
+                config.shared_repository(),
+                &mut notice,
+            )
+            .map_err(map_err)?;
             chain.extend(outcome.written);
         }
         let unchanged = chain.len() == layers.len()
@@ -962,7 +991,7 @@ impl LayerPlan {
         if chain.is_empty() {
             store::remove_multi_pack_index(pack_dir);
         } else if !unchanged || !pack_dir.join(rgit_pack::midx::CHAIN_DIR).exists() {
-            mw::write_chain(pack_dir, &chain).map_err(map_err)?;
+            mw::write_chain(pack_dir, &chain, config.shared_repository()).map_err(map_err)?;
         }
         Ok(())
     }
@@ -997,6 +1026,7 @@ fn cruft_only_reachable(
     })?;
     let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
     walk.walk(&strict, false)?;
+    walk.set_tip_names(roots.names.clone());
     walk.walk(&roots.weak, true)?;
     let loose: HashSet<ObjectId> = store::loose_objects(objects_dir, kind)
         .into_iter()
@@ -1070,7 +1100,15 @@ fn write_midx_after(
     };
     let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
     let outcome =
-        rgit_pack::midx::write::write(pack_dir, &display, kind, &opts, &mut notice).map_err(|e| match e {
+        rgit_pack::midx::write::write(
+            pack_dir,
+            &display,
+            kind,
+            &opts,
+            config.shared_repository(),
+            &mut notice,
+        )
+        .map_err(|e| match e {
             rgit_pack::midx::write::WriteError::Error(m) => Die::Error(m, 255),
             rgit_pack::midx::write::WriteError::Fatal(m) => Die::Fatal(m),
         })?;

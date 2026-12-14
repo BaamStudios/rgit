@@ -15,16 +15,18 @@ struct Stderr;
 
 impl Messages for Stderr {
     fn message(&self, level: Level, text: &str) {
-        let mut err = std::io::stderr().lock();
+        let mut err = crate::argv::stderr();
         let _ = match level {
             Level::Partial => err.write_all(text.as_bytes()),
             // As git prints them: see `without_controls`.
-            Level::Fatal | Level::Error | Level::Warning => writeln!(
-                err,
-                "{}{}",
-                level.prefix(),
-                crate::argv::without_controls(text)
-            ),
+            Level::Fatal | Level::Error | Level::Warning => {
+                writeln!(
+                    err,
+                    "{}{}",
+                    level.prefix(),
+                    crate::argv::without_controls(text)
+                )
+            }
             _ => writeln!(err, "{}{text}", level.prefix()),
         };
     }
@@ -101,8 +103,7 @@ pub fn launch_editor(
     path: &std::path::Path,
     opts: &rgit_ident::editor::LaunchOptions,
 ) -> Result<(), rgit_ident::editor::EditorError> {
-    use std::io::IsTerminal;
-    let mut stderr = std::io::stderr();
+    let mut stderr = crate::argv::stderr();
     let hint = (opts.hint && stderr.is_terminal()).then_some(&mut stderr as &mut dyn Write);
     rgit_ident::editor::launch_with_term(
         editor,

@@ -71,7 +71,7 @@ pub use alternates::{
 };
 pub use db::{
     LargeObjectOptions, MAX_REPLACE_DEPTH, ObjectDatabase, PrefixMatch, ReadObjectError,
-    ReplaceLoader, follow_replacements, referenced_ids,
+    ReplaceLoader, apply_pack_window_config, follow_replacements, referenced_ids,
 };
 pub use dirs::{ALTERNATE_OBJECT_DIRECTORIES_ENV, OBJECT_DIRECTORY_ENV, ObjectDirs};
 pub use error::Error;

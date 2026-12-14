@@ -92,7 +92,7 @@ pub fn write_for_pack(
     progress: bool,
 ) -> Result<(), Die> {
     let hash = setup.format.object_format;
-    let pack = Pack::open(idx, hash).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pack = Pack::open(idx, hash).map_err(|e| Die::from_error(&e))?;
     let preferred = preferred_tips(setup, config);
     let opts = options(config);
     let previous = idx
@@ -114,7 +114,7 @@ pub fn write_for_pack(
             eprintln!("warning: {}", msg::no_full_closure(&id.to_hex()));
             return Err(Die::Fatal(msg::FAILED_TO_WRITE.into()));
         }
-        Err(e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) => return Err(Die::from_error(&e)),
     };
     if progress {
         let n = written.selected as u64;
@@ -142,7 +142,11 @@ pub fn write_for_pack(
         true,
     );
     trace_pseudo_merges(&written);
-    write_file(&idx.with_extension("bitmap"), &written.bytes)
+    write_file(
+        &idx.with_extension("bitmap"),
+        &written.bytes,
+        config.shared_repository(),
+    )
 }
 
 /// The `bitmapPseudoMerge.<name>.*` groups with the commits their patterns
@@ -225,6 +229,12 @@ pub fn pseudo_input(
             };
             subgroups[i].push(commit);
         }
+        // git keeps the subgroups in a string map and visits them in the
+        // order of its buckets.
+        let order = rgit_pack::bitmap::pseudo::string_map_order(&keys);
+        let mut slots: Vec<Option<Vec<ObjectId>>> = subgroups.into_iter().map(Some).collect();
+        let subgroups: Vec<Vec<ObjectId>> =
+            order.into_iter().filter_map(|i| slots[i].take()).collect();
         input.groups.push(rgit_pack::bitmap::pseudo::Group {
             decay: float("decay", 1.0).max(0.0),
             sample_rate: float("samplerate", 1.0).clamp(0.0, 1.0),
@@ -262,31 +272,16 @@ fn trace_pseudo_merges(written: &bw::Written) {
 }
 
 /// Write `bytes` to `path` through a temporary file, read-only.
-pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Die> {
+pub fn write_file(path: &Path, bytes: &[u8], shared: rgit_fs::SharedRepository) -> Result<(), Die> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let tmp = dir.join(format!("tmp_bitmap_{}", std::process::id()));
     let fail = |e: std::io::Error| Die::Fatal(format!("unable to write '{}': {e}", path.display()));
     std::fs::write(&tmp, bytes).map_err(fail)?;
-    set_read_only(&tmp);
+    let _ = rgit_fs::make_read_only(&tmp, shared);
     rgit_fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         fail(e)
     })
-}
-
-#[cfg(unix)]
-fn set_read_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444));
-}
-
-#[cfg(not(unix))]
-fn set_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut p = meta.permissions();
-        p.set_readonly(true);
-        let _ = std::fs::set_permissions(path, p);
-    }
 }
 
 /// Print the errors of a bitmap that could not be loaded.
@@ -635,9 +630,7 @@ pub fn write_for_midx(
                 .cloned()
                 .flatten()
                 .ok_or_else(|| Die::Fatal(format!("could not load pack {pid}")))?;
-            let (kind, _) = pack
-                .object_info(off)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+            let (kind, _) = pack.object_info(off).map_err(|e| Die::from_error(&e))?;
             if li == last && kind == rgit_object::ObjectKind::Commit {
                 commits_in.insert(id);
             }
@@ -708,7 +701,11 @@ pub fn write_for_midx(
                     let listed = rgit_pack::midx::read_chain_file(pack_dir, hash)
                         .is_some_and(|l| l.last() == Some(&c.layer));
                     if listed && !c.base.is_empty() {
-                        let _ = rgit_pack::midx::write::write_chain(pack_dir, c.base);
+                        let _ = rgit_pack::midx::write::write_chain(
+                            pack_dir,
+                            c.base,
+                            config.shared_repository(),
+                        );
                     } else if listed {
                         let _ = std::fs::remove_file(chain_dir.join(rgit_pack::midx::CHAIN_FILE));
                     }
@@ -718,7 +715,7 @@ pub fn write_for_midx(
             let _ = std::fs::remove_file(rgit_pack::bitmap::midx_rev_path(out_dir, &midx_sum));
             return Err(Die::Error(msg::MIDX_WRITE_FAILED.into(), 255));
         }
-        Err(e) => return Err(Die::Fatal(e.to_string())),
+        Err(e) => return Err(Die::from_error(&e)),
     };
     if opts.lookup_table {
         let _r = rgit_trace::trace2::region("pack-bitmap-write", "writing_lookup_table", true);
@@ -727,6 +724,7 @@ pub fn write_for_midx(
     write_file(
         &rgit_pack::bitmap::midx_bitmap_path(out_dir, &midx_sum),
         &written.bytes,
+        config.shared_repository(),
     )
 }
 
@@ -775,6 +773,9 @@ pub struct Reused {
     pub ids: HashSet<ObjectId>,
     /// The packs they come from.
     pub packs: usize,
+    /// The objects in bitmap order (the order they are copied in), each
+    /// with the uid of the pack it is copied from.
+    pub order: Vec<(ObjectId, u64)>,
 }
 
 /// Which of `objects` git sends verbatim from the bitmapped packs: those
@@ -842,14 +843,20 @@ pub fn reusable(
             memo.insert(c, verdict);
         }
     }
+    let mut order: Vec<(usize, ObjectId, u64)> = Vec::new();
     for o in objects {
         if memo.get(&o.id) == Some(&true) {
             if let Some((p, _)) = candidate(&o.id) {
                 packs.insert(p.uid());
+                if let Some(bit) = index.position(&o.id) {
+                    order.push((bit, o.id, p.uid()));
+                }
             }
             out.ids.insert(o.id);
         }
     }
+    order.sort_by_key(|o| o.0);
+    out.order = order.into_iter().map(|(_, id, uid)| (id, uid)).collect();
     out.packs = packs.len();
     out
 }

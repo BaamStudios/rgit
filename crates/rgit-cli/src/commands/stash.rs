@@ -145,8 +145,11 @@ pub(crate) struct Head {
     pub(crate) branch: String,
 }
 
+/// The repository; every subcommand needs a work tree.
 fn open(ctx: &Context) -> Result<Repo, Die> {
-    Repo::open(ctx, Mode::Required)
+    let repo = Repo::open(ctx, Mode::Required)?;
+    repo.setup.require_work_tree().map_err(crate::repo::die)?;
+    Ok(repo)
 }
 
 fn head(repo: &mut Repo) -> Option<Head> {
@@ -213,7 +216,7 @@ fn write_commit(
     if !new.conforms() {
         eprintln!("{}", rgit_commit::messages::NOT_UTF8_WARNING);
     }
-    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::from_error(&e))
 }
 
 /// Refreshes the stat data of the index and writes it back, as git does
@@ -233,11 +236,11 @@ fn refresh(repo: &Repo, strict: bool) -> Result<(), ()> {
     let lock = match rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options()) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
             return Err(());
         }
     };
-    let Ok((mut index, mtime)) = repo.read_index() else {
+    let Ok((mut index, mtime)) = repo.read_index_sparse() else {
         return Err(());
     };
     if strict && index.has_conflicts() {
@@ -487,7 +490,7 @@ fn clear(ctx: &mut Context, args: &[String]) -> CmdResult {
         let mut tx = Transaction::new(&store);
         tx.push(RefUpdate::delete(STASH_REF, repo.hash, None))
             .and_then(|()| tx.commit(&mut hooks))
-            .map_err(|e| Die::Error(e.to_string(), 1))?;
+            .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e))?;
     }
     let _ = reflogs(&repo).delete(STASH_REF);
     Ok(0)
@@ -783,8 +786,8 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
     let tmp = child::TempIndex::new(&repo, "stash-show-index");
     match index {
         Some(index) => {
-            crate::sparse_index::write_file(&index, &tmp.path, &rgit_fs::LockOptions::default(), &Default::default())
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+            crate::sparse_index::write_file(&index, &tmp.path, &repo.index_lock_options(), &Default::default())
+                .map_err(|e| Die::from_error(&e))?;
             argv.push("--cached".to_owned());
             argv.push(if untracked == Untracked::Only {
                 ObjectId::empty_tree(repo.hash).to_hex()
@@ -807,7 +810,7 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
         // An option `diff` does not know: the usage of `stash show`.
         eprint!("{}", show_usage());
     } else {
-        let mut e = std::io::stderr().lock();
+        let mut e = crate::argv::stderr();
         let _ = e.write_all(&err);
     }
     Ok(code)

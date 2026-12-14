@@ -972,7 +972,7 @@ pub fn serialize(
     entries: &[Selected],
     entry_pos: &dyn Fn(&ObjectId) -> u32,
     name_hashes: &[u32],
-    pseudo_merges: &[(Bitmap, Bitmap)],
+    pseudo_merges: &[(Bitmap, Bitmap, Vec<usize>)],
     opts: Options,
 ) -> Vec<u8> {
     let index_pos = objs.index_pos;
@@ -1327,10 +1327,13 @@ fn write_bitmap_releasing<S: ObjectSource + Sync + ?Sized>(
     let mut merges = Vec::with_capacity(groups.len());
     for commits in &groups {
         let mut cb = Bitmap::new();
+        // The commit bits as listed, a commit once per reference.
+        let mut occurrences = Vec::with_capacity(commits.len());
         let mut starts = Vec::with_capacity(commits.len());
         for c in commits {
             if let Some(b) = bit_of(c) {
                 cb.set(b);
+                occurrences.push(b);
             }
             starts.push((*c, ObjectKind::Commit));
         }
@@ -1343,7 +1346,7 @@ fn write_bitmap_releasing<S: ObjectSource + Sync + ?Sized>(
         )?;
         cb.trim();
         ob.trim();
-        merges.push((cb, ob));
+        merges.push((cb, ob, occurrences));
     }
     let entry_pos = |id: &ObjectId| bit_of(id).map_or(0, |b| objs.index_pos[b]);
     let bytes = serialize(hash, objs, &entries, &entry_pos, &hashes, &merges, opts);

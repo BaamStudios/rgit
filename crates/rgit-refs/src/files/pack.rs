@@ -52,9 +52,8 @@ impl FilesStore {
                 crate::messages::cannot_write_packed_refs(crate::messages::QUARANTINE),
             ));
         }
-        let opts = LockOptions::new()
+        let opts = LockOptions::new(self.options.shared)
             .timeout(self.options.packed_refs_timeout)
-            .shared(self.options.shared)
             .fsync(self.options.fsync);
         let mut lock = LockFile::acquire(self.packed_refs_path(), &opts)
             .map_err(TransactionError::PackedLock)?;
@@ -100,10 +99,9 @@ impl FilesStore {
         if !prune {
             return Ok(());
         }
-        let ref_opts = LockOptions::new()
+        let ref_opts = LockOptions::new(self.options.shared)
             .timeout(self.options.ref_lock_timeout)
-            .follow_symlinks(false)
-            .shared(self.options.shared);
+            .follow_symlinks(false);
         for (name, oid) in moved {
             let file = self.ref_path(&name);
             let Ok(ref_lock) = LockFile::acquire(&file, &ref_opts) else {

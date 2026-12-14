@@ -144,10 +144,7 @@ impl Repository {
         }
         let described = rgit_pack::write::describe(odb, self.object_format(), &ids)
             .map_err(|e| maintenance(e.to_string()))?;
-        let ordered = rgit_pack::write::pack_order(
-            &described,
-            &rgit_pack::write::tag_targets(odb, &described),
-        );
+        let ordered = pm::reach::git_pack_order(odb, &described);
         let pack_dir = self.objects_dir().join("pack");
         let (dir, name) = match prefix {
             Some(p) => (
@@ -263,6 +260,7 @@ impl Repository {
             &pack_dir.display().to_string(),
             self.object_format(),
             &opts,
+            self.repo.shared(),
             &mut notice,
         );
         self.push_diagnostics(notes);
@@ -310,7 +308,15 @@ impl Repository {
         if let Some(chain) = open()? {
             let mut notice =
                 |n: rgit_pack::Notice<'_>| notes.push(crate::maintenance::notice_diagnostic(&n));
-            let r = pm::midx::expire(&pack_dir, &display, kind, chain.tip(), &meters, &mut notice);
+            let r = pm::midx::expire(
+                &pack_dir,
+                &display,
+                kind,
+                chain.tip(),
+                self.repo.shared(),
+                &meters,
+                &mut notice,
+            );
             r.map_err(|e| maintenance(e.to_string()))?;
         }
         self.push_diagnostics(std::mem::take(&mut notes));
@@ -340,7 +346,14 @@ impl Repository {
         };
         let mut notice =
             |n: rgit_pack::Notice<'_>| notes.push(crate::maintenance::notice_diagnostic(&n));
-        let r = rgit_pack::midx::write::write(&pack_dir, &display, kind, &opts, &mut notice);
+        let r = rgit_pack::midx::write::write(
+            &pack_dir,
+            &display,
+            kind,
+            &opts,
+            self.repo.shared(),
+            &mut notice,
+        );
         self.push_diagnostics(notes);
         r.map_err(|e| maintenance(e.to_string()))?;
         self.repo.local_packs().rescan();

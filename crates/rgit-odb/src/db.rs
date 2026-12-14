@@ -68,6 +68,7 @@ impl LargeObjectOptions {
         if let Some(v) = config.ulong("core.bigFileThreshold").map_err(cfg)? {
             o.big_file_threshold = v;
         }
+        let _ = apply_pack_window_config(config).map_err(cfg)?;
         for key in ["pack.compression", "core.compression"] {
             if let Some(v) = config.int(key).map_err(cfg)? {
                 o.pack_compression = match v {
@@ -83,6 +84,18 @@ impl LargeObjectOptions {
         }
         Ok(o)
     }
+}
+
+/// Apply `core.packedGitWindowSize` and `core.packedGitLimit` of `config`
+/// to the packs this process maps (see [`rgit_pack::set_window_policy`]).
+/// Whether one of them is set.
+pub fn apply_pack_window_config(config: &ConfigSet) -> Result<bool, rgit_config::ValueError> {
+    let window = config.ulong("core.packedGitWindowSize")?;
+    let limit = config.ulong("core.packedGitLimit")?;
+    if window.is_some() || limit.is_some() {
+        rgit_pack::set_window_policy(window.unwrap_or(0), limit.unwrap_or(0));
+    }
+    Ok(window.is_some() || limit.is_some())
 }
 
 /// Reads objects from a list of stores and writes new ones as loose objects.
@@ -128,6 +141,49 @@ pub struct ObjectDatabase {
     alternate_packs: Vec<Arc<PackStore>>,
     promisor: std::sync::OnceLock<HashSet<ObjectId>>,
     replace: Option<Replacements>,
+    /// Small trees and commits read lately (a run that picks many
+    /// commits reads the same few trees again and again).
+    small: Mutex<SmallCache>,
+}
+
+/// Objects of at most this many bytes (trees and commits) are kept for
+/// reading again.
+const SMALL_OBJECT_MAX: usize = 32 * 1024;
+/// The cache of [`SMALL_OBJECT_MAX`] objects holds at most this many bytes.
+const SMALL_CACHE_MAX: usize = 1024 * 1024;
+
+/// A first-in first-out cache of small objects.
+#[derive(Default)]
+struct SmallCache {
+    map: HashMap<ObjectId, RawObject>,
+    order: std::collections::VecDeque<ObjectId>,
+    bytes: usize,
+}
+
+impl SmallCache {
+    fn get(&self, oid: &ObjectId) -> Option<RawObject> {
+        self.map.get(oid).cloned()
+    }
+
+    fn put(&mut self, oid: &ObjectId, raw: &RawObject) {
+        if raw.data.len() > SMALL_OBJECT_MAX
+            || !matches!(raw.kind, ObjectKind::Tree | ObjectKind::Commit)
+            || self.map.contains_key(oid)
+        {
+            return;
+        }
+        while self.bytes + raw.data.len() > SMALL_CACHE_MAX {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.map.remove(&old) {
+                self.bytes -= gone.data.len();
+            }
+        }
+        self.bytes += raw.data.len();
+        self.order.push_back(*oid);
+        self.map.insert(*oid, raw.clone());
+    }
 }
 
 /// Replacements are followed at most this many times; an object whose
@@ -181,6 +237,7 @@ impl ObjectDatabase {
             alternate_packs: Vec::new(),
             promisor: std::sync::OnceLock::new(),
             replace: None,
+            small: Mutex::new(SmallCache::default()),
         }
     }
 
@@ -209,22 +266,48 @@ impl ObjectDatabase {
         options: LooseOptions,
         dirs: &ObjectDirs,
     ) -> ObjectDatabase {
+        ObjectDatabase::open_with_packs_reusing(objects_dir, hash, options, dirs, &|_| None)
+    }
+
+    /// [`ObjectDatabase::open_with_packs`], taking the pack set of a
+    /// `pack` directory from `reuse` where it has one (a program that
+    /// opens the same repository twice then maps each pack once).
+    pub fn open_with_packs_reusing(
+        objects_dir: impl Into<PathBuf>,
+        hash: HashKind,
+        options: LooseOptions,
+        dirs: &ObjectDirs,
+        reuse: &dyn Fn(&std::path::Path) -> Option<Arc<rgit_pack::PackSet>>,
+    ) -> ObjectDatabase {
         let objects_dir = objects_dir.into();
         let mut db = ObjectDatabase::open(&objects_dir, hash, options.clone());
         db.dirs = dirs.clone();
-        let packs = Arc::new(PackStore::open(
-            rgit_fs::path::join(&objects_dir, "pack"),
-            hash,
-        ));
+        let open = |pack_dir: PathBuf| {
+            Arc::new(match reuse(&pack_dir) {
+                Some(set) => PackStore::from_set(set),
+                None => PackStore::open(pack_dir, hash),
+            })
+        };
+        let packs = open(rgit_fs::path::join(&objects_dir, "pack"));
         db.push_store(packs.clone());
         db.packs = Some(packs);
         for alt in alternates::resolve(&objects_dir, dirs) {
             db.push_store(Arc::new(LooseStore::new(&alt, hash, options.clone())));
-            let packs = Arc::new(PackStore::open(rgit_fs::path::join(&alt, "pack"), hash));
+            let packs = open(rgit_fs::path::join(&alt, "pack"));
             db.alternate_packs.push(packs.clone());
             db.push_store(packs);
         }
         db
+    }
+
+    /// The pack sets of the database (its own directory first, then
+    /// those of alternates), for [`ObjectDatabase::open_with_packs_reusing`].
+    pub fn pack_sets(&self) -> Vec<Arc<rgit_pack::PackSet>> {
+        self.packs
+            .iter()
+            .chain(&self.alternate_packs)
+            .map(|p| p.set().clone())
+            .collect()
     }
 
     /// [`ObjectDatabase::open_with_packs`], with the multi-pack index of
@@ -322,6 +405,12 @@ impl ObjectDatabase {
         if let Some(packs) = &self.packs {
             packs.set_cache_limit(limit);
         }
+    }
+
+    /// The limit of the delta base caches of the packs of the main
+    /// `objects` directory (`core.deltaBaseCacheLimit`).
+    pub fn delta_base_cache_limit(&self) -> usize {
+        self.packs.as_ref().map_or(0, |packs| packs.cache_limit())
     }
 
     /// The packs of the main `objects` directory, if the database was
@@ -701,6 +790,19 @@ impl ObjectDatabase {
     /// [`ObjectDatabase::read_unreplaced`] without asking a promisor
     /// remote.
     pub fn read_here(&self, oid: &ObjectId) -> Result<Option<RawObject>, Error> {
+        if let Some(raw) = self.small.lock().ok().and_then(|c| c.get(oid)) {
+            return Ok(Some(raw));
+        }
+        let found = self.read_stores(oid);
+        if let Ok(Some(raw)) = &found
+            && let Ok(mut cache) = self.small.lock()
+        {
+            cache.put(oid, raw);
+        }
+        found
+    }
+
+    fn read_stores(&self, oid: &ObjectId) -> Result<Option<RawObject>, Error> {
         self.settle(oid);
         let found = self.first_in_stores(oid, true, |s, r| {
             // A delta base that is corrupt in this store may have a good
@@ -812,6 +914,9 @@ impl ObjectDatabase {
     pub fn all_object_ids(&self) -> Result<Vec<ObjectId>, Error> {
         self.settle_all();
         let mut all = Vec::new();
+        // Room for all of them at once, not a doubling vector (which
+        // costs up to twice the size while it grows).
+        all.reserve_exact(self.stores.iter().map(|s| s.object_count_hint()).sum());
         for store in &self.stores {
             store.for_each_object(&mut |oid| all.push(oid))?;
         }
@@ -966,6 +1071,7 @@ impl ObjectDatabase {
                 BulkOptions {
                     compression: self.large.pack_compression,
                     size_limit: self.large.pack_size_limit,
+                    shared: self.loose.shared(),
                 },
             )
         });
@@ -1029,10 +1135,10 @@ impl Drop for ObjectDatabase {
 #[derive(Debug, thiserror::Error)]
 pub enum ReadObjectError {
     /// Reading failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Odb(#[from] Error),
     /// The object does not parse.
-    #[error(transparent)]
+    #[error("{0}")]
     Parse(#[from] rgit_object::Error),
 }
 
@@ -1071,6 +1177,10 @@ impl rgit_pack::write::ObjectSource for ObjectDatabase {
 impl rgit_pack::index_pack::ObjectDb for ObjectDatabase {
     fn contains(&self, id: &ObjectId) -> bool {
         id.kind() == self.hash && ObjectDatabase::contains(self, id)
+    }
+
+    fn contains_cached(&self, id: &ObjectId) -> bool {
+        id.kind() == self.hash && ObjectDatabase::contains_cached(self, id)
     }
 
     /// Thin pack bases missing in a partial clone are fetched from a

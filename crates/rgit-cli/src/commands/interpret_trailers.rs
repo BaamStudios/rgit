@@ -110,7 +110,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                         (true, _) | (_, None) => s.trailers.clear(),
                         (false, Some(v)) => {
                             let t = NewTrailer {
-                                text: v.into(),
+                                text: crate::argv::bytes(v).into(),
                                 where_: s.where_,
                                 if_exists: s.if_exists,
                                 if_missing: s.if_missing,

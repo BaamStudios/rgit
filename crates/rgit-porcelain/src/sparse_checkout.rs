@@ -29,6 +29,7 @@ use rgit_index::{Index, Stage};
 use rgit_worktree::ignore::Excludes;
 use rgit_worktree::sparse::{self, DirMatch, Sparse};
 
+use crate::Diagnostic;
 use crate::messages::sparse_checkout as msg;
 
 /// The patterns of a new sparse checkout (`init`, `set` without
@@ -44,7 +45,12 @@ fn lossy(b: &[u8]) -> String {
 ///
 /// # Errors
 /// The file cannot be written (the message of the configuration code).
-pub fn config_set(path: &Path, key: &str, value: Option<&str>) -> Result<(), String> {
+pub fn config_set(
+    path: &Path,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
     let req = SetRequest {
         key: key.as_bytes(),
         value: value.map(str::as_bytes),
@@ -52,10 +58,29 @@ pub fn config_set(path: &Path, key: &str, value: Option<&str>) -> Result<(), Str
         all: false,
         comment: None,
     };
-    match rgit_config::write::set_in_file(path, &LockOptions::default(), &req) {
+    match rgit_config::write::set_in_file(path, &LockOptions::new(shared), &req) {
         Ok(()) => Ok(()),
         Err(e) if matches!(e.edit_error(), Some(rgit_config::EditError::NothingToUnset)) => Ok(()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Why [`worktree_config`] or [`write_config`] failed.
+#[derive(Debug)]
+pub struct ConfigError {
+    /// What git prints before it gives up (`error:` lines).
+    pub diagnostics: Vec<Diagnostic>,
+    /// A fatal message to follow them; without one the command ends with
+    /// exit code 1.
+    pub fatal: Option<String>,
+}
+
+impl From<String> for ConfigError {
+    fn from(m: String) -> Self {
+        ConfigError {
+            diagnostics: Vec::new(),
+            fatal: Some(m),
+        }
     }
 }
 
@@ -69,18 +94,39 @@ pub fn worktree_config(
     common: &Path,
     git_dir: &Path,
     config: &ConfigSet,
-) -> Result<PathBuf, String> {
+    shared: rgit_fs::SharedRepository,
+) -> Result<PathBuf, ConfigError> {
     let on = config
         .bool("extensions.worktreeconfig")
         .ok()
         .flatten()
         .unwrap_or(false);
     if !on {
-        config_set(
+        let req = SetRequest {
+            key: b"extensions.worktreeConfig",
+            value: Some(b"true"),
+            pattern: &ValuePattern::Any,
+            all: false,
+            comment: None,
+        };
+        if let Err(e) = rgit_config::write::set_in_file(
             &common.join_git("config"),
-            "extensions.worktreeConfig",
-            Some("true"),
-        )?;
+            &LockOptions::new(shared),
+            &req,
+        ) {
+            let mut diagnostics = Diagnostic::permission_notes(&e);
+            diagnostics.extend(e.report().into_iter().map(|(_, m)| Diagnostic::error(m)));
+            diagnostics.push(Diagnostic::error(
+                crate::messages::sparse_checkout::SET_WORKTREE_CONFIG_FAILED,
+            ));
+            diagnostics.push(Diagnostic::error(
+                crate::messages::sparse_checkout::INIT_WORKTREE_CONFIG_FAILED,
+            ));
+            return Err(ConfigError {
+                diagnostics,
+                fatal: None,
+            });
+        }
     }
     Ok(git_dir.join_git("config.worktree"))
 }
@@ -95,16 +141,17 @@ pub fn write_config(
     common: &Path,
     git_dir: &Path,
     config: &ConfigSet,
+    shared: rgit_fs::SharedRepository,
     enabled: bool,
     cone: bool,
     sparse_index: Option<bool>,
-) -> Result<(), String> {
-    let path = worktree_config(common, git_dir, config)?;
+) -> Result<(), ConfigError> {
+    let path = worktree_config(common, git_dir, config, shared)?;
     let b = |v: bool| if v { "true" } else { "false" };
-    config_set(&path, "core.sparseCheckout", Some(b(enabled)))?;
-    config_set(&path, "core.sparseCheckoutCone", Some(b(cone)))?;
+    config_set(&path, shared, "core.sparseCheckout", Some(b(enabled)))?;
+    config_set(&path, shared, "core.sparseCheckoutCone", Some(b(cone)))?;
     if let Some(si) = sparse_index {
-        config_set(&path, "index.sparse", Some(b(si)))?;
+        config_set(&path, shared, "index.sparse", Some(b(si)))?;
     }
     Ok(())
 }
@@ -201,20 +248,6 @@ pub fn cone_dir(prefix: &[u8], arg: &[u8]) -> Vec<u8> {
     parts.join(&b'/')
 }
 
-/// With `core.ignoreCase`, the spelling of `dir` the index uses.
-#[must_use]
-pub fn index_case(index: &Index, dir: &[u8]) -> Vec<u8> {
-    let mut below = dir.to_ascii_lowercase();
-    below.push(b'/');
-    for e in index.entries() {
-        let p = e.path();
-        if p.len() > below.len() && p[..below.len()].eq_ignore_ascii_case(&below) {
-            return p[..dir.len()].to_vec();
-        }
-    }
-    dir.to_vec()
-}
-
 /// How [`new_patterns`] builds the pattern file.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Change<'a> {
@@ -226,9 +259,6 @@ pub struct Change<'a> {
     /// `--skip-checks`: cone directories are not checked against the
     /// index, non-cone patterns get no warnings.
     pub skip_checks: bool,
-    /// `core.ignoreCase`: cone directories take the spelling of the
-    /// index.
-    pub ignore_case: bool,
     /// Where the command runs, relative to the top with a trailing slash
     /// (empty at the top).
     pub prefix: &'a [u8],
@@ -274,15 +304,15 @@ pub fn new_patterns(
     if change.cone {
         let mut dirs: Vec<Vec<u8>> = Vec::with_capacity(args.len());
         for a in args {
-            let mut d = cone_dir(change.prefix, a);
-            if !change.skip_checks {
-                if index.get(&d, Stage::MERGED).is_some() || !index.entries_for_path(&d).is_empty()
-                {
-                    return Err(PatternError::NotADirectory(lossy(a)));
-                }
-                if change.ignore_case {
-                    d = index_case(index, &d);
-                }
+            // The directory stays as typed: with `core.ignoreCase` the
+            // patterns are matched without regard to case, git does not
+            // rewrite them to the spelling of the index.
+            let d = cone_dir(change.prefix, a);
+            if !change.skip_checks
+                && (index.get(&d, Stage::MERGED).is_some()
+                    || !index.entries_for_path(&d).is_empty())
+            {
+                return Err(PatternError::NotADirectory(lossy(a)));
             }
             dirs.push(d);
         }

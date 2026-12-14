@@ -165,7 +165,7 @@ fn refresh(
         }
         if e.mode.is_gitlink() {
             let dir = os_path(work_tree, e.path());
-            if repository::submodule_head(&dir, repo.hash).is_some_and(|h| h != e.id) {
+            if repository::submodule_head_or_other(&dir, repo.hash).is_some_and(|h| h != e.id) {
                 line(b'M', e.path());
             }
             continue;
@@ -249,15 +249,15 @@ fn split_args(repo: &Repo, revs: &Revs, args: &[String]) -> Result<Args, Die> {
 fn write_index(repo: &Repo, index: &Index) -> Result<(), Die> {
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, index)?;
-    match crate::sparse_index::write_file(index, &path, &rgit_fs::LockOptions::default(), &opts) {
+    match crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts) {
         Ok(()) => Ok(()),
         Err(rgit_index::WriteError::Lock(e)) => {
             if let Some(w) = e.warning() {
                 eprintln!("warning: {w}");
             }
-            Err(Die::Fatal(e.to_string()))
+            Err(Die::from_error(&e))
         }
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }
 
@@ -400,7 +400,8 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
     crate::recurse_submodules::declare(recurse.get());
 
     let repo = Repo::open(ctx, Mode::Required)?;
-    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    let mut revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    revs.use_commit_graph(&repo.setup);
     let mut split = split_args(&repo, &revs, &args)?;
     if patch.get() {
         return reset_patch(
@@ -432,7 +433,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
             })?
         };
         let items = rgit_pathspec::parse_pathspec_file(&data, file_nul.get())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         split.paths = items
             .into_iter()
             .map(|p| String::from_utf8_lossy(&p).into_owned())
@@ -507,7 +508,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
     // conflicted `checkout -m`).
     if mode == SOFT
         && (repo.setup.git_dir.join("MERGE_HEAD").exists()
-            || repo.read_index()?.0.has_conflicts())
+            || repo.read_index_sparse()?.0.has_conflicts())
     {
         return Err(Die::Fatal(msg::SOFT_IN_MERGE.to_owned()));
     }
@@ -536,7 +537,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
                 ..Default::default()
             };
             let ps =
-                Pathspec::parse(&split.paths, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+                Pathspec::parse(&split.paths, &opts).map_err(|e| Die::from_error(&e))?;
             Some(ps.strip_gitlink_slashes(|p| {
                 index
                     .entries()
@@ -608,14 +609,22 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
         let mut tx = Transaction::new(&store);
         tx.push(update)
             .and_then(|()| tx.commit(&mut hooks))
-            .map_err(|e| Die::Error(e.to_string(), 1))?;
+            .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e))?;
     }
-    let message = reflog.map_or_else(|| msg::moving_to(&rev_name), str::to_owned);
+    // A reflog action in the environment (a script that calls reset) is
+    // named in the message instead of the target.
+    let message = reflog.map_or_else(
+        || match crate::argv::env_string("GIT_REFLOG_ACTION") {
+            Some(action) => format!("{action}: updating HEAD"),
+            None => msg::moving_to(&rev_name),
+        },
+        str::to_owned,
+    );
     let update = RefUpdate::update("HEAD", commit, head).message(message);
     let mut tx = Transaction::new(&store);
     tx.push(update)
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Error(e.to_string(), 1))?;
+        .map_err(|e| Die::Error(e.to_string(), 1).noted_by(&e))?;
     remove_branch_state(&repo.setup.git_dir, repo.hash);
     save_merge_autostash(ctx, &repo.setup.git_dir)?;
     if mode == HARD && !quiet {
@@ -646,12 +655,12 @@ fn reset_worktree(
     rev: &str,
 ) -> Result<(), Die> {
     use crate::commands::read_tree::{lock_failed, path_options, unpack_failed};
-    use rgit_fs::{LockFile, LockOptions};
+    use rgit_fs::LockFile;
     use rgit_unpack::{Merge, Options, Worktree};
 
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Unpacking keeps sparse directory entries the trees agree with.
     let (index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;

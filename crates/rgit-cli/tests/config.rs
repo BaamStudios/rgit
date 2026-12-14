@@ -713,3 +713,35 @@ fn config_env_key_with_equals() {
         ],
     );
 }
+
+/// An empty `HOME` is a home directory (the root): `~/x` is `/x` and the
+/// global file is `/.gitconfig`; only an unset `HOME` is "not set".
+#[test]
+fn empty_home_is_the_root() {
+    let mut fx = fixture().git(["init", "-q"]);
+    if fx.is_skipped() {
+        return;
+    }
+    for (args, env) in [
+        (
+            &["config", "--global", "--show-origin", "-l"][..],
+            vec![("HOME", ""), ("XDG_CONFIG_HOME", "")],
+        ),
+        (&["config", "--global", "x.y"][..], vec![("HOME", "")]),
+        (
+            &["-c", "x.p=~/foo", "config", "--type=path", "x.p"][..],
+            vec![("HOME", "")],
+        ),
+        (
+            &["-c", "x.p=~/foo", "config", "--type=path", "x.p"][..],
+            vec![("HOME", "/h")],
+        ),
+    ] {
+        let mut c = fx.compare(args);
+        for (k, v) in env {
+            c = c.env(k, v);
+        }
+        c.checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+            .run();
+    }
+}

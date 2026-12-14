@@ -86,6 +86,16 @@ done
 log "llvm-profdata: $profdata (LLVM $rustc_major)"
 
 base_flags=${RUSTFLAGS:-}
+# RGIT_NO_PIE=1 links a position-dependent executable: no dynamic relocations
+# to apply at start (about 1 MB less resident memory in short commands) and
+# no ASLR for the executable's own image. The flags then go to the target
+# only (--target), as proc macros cannot be built that way.
+tgt_args=() tgt_dir=release
+if [[ ${RGIT_NO_PIE:-} == 1 ]]; then
+    base_flags+=" -Crelocation-model=static -Clink-arg=-no-pie"
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    tgt_args=(--target "$host") tgt_dir=$host/release
+fi
 [[ -n $target_cpu ]] && base_flags+=" -Ctarget-cpu=$target_cpu"
 prof=$work/profiles
 rm -rf "$prof"
@@ -94,14 +104,18 @@ mkdir -p "$prof"
 # ------------------------------------------------------------ 1. instrumented
 
 log "instrumented build (target/pgo-gen)"
-(cd "$root" && RUSTFLAGS="$base_flags -Cprofile-generate=$prof" \
-    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-gen)
+(cd "$root" && RUSTFLAGS="$base_flags --cfg rgit_pgo -Cprofile-generate=$prof" \
+    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-gen "${tgt_args[@]}")
 # rgit dispatches on argv[0]: the training binary must be called `rgit`.
 mkdir -p "$work/bin"
-ln -sf "$root/target/pgo-gen/release/rgit" "$work/bin/rgit"
+ln -sf "$root/target/pgo-gen/$tgt_dir/rgit" "$work/bin/rgit"
 rgit=$work/bin/rgit
 
 # ------------------------------------------------------------ 2. training
+
+# One raw profile per process: scripts/pgo-order.py counts the processes
+# that ran each function.
+export RGIT_PROFILE_FILE="$prof/%p-%m"
 
 # Same isolated environment as bench/run.sh. cargo/rustup keep their homes.
 export RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup} CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
@@ -114,8 +128,65 @@ export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:
 export PATH=$(dirname "$git"):$PATH
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_EXEC_PATH
 mkdir -p "$HOME/.config"
-printf '[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[core]\n\tpager = cat\n[advice]\n\tdetachedHead = false\n[init]\n\tdefaultBranch = main\n' \
-    >"$HOME/.gitconfig"
+# A global configuration of the kind people have (aliases, credential
+# helpers, includes, colours, ...): it decides which configuration code a
+# short command runs, and so the layout of that code.
+mkdir -p "$HOME/.config/git"
+cat >"$HOME/.gitconfig" <<'CONFIG'
+[gc]
+	auto = 0
+[maintenance]
+	auto = false
+[core]
+	pager = cat
+	editor = vi
+	autocrlf = input
+	excludesFile = ~/.config/git/ignore
+[advice]
+	detachedHead = false
+[init]
+	defaultBranch = main
+[user]
+	name = bench
+	email = bench@example.com
+[include]
+	path = ~/.gitconfig-extra
+[includeIf "gitdir:~/work/"]
+	path = ~/.gitconfig-work
+[alias]
+	st = status --short
+	co = checkout
+	lg = log --oneline --graph --decorate
+	last = log -1 HEAD
+[color]
+	ui = auto
+[diff]
+	algorithm = histogram
+	renames = true
+[pull]
+	rebase = true
+[push]
+	autoSetupRemote = true
+[fetch]
+	prune = true
+[merge]
+	conflictstyle = zdiff3
+[rerere]
+	enabled = true
+[branch]
+	sort = -committerdate
+[credential]
+	helper = cache
+[credential "https://example.com"]
+	username = bench
+[filter "lfs"]
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	required = true
+CONFIG
+printf '[url "https://example.org/"]\n\tinsteadOf = ex:\n' >"$HOME/.gitconfig-extra"
+printf '[user]\n\temail = work@example.com\n' >"$HOME/.gitconfig-work"
+printf '*.o\n*.tmp\nbuild/\n' >"$HOME/.config/git/ignore"
 
 prep() { [[ -z $1 ]] || bash "$bench_dir/lib/prep.sh" $1 >/dev/null; }
 
@@ -163,14 +234,81 @@ for REPO in "${repo_names[@]}"; do
     find "$BARE" -type f -perm /222 -exec chmod a-w {} +
     # shellcheck source=bench/scenarios.sh
     source "$bench_dir/scenarios.sh"
+
+    # Short commands and the commands that read a stream, which the
+    # scenarios above do not cover: they decide how much of the program a
+    # trivial run touches, and so the layout of its code.
+    log "  small commands/$REPO"
+    for _ in 1 2 3; do
+        for c in "version" "rev-parse HEAD" "log -1" "cat-file -p HEAD" "ls-files -s" \
+            "diff" "diff --cached" "show-ref" "status --short" "describe --always"; do
+            # shellcheck disable=SC2086
+            "$rgit" -C "$WT" $c >/dev/null 2>&1 || true
+        done
+    done
+    # Dirty and untracked trees: status, diff and add -A with changed,
+    # untracked and ignored files and nested .gitignore files.
+    UNT=$TMP/untracked
+    rm -rf "$UNT"
+    if "$git" clone -q "$BARE" "$UNT" 2>/dev/null; then
+        mkdir -p "$UNT/.untrk/deep/er" "$UNT/.untrk/build"
+        for i in 1 2 3 4 5 6 7 8; do
+            echo "file $i" >"$UNT/.untrk/f$i.txt"
+            echo "obj $i" >"$UNT/.untrk/f$i.o"
+            echo "deep $i" >"$UNT/.untrk/deep/er/g$i.txt"
+            echo "out $i" >"$UNT/.untrk/build/h$i"
+        done
+        printf '*.log\n!keep.log\n/build/\n' >"$UNT/.untrk/.gitignore"
+        printf 'deep/er/*.tmp\n' >"$UNT/.untrk/deep/.gitignore"
+        echo t >"$UNT/.untrk/deep/er/x.tmp"
+        echo t >"$UNT/.untrk/a.log"
+        for c in "status --short" "status" "status --short --ignored" "status --porcelain=v2 -b" \
+            "diff" "diff --stat" "ls-files -o --exclude-standard" "add -A" "status --short" \
+            "diff --cached --stat"; do
+            # shellcheck disable=SC2086
+            "$rgit" -C "$UNT" $c >/dev/null 2>&1 || true
+        done
+        for c in "status --short" "diff" "add -A"; do
+            # shellcheck disable=SC2086
+            "$rgit" -C "$DIRTY" $c >/dev/null 2>&1 || true
+        done
+        rm -rf "$UNT"
+    fi
+    rm -rf "$TMP/stream"
+    mkdir -p "$TMP/stream"
+    printf 'HEAD\\n^HEAD~300\\n' | "$git" -C "$BARE" pack-objects --revs --delta-base-offset \
+        --stdout >"$TMP/stream/t.pack" 2>/dev/null || true
+    "$git" -C "$BARE" fast-export HEAD~20..HEAD >"$TMP/stream/t.fi" 2>/dev/null || true
+    "$git" init -q "$TMP/stream/up"
+    "$rgit" -C "$TMP/stream/up" unpack-objects -q <"$TMP/stream/t.pack" >/dev/null 2>&1 || true
+    "$git" init -q "$TMP/stream/fi"
+    "$rgit" -C "$TMP/stream/fi" fast-import --quiet <"$TMP/stream/t.fi" >/dev/null 2>&1 || true
+    "$git" init -q "$TMP/stream/fi2"
+    "$rgit" -C "$TMP/stream/fi2" -c fastimport.unpackLimit=1 fast-import --quiet \
+        <"$TMP/stream/t.fi" >/dev/null 2>&1 || true
+    rm -rf "$TMP/stream"
 done
 
 # ------------------------------------------------------------ 3. optimised
 
 log "merging $(ls "$prof"/*.profraw | wc -l) raw profiles"
 "$profdata" merge -o "$prof/rgit.profdata" "$prof"/*.profraw
+use_flags=
+if command -v ld.lld >/dev/null && [[ ${RGIT_NO_ORDER:-} != 1 ]]; then
+    # Functions in the order of how many training processes ran them
+    # (scripts/pgo-order.py): a short command touches fewer pages of text.
+    "$root/scripts/pgo-order.py" "$profdata" "$work/symbol-order.txt" "$prof"/*.profraw
+    use_flags="-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--symbol-ordering-file=$work/symbol-order.txt -Clink-arg=-Wl,--no-warn-symbol-ordering"
+    # Packed relative relocations (DT_RELR): 0.5 MB less to read at start,
+    # still position-independent. Needs glibc 2.36 or newer at run time.
+    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')
+    if [[ ${RGIT_NO_RELR:-} != 1 && -n $glibc ]] &&
+        [[ $(printf '%s\n2.36\n' "$glibc" | sort -V | head -1) == 2.36 ]]; then
+        use_flags+=" -Clink-arg=-Wl,-z,pack-relative-relocs"
+    fi
+fi
 log "optimised build (target/pgo-use)"
-(cd "$root" && RUSTFLAGS="$base_flags -Cprofile-use=$prof/rgit.profdata" \
-    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-use)
-cp "$root/target/pgo-use/release/rgit" "$out"
+(cd "$root" && RUSTFLAGS="$base_flags $use_flags -Cprofile-use=$prof/rgit.profdata" \
+    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-use "${tgt_args[@]}")
+cp "$root/target/pgo-use/$tgt_dir/rgit" "$out"
 log "wrote $out (profile: $prof/rgit.profdata)"

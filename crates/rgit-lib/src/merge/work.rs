@@ -57,8 +57,17 @@ impl Repository {
     /// Writes the state file `name` (a root reference such as
     /// `CHERRY_PICK_HEAD` goes where the reference backend keeps those).
     pub(super) fn write_state(&self, name: &str, data: &[u8]) -> Result<()> {
-        rgit_refs::write_root_ref_file(self.git_dir(), name, data)
-            .map_err(|e| Error::io(self.state_path(name), e))
+        rgit_refs::write_root_ref_file(self.git_dir(), name, data, self.repo.shared())
+            .map_err(|e| Error::io(self.state_path(name), e))?;
+        // A stopped pick or revert leaves `MERGE_MSG` with the shared
+        // permissions (a stopped merge does not).
+        if name == "MERGE_MSG" {
+            self.repo
+                .shared()
+                .apply(&self.state_path(name))
+                .map_err(|e| Error::io(self.state_path(name), e))?;
+        }
+        Ok(())
     }
 
     /// Removes the state file `name`, if there is one.
@@ -103,6 +112,7 @@ impl Repository {
             objects: &*self.odb,
             shallow: self.repo.history().shallow().clone(),
             label: Box::new(|id| self.abbrev(id).into_bytes()),
+            graph: self.repo.merge_graph(),
         }
     }
 
@@ -201,7 +211,8 @@ impl Repository {
         LogHooks {
             writer: committer.map(|c| {
                 ReflogWriter::new(
-                    FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format()),
+                    FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format())
+                        .with_shared(self.repo.shared()),
                     c,
                 )
             }),
@@ -249,7 +260,8 @@ impl Repository {
         let mut hooks = LogHooks {
             writer: committer.map(|c| {
                 ReflogWriter::new(
-                    FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format()),
+                    FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format())
+                        .with_shared(self.repo.shared()),
                     c,
                 )
             }),
@@ -408,7 +420,7 @@ impl Repository {
     ) -> Result<()> {
         let top = self.require_work_dir()?.to_path_buf();
         let index_path = self.repo.index_path();
-        let mut lock = LockFile::acquire(&index_path, &LockOptions::default())
+        let mut lock = LockFile::acquire(&index_path, &LockOptions::new(self.repo.shared()))
             .map_err(|e| Error::io(&index_path, std::io::Error::other(e.to_string())))?;
         let mtime = index_mtime(&index_path).map_err(|e| Error::io(&index_path, e))?;
         let mut sparse = self.sparse_index();
@@ -465,6 +477,7 @@ impl Repository {
             update: true,
             show_all_errors: true,
             discard_unmerged,
+            keep_folded_directory_entries: result.is_some(),
             paths,
             excludes: Some(&mut excludes),
             ..rgit_unpack::Options::default()

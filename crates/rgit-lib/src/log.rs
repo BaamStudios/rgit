@@ -377,7 +377,6 @@ impl Log<'_> {
     pub(crate) fn bisect_candidates(
         mut self,
         first_parent: bool,
-        full_history: bool,
     ) -> Result<Vec<rgit_revwalk::bisect::Candidate>> {
         let mut shown = Vec::new();
         while let Some(id) = self.walk.next_commit()? {
@@ -387,7 +386,6 @@ impl Log<'_> {
             &self.walk,
             &shown,
             first_parent,
-            full_history,
             false,
         ))
     }

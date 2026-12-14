@@ -96,7 +96,7 @@ pub fn run_pack_objects(
 ) -> Result<Vec<String>, crate::Die> {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| crate::Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| crate::Die::from_error(&e))?;
     let mut argv: Vec<String> = vec!["pack-objects".into()];
     argv.extend(args.iter().cloned());
     let mut cmd = Command::new(exe);
@@ -116,7 +116,7 @@ pub fn run_pack_objects(
             if let Some(t) = traced {
                 t.exit(-1, -1);
             }
-            return Err(crate::Die::Fatal(e.to_string()));
+            return Err(crate::Die::from_error(&e));
         }
     };
     if let Some(mut stdin) = child.stdin.take() {
@@ -125,7 +125,7 @@ pub fn run_pack_objects(
     let pid = child.id();
     let out = child
         .wait_with_output()
-        .map_err(|e| crate::Die::Fatal(e.to_string()))?;
+        .map_err(|e| crate::Die::from_error(&e))?;
     if let Some(t) = traced {
         t.exit_status(pid, out.status);
     }

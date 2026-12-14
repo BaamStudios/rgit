@@ -137,7 +137,11 @@ impl PackData {
     pub fn verify_checksum(&self) -> Result<(), Error> {
         let end = self.entries_end() as usize;
         let mut hasher = Hasher::new_checksum(self.kind);
-        hasher.update(&self.bytes()[..end]);
+        for (i, chunk) in self.bytes()[..end].chunks(1 << 20).enumerate() {
+            let at = (i as u64) << 20;
+            self.data.touch(at, at + chunk.len() as u64);
+            hasher.update(chunk);
+        }
         match hasher.finalize() {
             Ok(id) if id.as_bytes() == self.checksum() => Ok(()),
             _ => Err(Error::Checksum {
@@ -151,7 +155,14 @@ impl PackData {
         if offset < PACK_HEADER_LEN || offset >= self.entries_end() {
             return Err(Error::OffsetBeyondPack);
         }
+        self.data.touch(offset, offset);
         Ok(&self.bytes()[offset as usize..self.entries_end() as usize])
+    }
+
+    /// Record that the bytes `start..end` of the file were read (see
+    /// [`crate::set_window_policy`]).
+    pub(crate) fn touch(&self, start: u64, end: u64) {
+        self.data.touch(start, end);
     }
 
     /// Decode the entry header at `offset`.
@@ -231,7 +242,9 @@ impl PackData {
     pub fn inflate(&self, h: &EntryHeader) -> Result<(Vec<u8>, u64), Error> {
         let input = self.entry_bytes(h.data_offset)?;
         let size = usize::try_from(h.size).map_err(|_| Error::BadObjectHeader)?;
-        inflate_exact(input, size, h.offset)
+        let (data, used) = inflate_exact(input, size, h.offset)?;
+        self.data.touch(h.data_offset, h.data_offset + used);
+        Ok((data, used))
     }
 
     /// The leading bytes of the object stored whole in entry `h`, without

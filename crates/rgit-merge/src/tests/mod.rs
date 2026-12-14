@@ -693,3 +693,67 @@ fn merge_bases_are_listed_newest_first() {
     assert_eq!(merge_bases(&m, &x, &y).unwrap(), [b2, b1, b3]);
     assert_eq!(merge_bases(&m, &x, &b1).unwrap(), [b1]);
 }
+
+/// The commits of a [`Mem`] with their generation numbers (topological
+/// levels), as a commit-graph file gives them.
+struct Levels<'a>(&'a Mem);
+
+impl Commits for Levels<'_> {
+    fn commit(&self, id: &ObjectId) -> Result<CommitInfo, Error> {
+        Commits::commit(self.0, id)
+    }
+
+    fn commit_with_generation(&self, id: &ObjectId) -> Result<(CommitInfo, u64), Error> {
+        fn level(m: &Mem, id: &ObjectId) -> u64 {
+            let c = Commits::commit(m, id).unwrap();
+            1 + c.parents.iter().map(|p| level(m, p)).max().unwrap_or(0)
+        }
+        Ok((Commits::commit(self.0, id)?, level(self.0, id)))
+    }
+
+    fn label(&self, id: &ObjectId) -> Vec<u8> {
+        Commits::label(self.0, id)
+    }
+}
+
+/// Walks ordered by generation number find the same merge bases as walks
+/// ordered by commit date, whatever the dates are (they are skewed here).
+#[test]
+fn merge_bases_do_not_depend_on_the_generation_order() {
+    let m = Mem::default();
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut ids = vec![m.commit(&[], &[], 1, "c0")];
+    let labels: Vec<&'static str> = (1..60)
+        .map(|i| &*Box::leak(format!("c{i}").into_boxed_str()))
+        .collect();
+    for label in labels {
+        let n = ids.len() as u64;
+        let first = ids[(next() % n) as usize];
+        let mut parents = vec![first];
+        if next() % 3 == 0 {
+            let second = ids[(next() % n) as usize];
+            if second != first {
+                parents.push(second);
+            }
+        }
+        // Dates that disagree with the topology.
+        let time = (next() % 50) as i64;
+        ids.push(m.commit(&[], &parents, time, label));
+    }
+    let levels = Levels(&m);
+    for _ in 0..200 {
+        let a = ids[(next() % ids.len() as u64) as usize];
+        let b = ids[(next() % ids.len() as u64) as usize];
+        let mut plain = merge_bases(&m, &a, &b).unwrap();
+        let mut ordered = merge_bases(&levels, &a, &b).unwrap();
+        plain.sort();
+        ordered.sort();
+        assert_eq!(plain, ordered);
+    }
+}

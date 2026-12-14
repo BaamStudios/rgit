@@ -224,7 +224,7 @@ fn parent_tree(repo: &Repo, commit: &Commit, id: &ObjectId) -> Result<ObjectId, 
 fn write_commit(repo: &Repo, commit: &Commit) -> Result<ObjectId, Die> {
     repo.odb()
         .write(ObjectKind::Commit, &commit.serialize())
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// `commit` with another tree, parents and message, committed now.
@@ -396,7 +396,7 @@ fn replay(
                 &orig_tree,
                 &merge_opts,
             )
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
             if !r.clean {
                 return Err(error(msg::FAILED_REPLAY));
             }
@@ -472,10 +472,10 @@ fn update_refs(
     let mut tx = Transaction::new(&store);
     for (name, new, old) in updates {
         tx.push(RefUpdate::update(name, *new, Some(*old)).message(reflog.to_owned()))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     }
     tx.commit(&mut hooks)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(())
 }
 
@@ -564,7 +564,9 @@ fn would_move(repo: &Repo, old: ObjectId, new: ObjectId) -> Result<bool, Die> {
             for m in r.porcelain_messages(rgit_unpack::Porcelain::Checkout) {
                 eprintln!("error: {m}");
             }
-            eprintln!("{}", rgit_unpack::messages::ABORTING);
+            if r.aborts() {
+                eprintln!("{}", rgit_unpack::messages::ABORTING);
+            }
             Ok(false)
         }
         Err(e) => Err(crate::commands::read_tree::unpack_failed(e)),
@@ -608,7 +610,7 @@ fn edit_message(
         file.push(b'\n');
     }
     let editmsg = repo.setup.cwd.join(&repo.setup.git_dir).join("COMMIT_EDITMSG");
-    std::fs::write(&editmsg, &file).map_err(|e| Die::Fatal(e.to_string()))?;
+    std::fs::write(&editmsg, &file).map_err(|e| Die::from_error(&e))?;
     let env = rgit_config::SystemEnv::default();
     let editor = rgit_ident::editor::editor(&repo.config, &env).map_err(|p| {
         eprint!("{}", p.stderr_text());
@@ -624,7 +626,7 @@ fn edit_message(
         eprintln!("{}", msg::EDITOR_FAILED);
         return Err(error(failed));
     }
-    let edited = std::fs::read(&editmsg).map_err(|e| Die::Fatal(e.to_string()))?;
+    let edited = std::fs::read(&editmsg).map_err(|e| Die::from_error(&e))?;
     let cleaned = rgit_commit::message::cleanup(
         &edited,
         rgit_commit::message::Cleanup::Strip,
@@ -750,7 +752,7 @@ fn fixup(ctx: &Context, repo: &mut Repo, rev: &str, opts: &Opts) -> CmdResult {
         o
     };
     let merged = rgit_merge::merge_trees(repo.odb(), &head_tree, &tree, &index_tree, &merge_opts)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     if !merged.clean {
         return Err(error(msg::FIXUP_CONFLICTS));
     }

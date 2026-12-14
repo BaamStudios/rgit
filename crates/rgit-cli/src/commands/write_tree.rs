@@ -31,7 +31,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let oid = if prefix.is_none() {
         write_tree_and_cache(&repo, missing_ok.get())?
     } else {
-        let (index, _) = repo.read_index()?;
+        let (index, _) = repo.read_index_sparse()?;
         write_tree(&repo, &index, missing_ok.get(), prefix.as_deref())?
     };
     println!("{oid}");
@@ -43,7 +43,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 fn write_tree_and_cache(repo: &Repo, missing_ok: bool) -> Result<ObjectId, Die> {
     let index_path = repo.setup.cwd.join(repo.index_path());
     let lock = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options()).ok();
-    let (mut index, _) = repo.read_index()?;
+    let (mut index, _) = repo.read_index_sparse()?;
     // Check and report like a plain write first.
     let oid = write_tree(repo, &index, missing_ok, None)?;
     let opts = WriteTreeOptions {

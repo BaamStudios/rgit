@@ -412,6 +412,72 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// A pattern with bytes that are not UTF-8 (escaped by [`rgit_bstr`]): each
+/// matches that byte. A bracket expression holding one matches nothing,
+/// as with git.
+fn escapes_as_bytes(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let byte = |c: char| u32::from(c) as u8;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            out.push(c);
+            out.push(chars[i + 1]);
+            i += 2;
+        } else if c == '[' {
+            let mut j = i + 1;
+            if chars.get(j) == Some(&'^') {
+                j += 1;
+            }
+            if chars.get(j) == Some(&']') {
+                j += 1;
+            }
+            while j < chars.len() && chars[j] != ']' {
+                if chars[j] == '[' && chars.get(j + 1) == Some(&':') {
+                    while j + 1 < chars.len() && !(chars[j] == ':' && chars[j + 1] == ']') {
+                        j += 1;
+                    }
+                    j += 1;
+                } else if chars[j] == '\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let end = (j + 1).min(chars.len());
+            if chars[i..end].iter().any(|&c| rgit_bstr::is_escape(c)) {
+                // Such a byte is no member; a class left without members
+                // matches nothing.
+                let kept: String = chars[i..end]
+                    .iter()
+                    .filter(|&&c| !rgit_bstr::is_escape(c))
+                    .collect();
+                let body = kept.trim_start_matches('[').trim_start_matches('^');
+                if body == "]" || body.is_empty() {
+                    out.push_str(if kept.starts_with("[^") {
+                        "(?s:.)"
+                    } else {
+                        "[^\\s\\S]"
+                    });
+                } else {
+                    out.push_str(&kept);
+                }
+            } else {
+                out.extend(chars[i..end].iter());
+            }
+            i = end;
+        } else if rgit_bstr::is_escape(c) {
+            out.push_str(&format!("(?-u:\\x{:02x})", byte(c)));
+            i += 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
 impl Atom {
     /// Compile `pattern`; the error is the reason git gives.
     /// `utf8`: match characters of a UTF-8 locale instead of bytes.
@@ -477,6 +543,9 @@ impl Atom {
                 .join("|")
         };
         let mut text = text;
+        if rgit_bstr::has_escapes(&text) {
+            text = escapes_as_bytes(&text);
+        }
         if utf8 && syn != Syntax::Fixed {
             for (class, unicode) in UNICODE_CLASSES {
                 text = text.replace(class, unicode);
@@ -824,6 +893,16 @@ pub fn parse(tokens: &[Token]) -> Result<(Expr, Vec<String>), String> {
     Ok((e, p.atoms))
 }
 
+/// Whether Git for Windows selects the empty last line of a file. It does
+/// not for a pattern without both `^` and `$` (not for `$`, `^` or `z*`,
+/// nor with `-P`); with both it does when the line before is not selected
+/// (and there is one): `^$` finds the last line of `a\n\n` but not of
+/// `a\n\n\n` (the line before is empty and selected) nor of `\n`.
+#[must_use]
+pub fn empty_tail_selected(anchored: bool, invert: bool, prev_selected: Option<bool>) -> bool {
+    anchored && (invert || prev_selected == Some(false))
+}
+
 /// Compiled patterns and their expression. A clone shares the compiled
 /// patterns and can search on another thread.
 #[derive(Clone)]
@@ -872,12 +951,17 @@ impl Matcher {
         }
     }
 
-    /// Whether an empty last line of a file can be selected. Git for
-    /// Windows (its own regex library) selects it only for a pattern
-    /// anchored at both ends (`^$`), not for `$`, `^` or `z*`.
+    /// Whether an empty last line of a file is selected, given whether the
+    /// line before it was (`None`: there is none). Only Git for Windows
+    /// (its own regex library) restricts that, see [`empty_tail_selected`].
     #[must_use]
-    pub fn selects_empty_tail(&self) -> bool {
-        !cfg!(windows) || self.atoms.iter().any(|a| a.anchored)
+    pub fn selects_empty_tail(&self, prev_selected: Option<bool>) -> bool {
+        !cfg!(windows)
+            || empty_tail_selected(
+                self.atoms.iter().any(|a| a.anchored),
+                self.invert,
+                prev_selected,
+            )
     }
 
     /// git searches ahead from a line that does not match for the next
@@ -1134,6 +1218,17 @@ mod tests {
         let a = Atom::new("(*NO_JIT)*var", Syntax::Basic, false, false, true).unwrap();
         assert_eq!(a.find(b"xvar", 0), None);
         assert!(Atom::new("(*NO_JIT)(var", Syntax::Extended, false, false, true).is_err());
+    }
+
+    #[test]
+    fn empty_tail_of_git_for_windows() {
+        // `^$` on `a\n\n`: the line before is not selected.
+        assert!(empty_tail_selected(true, false, Some(false)));
+        // `a\n\n\n`, or a file of one empty line: not selected.
+        assert!(!empty_tail_selected(true, false, Some(true)));
+        assert!(!empty_tail_selected(true, false, None));
+        // Without both anchors never.
+        assert!(!empty_tail_selected(false, false, Some(false)));
     }
 
     #[test]

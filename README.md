@@ -327,7 +327,11 @@ cargo build --release
 
 Release builds use fat LTO with one codegen unit, so they take a few minutes.
 `scripts/pgo-build.sh` makes a profile-guided build trained on the benchmark
-scenarios (see `bench/README.md`).
+scenarios (see `bench/README.md`) and on short commands and the stream
+commands (`unpack-objects`, `fast-import`). Besides speed it clusters the
+code a trivial command runs, which lowers the resident size of small commands
+by 1-3 MB (`version` 7.3 to 6.0 MB, `add -A` 11.7 to 8.9 MB); use it for
+binaries you distribute. It needs `rustup component add llvm-tools`.
 The binary uses mimalloc as its allocator (needs a C compiler);
 `cargo build --release -p rgit-cli --no-default-features` builds it with the
 system allocator instead.

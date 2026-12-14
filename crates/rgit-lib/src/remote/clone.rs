@@ -632,7 +632,7 @@ impl Repository {
             }
             if !shallow.is_empty() {
                 let set: BTreeSet<ObjectId> = shallow.into_iter().collect();
-                rgit_fetch::shallow::write(&local_repo.shallow_file(), &set)
+                rgit_fetch::shallow::write(&local_repo.shallow_file(), &set, local_repo.shared())
                     .map_err(fetch_error)?;
             }
             let packed = steps::packed_refs(&local_repo, initial.refs);
@@ -644,7 +644,8 @@ impl Repository {
                     .collect();
                 repo.run_updates(&store, updates, &[])?;
             } else {
-                steps::write_packed_refs(&store.packed_refs_path(), &packed).map_err(step_error)?;
+                steps::write_packed_refs(&store.packed_refs_path(), &packed, repo.repo.shared())
+                    .map_err(step_error)?;
             }
             if let (Some(t), false) = (&head_target, bare)
                 && let Some(dst) = specs.map_src(t.as_bytes())
@@ -752,6 +753,7 @@ impl Repository {
             let set = |file: &str, key: &str| {
                 rgit_porcelain::submodule::set_in_file(
                     &repo.git_dir().join(file),
+                    repo.repo.shared(),
                     key,
                     Some("true"),
                 )

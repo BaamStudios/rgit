@@ -107,13 +107,13 @@ pub enum Error {
     #[error("{}", messages::UNABLE_TO_PARSE_COMMAND_LINE)]
     CommandLine(String),
     /// Invalid variable name.
-    #[error(transparent)]
+    #[error("{0}")]
     Key(#[from] KeyError),
     /// Invalid `--config-env` argument: git dies with this message.
     #[error("{0}")]
     ConfigEnv(String),
     /// A value that does not parse as the requested type.
-    #[error(transparent)]
+    #[error("{0}")]
     Value(#[from] ValueError),
 }
 

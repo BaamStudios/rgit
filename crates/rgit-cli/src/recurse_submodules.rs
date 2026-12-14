@@ -271,6 +271,7 @@ impl<'r> Updater<'r> {
                 let _ = std::fs::remove_file(dir.join(".git"));
                 let _ = common::set_in_file(
                     &rgit_fs::path::join(&git_dir, "config"),
+                    self.repo.shared(),
                     "core.worktree",
                     None,
                 );

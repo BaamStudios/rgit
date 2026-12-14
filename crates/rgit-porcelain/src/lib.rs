@@ -150,7 +150,7 @@ pub mod worktree_content;
 pub mod worktrees;
 
 pub use error::{Diagnostic, Error, ErrorKind, Level, Result};
-pub use options::{HookContext, OpenOptions};
+pub use options::{HookContext, OpenOptions, ReusePacks, SharedObjects};
 pub use repo::{
     DEFAULT_REPLACE_REF_BASE, MIN_ABBREV, Repo, default_abbrev, load_config, load_replace_refs,
     unique_abbrev,

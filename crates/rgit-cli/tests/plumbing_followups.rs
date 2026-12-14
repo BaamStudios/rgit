@@ -92,7 +92,6 @@ fn checkout_index_errors_and_prefix() {
             .run();
     }
     // --prefix through a symbolic link to a directory.
-    #[cfg(unix)]
     for prefix in ["--prefix=tmp/orary/", "--prefix=tmp/orary-"] {
         let mut fx = repo()
             .write("tmp1/orary/keep", "k\n")

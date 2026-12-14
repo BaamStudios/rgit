@@ -127,7 +127,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if no_index.get() == 1 {
         args.insert(0, "--no-index".to_owned());
     }
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let helper = format!(
         "{} difftool--helper",
         crate::context::sq_quote(&exe.to_string_lossy())
@@ -157,7 +157,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if let Some(t) = trust {
         cmd.env(ENV_TRUST, if t { "true" } else { "false" });
     }
-    let status = cmd.status().map_err(|e| Die::Fatal(e.to_string()))?;
+    let status = cmd.status().map_err(|e| Die::from_error(&e))?;
     Ok(status.code().unwrap_or(128))
 }
 
@@ -213,7 +213,7 @@ impl DirDiff<'_> {
             .raw_args(args)
             .stderr(Stdio::inherit())
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if !out.status.success() && out.status.code() != Some(1) {
             return Err(Die::Exit(out.status.code().unwrap_or(128)));
         }
@@ -312,7 +312,7 @@ impl DirDiff<'_> {
                 }
             }
         }
-        let io = |e: std::io::Error| Die::Fatal(e.to_string());
+        let io = |e: std::io::Error| Die::from_error(&e);
         let tmp = tools::make_temp_dir("git-difftool.").map_err(io)?;
         let left = tmp.join("left");
         let right = tmp.join("right");

@@ -152,7 +152,7 @@ fn patch_index(
     let _cleanup = Remove(&tmp);
     let real = repo.setup.cwd.join(repo.index_path());
     if real.exists() {
-        std::fs::copy(&real, &tmp).map_err(|e| fatal(e.to_string()))?;
+        std::fs::copy(&real, &tmp).map_err(|e| Die::from_error(&e))?;
         // The copy keeps the index's time: racily clean entries are
         // judged against it.
         if let Ok(modified) = std::fs::metadata(&real).and_then(|m| m.modified()) {
@@ -174,7 +174,7 @@ fn patch_index(
         return Ok(Index::new(repo.hash));
     }
     crate::sparse_index::read_file(&tmp, repo.hash, &rgit_index::ReadOptions::default())
-        .map_err(|e| fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// Split `--fixup=<value>` into its kind and commit; an unknown
@@ -552,6 +552,13 @@ pub(crate) fn name_email(s: &Signature) -> String {
     format!("{} <{}>", lossy(&s.name), lossy(&s.email))
 }
 
+/// [`name_email`] as the new commit holds it, for its summary: bytes that
+/// are not UTF-8 read as ISO-8859-1.
+pub(crate) fn stored_name_email(s: &Signature) -> String {
+    let shown = |b: &[u8]| lossy(&rgit_commit::message::fix_utf8(b));
+    format!("{} <{}>", shown(&s.name), shown(&s.email))
+}
+
 /// `--date=<date>`: a strict date, else an approximate one in the local
 /// zone.
 fn parse_force_date(d: &str) -> Result<(u64, i32), Die> {
@@ -680,7 +687,7 @@ fn index_from_flat(hash: rgit_hash::HashKind, flat: &Flat) -> Result<Index, Die>
                 Entry::new(path.clone(), Stage::MERGED, IndexMode(side.mode), side.oid),
                 crate::index_config::add_options(),
             )
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     }
     Ok(index)
 }
@@ -694,7 +701,7 @@ fn write_index(repo: &Repo, index: &mut Index, mtime: Option<rgit_index::Time>) 
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, index)?;
     crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
-        .map_err(|e| fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// Take the work tree state of `path` into `index`: re-hash it, or drop
@@ -727,9 +734,12 @@ fn update_path(
                                 ..Default::default()
                             },
                         )
-                        .map_err(|err| fatal(err.to_string()))?;
+                        .map_err(|err| Die::from_error(&err))?;
                     index.invalidate_path(path);
                 }
+            } else if repository::submodule_of_other_hash(&full, repo.hash) {
+                super::add::report_failure(path, crate::messages::add::DIFFERENT_HASH);
+                return Err(fatal(crate::messages::add::UPDATING_FAILED.to_string()));
             }
             return Ok(());
         }
@@ -753,7 +763,7 @@ fn update_path(
                             ..Default::default()
                         },
                     )
-                    .map_err(|err| fatal(err.to_string()))?;
+                    .map_err(|err| Die::from_error(&err))?;
                 index.invalidate_path(path);
                 return Ok(());
             }
@@ -787,7 +797,7 @@ fn update_path(
                         ..Default::default()
                     },
                 )
-                .map_err(|err| fatal(err.to_string()))?;
+                .map_err(|err| Die::from_error(&err))?;
             index.invalidate_path(path);
         }
         None => {
@@ -832,6 +842,9 @@ fn update_all(
                     n.flags = e.flags;
                     gitlinks.push(n);
                 }
+            } else if repository::submodule_of_other_hash(&full, repo.hash) {
+                super::add::report_failure(e.path(), crate::messages::add::DIFFERENT_HASH);
+                return Err(fatal(crate::messages::add::UPDATING_FAILED.to_string()));
             }
             continue;
         }
@@ -858,7 +871,7 @@ fn update_all(
                     ..Default::default()
                 },
             )
-            .map_err(|err| fatal(err.to_string()))?;
+            .map_err(|err| Die::from_error(&err))?;
         index.invalidate_path(&path);
     }
     Ok(changed)
@@ -881,10 +894,10 @@ impl HookIndex {
         let opts = crate::index_config::write_options(&repo.config, index)?;
         let path = rgit_fs::path::join(&repo.setup.cwd, repo.index_path());
         let mut lock = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         lock.file_mut()
             .write_all(&index.to_bytes(&opts))
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let lock_path = lock.lock_path().to_path_buf();
         self.lock = Some(lock);
         let Some(commit) = commit else {
@@ -894,7 +907,7 @@ impl HookIndex {
             rgit_fs::path::join(&repo.setup.cwd, &repo.setup.git_dir),
             format!("next-index-{}.lock", std::process::id()),
         );
-        std::fs::write(&temp, commit.to_bytes(&opts)).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&temp, commit.to_bytes(&opts)).map_err(|e| Die::from_error(&e))?;
         self.temp = Some(temp.clone());
         Ok(temp)
     }
@@ -971,7 +984,7 @@ pub(crate) fn diff_summary(repo: &Repo, pairs: &[Pair], quote_high: bool) -> Vec
                         format!(" ({}%)\n", p.score * 100 / rgit_diff::diffcore::MAX_SCORE)
                             .as_bytes(),
                     );
-                } else if o.mode != n.mode && !p.type_changed() {
+                } else if o.mode != n.mode {
                     out.extend_from_slice(
                         format!(" mode change {:06o} => {:06o} ", o.mode, n.mode).as_bytes(),
                     );
@@ -1459,7 +1472,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             implicit_base: rgit_pathspec::ImplicitBase::Top,
             ..Default::default()
         };
-        let pathspec = Pathspec::parse(&args.paths, &opts).map_err(|e| fatal(e.to_string()))?;
+        let pathspec = Pathspec::parse(&args.paths, &opts).map_err(|e| Die::from_error(&e))?;
         let pathspec = pathspec.strip_gitlink_slashes(|p| {
             index
                 .entries()
@@ -1511,7 +1524,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                         };
                     }
                     temp.add(e, crate::index_config::add_options())
-                        .map_err(|err| fatal(err.to_string()))?;
+                        .map_err(|err| Die::from_error(&err))?;
                 }
             }
             commit_index = Some(temp);
@@ -1569,6 +1582,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // target that does not exist fails only after that.
     if !deferred && !args.all && !args.only {
         write_index(&repo, &mut index, index_mtime)?;
+    } else if deferred || args.all {
+        // git locks the index before it does anything else with the
+        // result (the lock is taken again when the index is written), so
+        // a lock that cannot be taken fails first.
+        let path = rgit_fs::path::join(&repo.setup.cwd, repo.index_path());
+        let probe = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
+            .map_err(|e| Die::from_error(&e))?;
+        probe.rollback();
     }
     // An amend! message comes from the target commit (checked once the
     // index is prepared, as in git).
@@ -1643,6 +1664,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     quote_high,
                     last,
                     untracked_not_listed: untracked == Untracked::No,
+                    sparse: super::status::sparse_percent(&repo, commit_index),
                 },
             ));
             if verbose > 0 {
@@ -1683,7 +1705,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             // Take over what the hook changed.
             let reread = |p: &Path| {
                 crate::sparse_index::read_file(p, repo.hash, &Default::default())
-                    .map_err(|e| fatal(e.to_string()))
+                    .map_err(|e| Die::from_error(&e))
             };
             if let Some(temp) = &hook_index.temp {
                 commit_index = Some(reread(temp)?);
@@ -1944,6 +1966,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                         wt_status::nothing_line(&collected, header(), untracked, true, false)
                     }),
                     untracked_not_listed: untracked == Untracked::No,
+                    sparse: super::status::sparse_percent(&repo, commit_index),
                 },
             ));
             if verbose > 0 {
@@ -1967,7 +1990,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 )?);
             }
         }
-        std::fs::write(&editmsg, &file).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&editmsg, &file).map_err(|e| Die::from_error(&e))?;
     } else {
         // Comment lines go only once the message is read back (git
         // writes them, e.g. the "Conflicts:" block of a cherry-pick).
@@ -1975,14 +1998,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Cleanup::Strip | Cleanup::Scissors => cmsg::stripspace(&message, None),
             m => cmsg::cleanup(&message, m, &comment),
         };
-        std::fs::write(&editmsg, &written).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&editmsg, &written).map_err(|e| Die::from_error(&e))?;
     }
     if !args.trailers.is_empty() {
-        let data = std::fs::read(&editmsg).map_err(|e| fatal(e.to_string()))?;
+        let data = std::fs::read(&editmsg).map_err(|e| Die::from_error(&e))?;
         let new: Vec<rgit_trailer::NewTrailer> = args
             .trailers
             .iter()
-            .map(|t| rgit_trailer::NewTrailer::new(t.as_bytes()))
+            .map(|t| rgit_trailer::NewTrailer::new(&crate::argv::bytes(t)[..]))
             .collect();
         let opts = rgit_trailer::Options {
             no_divider: true,
@@ -2005,7 +2028,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 out.extend_from_slice(&rest);
             }
         }
-        std::fs::write(&editmsg, &out).map_err(|e| fatal(e.to_string()))?;
+        std::fs::write(&editmsg, &out).map_err(|e| Die::from_error(&e))?;
     }
     // Nothing to commit: git has written COMMIT_EDITMSG by now.
     if !committable && !args.allow_empty {
@@ -2037,6 +2060,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 quote_high,
                 last: Some(last),
                 untracked_not_listed: false,
+                sparse: super::status::sparse_percent(&repo, commit_index),
             },
         );
         let mut o = rgit_fs::stdio::stdout().lock();
@@ -2086,7 +2110,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Ok(1);
         }
     }
-    let message = std::fs::read(&editmsg).map_err(|e| fatal(e.to_string()))?;
+    let message = std::fs::read(&editmsg).map_err(|e| Die::from_error(&e))?;
     drop(hook_index);
 
     let mut cleaned = message.clone();
@@ -2139,6 +2163,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if prepared.not_utf8 {
         eprintln!("{}", rgit_commit::messages::NOT_UTF8_WARNING);
     }
+    // The summary shows the message as stored (converted to UTF-8).
+    let stored_subject = cmsg::subject(prepared.commit.message());
     let concludes = rgit_porcelain::commit::Concludes {
         amend: args.amend,
         merge: merging,
@@ -2149,9 +2175,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     // GIT_REFLOG_ACTION replaces the "commit (...)" prefix (the sequencer
     // sets it when it lets `git commit` edit a picked commit).
-    let action_env = std::env::var("GIT_REFLOG_ACTION")
-        .ok()
-        .filter(|a| !a.is_empty());
+    let action_env = crate::argv::env_string("GIT_REFLOG_ACTION").filter(|a| !a.is_empty());
     let mut sign_payload = |payload: &[u8]| -> Result<Vec<u8>, SignError> {
         let sign = sign.as_ref().expect("signing asked for");
         let settings = signing::Settings::from_config(&repo.config).map_err(SignError::Die)?;
@@ -2178,6 +2202,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             head,
             concludes,
             reflog_kind: action_env.as_deref(),
+            subject: Some(&prepared.subject),
             sign: if sign.is_some() {
                 Some(&mut sign_payload)
             } else {
@@ -2191,8 +2216,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Err(fatal(crate::messages::signing::FAILED_TO_WRITE_COMMIT));
         }
         Err(RecordError::Sign(SignError::Die(d))) => return Err(d),
-        Err(RecordError::Write(e)) => return Err(fatal(e.to_string())),
-        Err(RecordError::Ref(e)) => return Err(fatal(e.to_string())),
+        Err(RecordError::Write(e)) => return Err(Die::from_error(&e)),
+        Err(RecordError::Ref(e)) => return Err(Die::from_error(&e)),
     };
     if deferred {
         write_index(&repo, &mut index.clone(), index_mtime)?;
@@ -2227,10 +2252,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     out.push(b' ');
     out.extend_from_slice(repo.abbrev(&oid, repo.default_abbrev()).as_bytes());
     out.extend_from_slice(b"] ");
-    out.extend_from_slice(&cmsg::subject(&cleaned));
+    out.extend_from_slice(&stored_subject);
     out.push(b'\n');
     if author.name != committer.name || author.email != committer.email {
-        out.extend_from_slice(msg::summary_author(&name_email(&author)).as_bytes());
+        out.extend_from_slice(msg::summary_author(&stored_name_email(&author)).as_bytes());
         out.push(b'\n');
     }
     if show_author_date {
@@ -2238,7 +2263,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         out.push(b'\n');
     }
     if committer_implicit {
-        out.extend_from_slice(msg::summary_committer(&name_email(&committer)).as_bytes());
+        out.extend_from_slice(msg::summary_committer(&stored_name_email(&committer)).as_bytes());
         out.push(b'\n');
         if advisor.enabled(Advice::ImplicitIdentity).map_err(Die::Fatal)? {
             out.extend_from_slice(msg::IMPLICIT_IDENT_ADVICE.as_bytes());

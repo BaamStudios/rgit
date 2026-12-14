@@ -145,7 +145,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let oid = repo
         .odb()
         .write(ObjectKind::Commit, &commit.serialize())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     println!("{oid}");
     Ok(0)
 }

@@ -203,7 +203,7 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     let only = if stdin_packs.get() != 0 {
         let mut set = BTreeSet::new();
         for line in std::io::stdin().lock().lines() {
-            let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+            let line = line.map_err(|e| Die::from_error(&e))?;
             if !line.is_empty() {
                 set.insert(line);
             }
@@ -237,7 +237,14 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         Default::default()
     };
     let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
-    let outcome = mw::write(&target.pack_dir(), &target.pack_display(), target.kind, &opts, &mut notice)
+    let outcome = mw::write(
+        &target.pack_dir(),
+        &target.pack_display(),
+        target.kind,
+        &opts,
+        config.shared_repository(),
+        &mut notice,
+    )
         .map_err(map_write_error)?;
     if opts.bitmap
         && let Some(sum) = outcome.written
@@ -315,6 +322,7 @@ fn expire(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         &target.pack_display(),
         target.kind,
         m,
+        config.shared_repository(),
         &crate::callbacks::meters(progress),
         &mut notice,
     )
@@ -368,7 +376,14 @@ fn repack(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         ..Default::default()
     };
     let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
-    mw::write(&pack_dir, &target.pack_display(), target.kind, &opts, &mut notice).map_err(map_write_error)?;
+    mw::write(
+        &pack_dir,
+        &target.pack_display(),
+        target.kind,
+        &opts,
+        config.shared_repository(),
+        &mut notice,
+    ).map_err(map_write_error)?;
     Ok(0)
 }
 
@@ -440,14 +455,18 @@ fn compact(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     }
     .map_err(map_write_error)?;
     let sum = ObjectId::from_bytes(target.kind, &bytes[bytes.len() - target.kind.byte_len()..])
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let dir = pack_dir.join(midx::CHAIN_DIR);
     let hashes = if with_bitmap {
         crate::bitmaps::existing_name_hashes(&pack_dir, target.kind)
     } else {
         Default::default()
     };
-    mw::write_file(&midx::layer_path(&pack_dir, &sum), &bytes).map_err(map_write_error)?;
+    mw::write_file(
+        &midx::layer_path(&pack_dir, &sum),
+        &bytes,
+        config.shared_repository(),
+    ).map_err(map_write_error)?;
     if with_bitmap {
         let base: Vec<ObjectId> = layers[..start].iter().map(|l| l.checksum()).collect();
         crate::bitmaps::write_for_midx(
@@ -479,7 +498,11 @@ fn compact(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         text.push_str(&l.checksum().to_hex());
         text.push('\n');
     }
-    mw::write_file(&dir.join(midx::CHAIN_FILE), text.as_bytes()).map_err(map_write_error)?;
+    mw::write_file(
+        &dir.join(midx::CHAIN_FILE),
+        text.as_bytes(),
+        config.shared_repository(),
+    ).map_err(map_write_error)?;
     for l in &layers[start..=to] {
         if l.checksum() != sum {
             let _ = std::fs::remove_file(l.path());

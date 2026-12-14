@@ -27,7 +27,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Err(parser.usage_error().into());
     }
     drop(parser);
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut failed = false;
     for name in &args {
         let base = name

@@ -182,7 +182,7 @@ fn log_head_reset(repo: &Repo) {
 }
 
 fn index_tree(repo: &Repo) -> Option<ObjectId> {
-    let (index, _) = repo.read_index().ok()?;
+    let (index, _) = repo.read_index_sparse().ok()?;
     rgit_commit::write_tree(repo.odb(), &index, &Default::default()).ok()
 }
 
@@ -220,7 +220,7 @@ fn merge(
         opts.path_merge = Some(pm);
     }
     rgit_merge::merge_trees(repo.odb(), &base, &ours, &theirs, &opts)
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// The command line's side of [`rgit_porcelain::stash::apply`].
@@ -243,7 +243,7 @@ impl ps::ApplySteps for Steps<'_> {
                 let _ = o.flush();
             }
             Out::Stderr | Out::Error => {
-                let mut e = std::io::stderr().lock();
+                let mut e = crate::argv::stderr();
                 if to == Out::Error {
                     let _ = e.write_all(b"error: ");
                 }
@@ -278,6 +278,7 @@ impl ps::ApplySteps for Steps<'_> {
             &self.repo.setup.cwd.join(&self.repo.setup.git_dir),
             "AUTO_MERGE",
             format!("{}\n", tree.to_hex()).as_bytes(),
+            self.repo.shared(),
         );
     }
 
@@ -350,7 +351,7 @@ fn checkout_result(
     let index_path = repo.setup.cwd.join(repo.index_path());
     let lock = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options())
         .map_err(lock_failed)?;
-    let (index, mtime) = repo.read_index()?;
+    let (index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
     let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
     let wt = Worktree {
@@ -365,8 +366,10 @@ fn checkout_result(
         Some(_) => changed_paths(repo, c_tree, result.tree)?,
         None => Vec::new(),
     };
+    let sparse_dirs = crate::sparse_index::sparse_dirs();
     let mut opts = UnpackOptions {
         sparse: sparse_patterns.as_ref(),
+        sparse_dirs: &sparse_dirs,
         visible: &visible,
         update: true,
         show_all_errors: true,
@@ -384,7 +387,9 @@ fn checkout_result(
             for m in r.porcelain_messages(Porcelain::Merge) {
                 eprintln!("error: {m}");
             }
-            eprintln!("{}", rgit_unpack::messages::ABORTING);
+            if r.aborts() {
+                eprintln!("{}", rgit_unpack::messages::ABORTING);
+            }
             return Ok(Err(128));
         }
         Err(e) => return Err(unpack_failed(e)),
@@ -398,7 +403,7 @@ fn checkout_result(
     if !result.clean {
         let entries = result
             .index_entries(repo.odb())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         for c in &result.conflicts {
             index.remove_path(&c.path);
         }
@@ -414,7 +419,7 @@ fn checkout_result(
                             ..Default::default()
                         },
                     )
-                    .map_err(|e| Die::Fatal(e.to_string()))?;
+                    .map_err(|e| Die::from_error(&e))?;
             }
         }
     }
@@ -452,7 +457,7 @@ fn restore_untracked(repo: &Repo, u: ObjectId) -> Result<bool, Die> {
                         ..Default::default()
                     },
                 )
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         let conv = crate::convert::Converter::checkout(repo, &index)?;
         let symlinks = repo.config.bool("core.symlinks").ok().flatten().unwrap_or(true);
@@ -476,9 +481,13 @@ fn reset_index_keep_new(repo: &Repo, c_tree: ObjectId) -> Result<(), Die> {
     let index_path = repo.setup.cwd.join(repo.index_path());
     let lock = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options())
         .map_err(lock_failed)?;
-    let (merged, mtime) = repo.read_index()?;
-    let mut old = Vec::new();
-    super::flatten(repo, &c_tree, b"", &mut old)?;
+    let (merged, mtime) = repo.read_index_sparse()?;
+    let mut flat = crate::tree_changes::Flat::new();
+    crate::tree_changes::flatten_tree_sparse(repo, &c_tree, &merged, &mut flat)?;
+    let old: Vec<(Vec<u8>, u32, ObjectId)> = flat
+        .into_iter()
+        .map(|(p, s)| (p, s.mode, s.oid))
+        .collect();
     let mut index =
         rgit_porcelain::stash::keep_new(&merged, old, crate::index_config::path_options())
             .map_err(crate::repo_objects::die)?;

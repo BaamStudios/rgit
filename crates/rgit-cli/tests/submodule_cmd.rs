@@ -434,3 +434,165 @@ fn remote_helper_of_gitmodules_is_not_started() {
     );
     assert!(!mark.exists(), "the helper of a .gitmodules URL ran");
 }
+
+/// A superproject whose submodules `hippo` and `hippo/hooks` have git
+/// directories that nest, checked out in `c` without them.
+fn nested_names() -> Fixture {
+    Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["config", "--global", "protocol.file.allow", "always"])
+        .git(["init", "-q", "nested"])
+        .write("nested/f", "f\n")
+        .git(["-C", "nested", "add", "f"])
+        .git(["-C", "nested", "commit", "-q", "-m", "init"])
+        .write(
+            "nested/.gitmodules",
+            "[submodule \"hippo\"]\n\turl = .\n\tpath = thing1\n\
+             [submodule \"hippo/hooks\"]\n\turl = .\n\tpath = thing2\n",
+        )
+        .git(["clone", "-q", "nested", "nested/thing1"])
+        .git(["clone", "-q", "nested", "nested/thing2"])
+        .git(["-C", "nested", "add", ".gitmodules", "thing1", "thing2"])
+        .git(["-C", "nested", "commit", "-q", "-m", "submodules"])
+        .git(["clone", "-q", "nested", "c"])
+        .write("c/d/keep", "")
+}
+
+#[test]
+fn nested_git_dirs_are_refused() {
+    // The paths are shown relative to the top, also from a subdirectory.
+    let mut fx = nested_names();
+    fx.compare(["submodule", "update", "--init", "--", "thing1"])
+        .in_dir("c")
+        .checks(checks())
+        .run();
+    fx.compare(["submodule", "update", "--init", "--", "thing2"])
+        .in_dir("c")
+        .output_only()
+        .run();
+    fx.compare(["submodule", "update", "--init", "--", "../thing2"])
+        .in_dir("c/d")
+        .output_only()
+        .run();
+}
+
+/// A git directory that appears while the clone of a nested one runs makes
+/// that clone give way (the check is repeated after the clone). The hook
+/// is a shell script, so the test runs where scripts are executable.
+#[cfg(unix)]
+#[test]
+fn nested_git_dir_made_during_the_clone() {
+    use std::process::Command;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let run = |dir: &std::path::Path, bin: &str, args: &[&str]| {
+        Command::new(bin)
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "a")
+            .env("GIT_AUTHOR_EMAIL", "a@a")
+            .env("GIT_COMMITTER_NAME", "a")
+            .env("GIT_COMMITTER_EMAIL", "a@a")
+            .output()
+            .unwrap()
+    };
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let o = run(dir, "git", args);
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    };
+    let rgit = env!("CARGO_BIN_EXE_rgit");
+    git(
+        &root,
+        &["config", "--global", "protocol.file.allow", "always"],
+    );
+    git(&root, &["init", "-q", "up"]);
+    let up = root.join("up");
+    std::fs::write(up.join("f"), "f\n").unwrap();
+    git(&up, &["add", "f"]);
+    git(&up, &["commit", "-q", "-m", "i"]);
+    let url = format!("file://{}", up.display());
+    git(&root, &["init", "-q", "sup"]);
+    let sup = root.join("sup");
+    git(
+        &sup,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            "--name",
+            "hippo/hooks",
+            &url,
+            "thing2",
+        ],
+    );
+    git(&sup, &["commit", "-q", "-m", "s"]);
+    git(&root, &["clone", "-q", "sup", "c"]);
+    let c = root.join("c");
+    // While the upstream serves the clone, the enclosing git directory
+    // `modules/hippo` springs into being.
+    let outer = c.join(".git/modules/hippo");
+    let hook = root.join("hook.sh");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nmkdir -p {o}/objects {o}/refs\necho 'ref: refs/heads/main' > {o}/HEAD\nexec \"$@\"\n",
+            o = outer.display()
+        ),
+    )
+    .unwrap();
+    // The hook runs through the shell, so on Windows the mode does not matter.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(
+        &root,
+        &[
+            "config",
+            "--global",
+            "uploadpack.packObjectsHook",
+            hook.to_str().unwrap(),
+        ],
+    );
+    let o = run(&c, rgit, &["submodule", "update", "--init", "--", "thing2"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    let inner = c.join(".git/modules/hippo/hooks");
+    // `submodule update` retries a failed clone once, then gives up.
+    assert!(!o.status.success(), "{err}");
+    assert!(
+        err.contains(&format!(
+            "error: submodule git dir '{}' is inside git dir '{}'",
+            inner.display(),
+            outer.display()
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!(
+            "fatal: refusing to create/use '{}' in another submodule's git dir. \
+             Enabling extensions.submodulePathConfig should fix this.",
+            inner.display()
+        )),
+        "{err}"
+    );
+    // No hint on the first failure (the retry is refused up front, with one).
+    assert!(
+        !err.split("Failed to clone")
+            .next()
+            .unwrap()
+            .contains("hint:"),
+        "{err}"
+    );
+    assert!(!inner.join("HEAD").exists(), "{err}");
+    assert!(outer.join("HEAD").exists());
+}

@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rgit_hash::ObjectId;
+use rgit_object::ObjectKind;
 use rgit_odb::ObjectDatabase;
 use rgit_pack::write::ListedObject;
 use rgit_progress::callback::Sink;
@@ -55,6 +56,9 @@ pub struct Selection<'a> {
     pub loose_ids: HashSet<ObjectId>,
     /// The walk of what is reachable.
     pub walk: Walk<'a>,
+    /// What the references under `refs/tags/` point to (peeled too), for
+    /// [`rgit_pack::write::pack_order_tagged`].
+    pub tagged: rgit_hash::OidSet,
     /// The objects of the new pack, in walk order; `None`: all of
     /// `walk.listed` (not copied).
     chosen: Option<Vec<ListedObject>>,
@@ -150,9 +154,18 @@ pub fn select<'a>(
         // Missing reflog entries are skipped, but not a missing parent of
         // a commit only a reflog reaches.
         walk.strict_parents = true;
-        let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
-        walk.walk(&strict, false)?;
-        walk.walk(&roots.weak, true)?;
+        // One walk from all the tips, so that commits of the same date
+        // come out in the order git's single queue gives them.
+        let mut tips: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
+        // Trees and blobs the index and reflogs name come after the
+        // commits, as the pending objects of git's walk do.
+        let (commits, others): (Vec<ObjectId>, Vec<ObjectId>) =
+            roots.weak.iter().filter(|id| odb.contains(id)).partition(
+                |id| matches!(odb.header(id), Ok(Some(h)) if h.kind == ObjectKind::Commit),
+            );
+        tips.extend(commits);
+        walk.walk(&tips, false)?;
+        walk.walk(&others, true)?;
     }
 
     // What goes into the new pack: a copy of the walk's list only when
@@ -175,8 +188,8 @@ pub fn select<'a>(
         extra.extend(loose_ids.iter().filter(|id| !walk.seen.contains(id)));
         extra.sort();
         extra.dedup();
-        let described = rgit_pack::write::describe(odb, kind, &extra)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+        let described =
+            rgit_pack::write::describe(odb, kind, &extra).map_err(|e| Error::from_source(&e))?;
         if !described.is_empty() {
             chosen.get_or_insert_with(|| walk.listed.clone()).extend(
                 described
@@ -197,12 +210,9 @@ pub fn select<'a>(
         ids.sort();
         ids.dedup();
         if !ids.is_empty() {
-            let described = rgit_pack::write::describe(odb, kind, &ids)
-                .map_err(|e| Error::fatal(e.to_string()))?;
-            let ordered = rgit_pack::write::pack_order(
-                &described,
-                &rgit_pack::write::tag_targets(odb, &described),
-            );
+            let described =
+                rgit_pack::write::describe(odb, kind, &ids).map_err(|e| Error::from_source(&e))?;
+            let ordered = super::reach::git_pack_order(odb, &described);
             if let Some(c) = store::write_pack(odb, &pack_dir, &ordered, pack_options)? {
                 let name = format!("pack-{}", c.to_hex());
                 let marker = pack_dir.join(format!("{name}.promisor"));
@@ -217,11 +227,13 @@ pub fn select<'a>(
     if options.check_closure {
         check_closure(odb, chosen.as_deref().unwrap_or(&walk.listed), sink)?;
     }
+    let tagged = reach::tagged_objects(sources, odb);
     Ok(Selection {
         packs,
         loose,
         loose_ids,
         walk,
+        tagged,
         chosen,
         promisor_pack,
     })

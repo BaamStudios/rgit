@@ -646,6 +646,12 @@ impl SparseIndex {
             self.event(SparseEvent::ConvertToSparse);
             return collapse(odb, cone, index, None).or_else(expanded);
         }
+        // An index read sparse and kept so in memory is written as it is:
+        // nothing is converted, and the cache tree stays as the command
+        // left it (invalidated by `add`, for one).
+        if index.is_sparse_index() && !self.unpacked {
+            return None;
+        }
         let origin = self.origin.as_ref();
         if self.unpacked
             && origin.is_none_or(|o| o.dirs.is_empty())
@@ -674,6 +680,40 @@ pub fn expand(
         return Ok(());
     }
     index.expand_sparse(read)?;
+    index.set_sparse_origin(None);
+    Ok(())
+}
+
+/// Replaces the sparse directory entries of `index` that `pathspec` matches
+/// or may match inside by the files of their trees (see [`expand`]); the
+/// others stay. A pathspec without positive items, with exclusions or
+/// case-insensitive items expands all of them.
+///
+/// # Errors
+/// A tree `read` does not find.
+pub fn expand_matching(
+    index: &mut Index,
+    pathspec: &rgit_pathspec::Pathspec,
+    read: &mut dyn FnMut(&ObjectId) -> Option<Vec<u8>>,
+) -> Result<(), rgit_index::Error> {
+    if !index.is_sparse_index() {
+        return Ok(());
+    }
+    let everything = !pathspec.items().iter().any(|i| !i.is_exclude())
+        || pathspec
+            .items()
+            .iter()
+            .any(|i| i.is_exclude() || i.magic().contains(rgit_pathspec::Magic::ICASE));
+    if everything {
+        return expand(index, read);
+    }
+    let which = |dir: &[u8]| {
+        let bare = dir.strip_suffix(b"/").unwrap_or(dir);
+        pathspec.match_path(bare).is_some()
+            || pathspec.match_path(dir).is_some()
+            || reaches_inside(&[dir.to_vec()], pathspec, false)
+    };
+    index.expand_sparse_where(read, &which)?;
     index.set_sparse_origin(None);
     Ok(())
 }
@@ -724,6 +764,33 @@ pub fn pathspec_reaches_inside(
         .map(|e| e.path().to_vec())
         .collect();
     reaches_inside(&dirs, pathspec, fold)
+}
+
+/// [`pathspec_reaches_inside`] where a literal path below a sparse
+/// directory does not count (git finds nothing known to it there, as
+/// `add` and `restore` report).
+pub fn wildcards_reach_inside(
+    index: &Index,
+    pathspec: &rgit_pathspec::Pathspec,
+    fold: bool,
+) -> bool {
+    if !index.is_sparse() {
+        return false;
+    }
+    if pathspec
+        .items()
+        .iter()
+        .any(|i| i.is_exclude() || (!fold && i.magic().contains(rgit_pathspec::Magic::ICASE)))
+    {
+        return true;
+    }
+    let dirs: Vec<Vec<u8>> = index
+        .entries()
+        .iter()
+        .filter(|e| e.mode.is_dir())
+        .map(|e| e.path().to_vec())
+        .collect();
+    reaches_inside_with(&dirs, pathspec, fold, false)
 }
 
 /// The object at `path` below `tree`.
@@ -855,6 +922,20 @@ impl<'a> IndexIo<'a> {
         self.with_hooks(|hooks| index.write_locked_with(file, opts, hooks))
     }
 
+    /// [`IndexIo::write_locked`] that also returns the index the file
+    /// holds when it is not `index` itself.
+    ///
+    /// # Errors
+    /// See [`Index::write_locked_with`].
+    pub fn write_locked_transformed(
+        &self,
+        index: &Index,
+        file: &mut rgit_fs::LockFile,
+        opts: &rgit_index::WriteOptions,
+    ) -> std::io::Result<Option<Index>> {
+        self.with_hooks(|hooks| index.write_locked_transformed(file, opts, hooks))
+    }
+
     /// Tell the observer that the index file at `path` was written.
     pub fn notify_written(&self, path: &Path) {
         if let Some(f) = self.observer {
@@ -920,6 +1001,15 @@ impl IndexWatch {
 }
 
 fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec, fold: bool) -> bool {
+    reaches_inside_with(dirs, pathspec, fold, true)
+}
+
+fn reaches_inside_with(
+    dirs: &[Vec<u8>],
+    pathspec: &rgit_pathspec::Pathspec,
+    fold: bool,
+    literals: bool,
+) -> bool {
     let items: Vec<_> = pathspec
         .items()
         .iter()
@@ -944,7 +1034,7 @@ fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec, fold: bo
             };
             if !wild {
                 // A literal path below the directory.
-                return starts(fixed, d) && fixed.len() > d.len();
+                return literals && starts(fixed, d) && fixed.len() > d.len();
             }
             if !starts(fixed, d) && !starts(d, fixed) {
                 return false;
@@ -984,6 +1074,14 @@ fn collapse(
     // The trees of sparse directory entries are written (git leaves the
     // other trees of the cache tree unwritten).
     for e in collapsed.entries().iter().filter(|e| e.mode.is_dir()) {
+        // A sparse directory entry the index already had names a tree
+        // that is there (and need not be looked up in the pack indexes).
+        if index
+            .get(e.path(), rgit_index::Stage::MERGED)
+            .is_some_and(|k| k.mode.is_dir() && k.id == e.id)
+        {
+            continue;
+        }
         if matches!(odb.header(&e.id), Ok(Some(_))) {
             continue;
         }
@@ -1009,14 +1107,15 @@ fn layout(
     origin: Option<&SparseOrigin>,
 ) -> Option<Index> {
     let tree = build_cache_tree(odb, index)?;
-    let mut full = index.clone();
-    full.set_cache_tree(Some(tree));
     let outside = |d: &[u8]| cone.dir_match(d) == Some(DirMatch::Excluded);
     let keep = |d: &[u8]| origin.is_some_and(|o| o.has_file_below(d));
-    Some(full.collapse_sparse(&CollapseRules {
-        outside: &outside,
-        keep: &keep,
-    }))
+    Some(index.collapse_sparse_using(
+        tree,
+        &CollapseRules {
+            outside: &outside,
+            keep: &keep,
+        },
+    ))
 }
 
 /// The cache tree for `index` with its trees written, as git's expansion
@@ -1039,6 +1138,13 @@ pub fn write_cache_tree(odb: &ObjectDatabase, index: &Index) -> Option<CacheTree
 fn build_cache_tree(odb: &ObjectDatabase, index: &Index) -> Option<CacheTree> {
     if index.has_conflicts() {
         return None;
+    }
+    // A cache tree that is valid for exactly these entries is the one
+    // to use: nothing needs to be hashed.
+    if let Some(old) = index.cache_tree() {
+        if let Some(root) = rgit_unpack::reuse_node(&old.root, index.entries(), 0) {
+            return Some(CacheTree { root });
+        }
     }
     let entries: Vec<&rgit_index::Entry> = index.entries().iter().collect();
     let (_, root) = build(odb, &entries, 0, b"", false)?;

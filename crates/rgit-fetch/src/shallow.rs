@@ -43,7 +43,11 @@ pub fn read(path: &Path, hash: HashKind) -> Vec<ObjectId> {
 
 /// Write `commits` to `path` (sorted, through `<path>.lock`); an empty set
 /// removes the file.
-pub fn write(path: &Path, commits: &BTreeSet<ObjectId>) -> Result<()> {
+pub fn write(
+    path: &Path,
+    commits: &BTreeSet<ObjectId>,
+    shared: rgit_fs::SharedRepository,
+) -> Result<()> {
     if commits.is_empty() {
         match std::fs::remove_file(path) {
             Ok(()) => return Ok(()),
@@ -56,7 +60,7 @@ pub fn write(path: &Path, commits: &BTreeSet<ObjectId>) -> Result<()> {
         text.push_str(&c.to_hex());
         text.push('\n');
     }
-    let mut lock = rgit_fs::LockFile::acquire(path, &rgit_fs::LockOptions::default())
+    let mut lock = rgit_fs::LockFile::acquire(path, &rgit_fs::LockOptions::new(shared))
         .map_err(|e| crate::Error::fatal(e.to_string()))?;
     lock.write_all(text.as_bytes())?;
     lock.commit()

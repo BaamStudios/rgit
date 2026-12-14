@@ -58,8 +58,10 @@ impl PackStore {
 
     /// The pack holding `oid` and the offset of its entry.
     pub(crate) fn locate(&self, oid: &ObjectId) -> Option<(Arc<rgit_pack::Pack>, u64)> {
-        for pack in self.set.packs_shared_list().iter() {
+        let packs = self.set.packs_shared_list();
+        for (at, pack) in self.set.search_order(&packs) {
             if let Some(pos) = pack.index().lookup(oid) {
+                self.set.note_hit(at);
                 if let Ok(off) = pack.index().offset_at(pos) {
                     return Some((pack.clone(), off));
                 }
@@ -201,6 +203,7 @@ impl ObjectStore for PackStore {
 }
 
 /// One object directory: its loose objects and packs.
+#[derive(Clone)]
 pub(crate) struct ObjectDir {
     pub(crate) loose: Arc<LooseStore>,
     pub(crate) packs: Arc<PackStore>,

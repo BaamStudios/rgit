@@ -346,6 +346,11 @@ impl<T> Files<'_, T> {
         }
     }
 
+    /// Forgets what was loaded of a side (it is loaded again when needed).
+    fn release(&mut self, key: (usize, bool)) {
+        self.cache[2 * key.0 + usize::from(key.1)] = None;
+    }
+
     fn pieces(&self, key: (usize, bool)) -> &Pieces {
         self.cache[2 * key.0 + usize::from(key.1)]
             .as_ref()
@@ -805,6 +810,11 @@ fn match_by_score<T>(
             }
         }
         all.extend(best);
+        // The destination is compared with every source by now: a pure
+        // addition is not needed again, so its contents need not stay.
+        if files.pairs[d].one.is_none() {
+            files.release((d, true));
+        }
     }
     // `all` is in destination order and slot order; the sort is stable.
     all.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));

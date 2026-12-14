@@ -15,10 +15,10 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flate2::Compression;
-use flate2::write::ZlibEncoder;
 use rgit_fs::{OBJECT_PREFIX, SharedRepository, TempFile, harden};
 use rgit_hash::{HashKind, Hasher, ObjectId, Prefix, object_hasher};
 use rgit_object::{Error as ObjError, ObjectHeader, ObjectKind};
+use rgit_pack::deflate::Deflater;
 
 use crate::store::{ObjectStore, RawObject};
 use crate::stream::ObjectReader;
@@ -35,6 +35,18 @@ const MAX_PREALLOC: u64 = 64 << 20;
 /// compressed form is collected, before it is passed on when a loose
 /// object is written.
 const WRITE_BUFFER: usize = 64 * 1024;
+
+/// What a loose object is written from.
+enum Input<'a> {
+    /// The whole content in memory.
+    Slice(&'a [u8]),
+    /// Content read piece by piece (large objects).
+    Stream(&'a mut dyn Read),
+    /// Content in pieces of the caller's choosing: each call replaces the
+    /// piece and says whether it is the last one; the end of the stream
+    /// is asked for in a call of its own after it.
+    Pieces(&'a mut dyn FnMut(&mut Vec<u8>) -> io::Result<bool>),
+}
 
 /// The loose objects of one `objects` directory.
 ///
@@ -141,6 +153,11 @@ impl LooseStore {
     /// Whether `oid` may be stored loose according to the cached listing.
     fn maybe_here(&self, oid: &ObjectId) -> bool {
         self.listed(oid) != Listed::No
+    }
+
+    /// `core.sharedRepository` this store was opened with.
+    pub fn shared(&self) -> SharedRepository {
+        self.options.shared
     }
 
     /// The `objects` directory.
@@ -435,7 +452,7 @@ impl LooseStore {
         if self.freshen(&oid) {
             return Ok(oid);
         }
-        self.write_new(oid, kind, data.len() as u64, &mut &data[..], None)?;
+        self.write_new(oid, kind, data.len() as u64, Input::Slice(data), None)?;
         Ok(oid)
     }
 
@@ -448,7 +465,7 @@ impl LooseStore {
         kind: ObjectKind,
         data: &[u8],
     ) -> Result<ObjectId, Error> {
-        self.write_new(oid, kind, data.len() as u64, &mut &data[..], None)
+        self.write_new(oid, kind, data.len() as u64, Input::Slice(data), None)
     }
 
     /// Write an object of known `size` read from `reader` without holding
@@ -460,7 +477,32 @@ impl LooseStore {
         reader: &mut dyn Read,
     ) -> Result<ObjectId, Error> {
         let hasher = object_hasher(self.hash, kind.name(), size);
-        self.write_new(self.hash.null(), kind, size, reader, Some(hasher))
+        self.write_new(
+            self.hash.null(),
+            kind,
+            size,
+            Input::Stream(reader),
+            Some(hasher),
+        )
+    }
+
+    /// [`LooseStore::write_stream`] for content that comes in pieces (the
+    /// way `unpack-objects` streams a large object): `next` replaces the
+    /// piece it is given and says whether it was the last.
+    pub fn write_pieces(
+        &self,
+        kind: ObjectKind,
+        size: u64,
+        next: &mut dyn FnMut(&mut Vec<u8>) -> io::Result<bool>,
+    ) -> Result<ObjectId, Error> {
+        let hasher = object_hasher(self.hash, kind.name(), size);
+        self.write_new(
+            self.hash.null(),
+            kind,
+            size,
+            Input::Pieces(next),
+            Some(hasher),
+        )
     }
 
     /// Compress into a temp file in `objects/`, then rename into place.
@@ -470,7 +512,7 @@ impl LooseStore {
         oid: ObjectId,
         kind: ObjectKind,
         size: u64,
-        reader: &mut dyn Read,
+        input: Input<'_>,
         mut hasher: Option<Hasher>,
     ) -> Result<ObjectId, Error> {
         let dir_err = |e: io::Error| {
@@ -482,36 +524,77 @@ impl LooseStore {
                 Error::io(self.dir.display().to_string(), e)
             }
         };
-        let mut tmp = TempFile::with_mode(&self.dir, OBJECT_PREFIX, 0o444).map_err(dir_err)?;
+        let mut tmp = TempFile::with_mode(&self.dir, OBJECT_PREFIX, 0o444, self.options.shared)
+            .map_err(dir_err)?;
         let tmp_err = |e: io::Error| Error::io(tmp_display(&self.dir), e);
         {
-            // Buffered: the encoder hands on the two bytes of the zlib
-            // header on their own, and a small object (most trees and
-            // commits, many blobs) is then one `write` instead of two.
-            let file = io::BufWriter::with_capacity(WRITE_BUFFER, tmp.file_mut());
-            let mut z = ZlibEncoder::new(file, Compression::new(self.options.compression));
+            // Fed to zlib as git does, so that the file has git's bytes: the
+            // header on its own, then the whole content with the end asked
+            // for at once; content that is streamed (`write_stream`) in
+            // pieces of 8 KiB and the end asked for last.
+            let mut file = io::BufWriter::with_capacity(WRITE_BUFFER, tmp.file_mut());
+            let mut z = Deflater::new(Compression::new(self.options.compression), 4096);
             let header = ObjectHeader { kind, size }.to_bytes();
-            z.write_all(&header).map_err(tmp_err)?;
-            let mut buf = vec![0u8; size.min(WRITE_BUFFER as u64) as usize];
-            let mut left = size;
-            while left > 0 {
-                let want = left.min(buf.len() as u64) as usize;
-                let n = reader.read(&mut buf[..want]).map_err(tmp_err)?;
-                if n == 0 {
-                    return Err(tmp_err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "short read while writing object",
-                    )));
+            z.feed(&header, &mut file).map_err(tmp_err)?;
+            match input {
+                Input::Slice(data) => {
+                    if let Some(h) = hasher.as_mut() {
+                        h.update(data);
+                    }
+                    z.finish(data, &mut file).map_err(tmp_err)?;
                 }
-                if let Some(h) = hasher.as_mut() {
-                    h.update(&buf[..n]);
+                Input::Pieces(next) => {
+                    let mut piece = Vec::new();
+                    let mut total = 0u64;
+                    loop {
+                        let last = next(&mut piece).map_err(tmp_err)?;
+                        total += piece.len() as u64;
+                        if let Some(h) = hasher.as_mut() {
+                            h.update(&piece);
+                        }
+                        z.feed(&piece, &mut file).map_err(tmp_err)?;
+                        if last {
+                            z.finish(&[], &mut file).map_err(tmp_err)?;
+                            break;
+                        }
+                    }
+                    if total != size {
+                        return Err(tmp_err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "object size differs from its header",
+                        )));
+                    }
                 }
-                z.write_all(&buf[..n]).map_err(tmp_err)?;
-                left -= n as u64;
+                Input::Stream(reader) => {
+                    let mut buf = vec![0u8; size.min(8192) as usize];
+                    let mut left = size;
+                    while left > 0 {
+                        let want = left.min(buf.len() as u64) as usize;
+                        let mut got = 0;
+                        while got < want {
+                            let n = match reader.read(&mut buf[got..want]) {
+                                Ok(0) => {
+                                    return Err(tmp_err(io::Error::new(
+                                        io::ErrorKind::UnexpectedEof,
+                                        "short read while writing object",
+                                    )));
+                                }
+                                Ok(n) => n,
+                                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                                Err(e) => return Err(tmp_err(e)),
+                            };
+                            got += n;
+                        }
+                        if let Some(h) = hasher.as_mut() {
+                            h.update(&buf[..want]);
+                        }
+                        z.feed(&buf[..want], &mut file).map_err(tmp_err)?;
+                        left -= want as u64;
+                    }
+                    z.finish(&[], &mut file).map_err(tmp_err)?;
+                }
             }
-            z.finish()
-                .and_then(|mut file| file.flush())
-                .map_err(tmp_err)?;
+            file.flush().map_err(tmp_err)?;
         }
         let oid = match hasher {
             Some(h) => {
@@ -529,9 +612,6 @@ impl LooseStore {
             } else {
                 harden(tmp.file_mut(), method).map_err(tmp_err)?;
             }
-        }
-        if self.options.shared != SharedRepository::Umask {
-            set_shared_file_mode(tmp.path(), self.options.shared).map_err(tmp_err)?;
         }
         let dest = self.path_of(&oid);
         let fan_made = &self.fan_made[usize::from(oid.as_bytes()[0])];
@@ -571,21 +651,6 @@ impl LooseStore {
 
 fn tmp_display(dir: &Path) -> String {
     format!("{}/{OBJECT_PREFIX}XXXXXX", dir.display())
-}
-
-/// Loose object files are read-only: `core.sharedRepository` widens read
-/// access but never adds write bits.
-fn set_shared_file_mode(path: &Path, shared: SharedRepository) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let current = fs::metadata(path)?.permissions().mode() & 0o777;
-        let mode = shared.adjust_file_mode(current) & !0o222;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = (path, shared);
-    Ok(())
 }
 
 /// Create `objects/xx`. In a shared repository it gets the group (and other)
@@ -675,7 +740,9 @@ fn read_content<R: Read>(
     if data.len() as u64 > size {
         return Err(mismatch(data.len() as u64));
     }
-    let mut chunk = vec![0u8; 64 * 1024];
+    // Most objects are small: do not clear 64 KiB for each of them.
+    let want = (size - data.len() as u64).min(64 * 1024) as usize + 1;
+    let mut chunk = vec![0u8; want.max(16)];
     loop {
         let n = inf
             .read(&mut chunk)

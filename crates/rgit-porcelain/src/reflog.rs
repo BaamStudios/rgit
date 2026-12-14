@@ -444,9 +444,15 @@ impl StaleFix {
 }
 
 /// What [`prune`] did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Pruned {
+    /// The lock of the reference could not be taken (what git prints after
+    /// `error: cannot lock ref '<name>': `); nothing was pruned.
+    pub lock_error: Option<String>,
+    /// With `lock_error`: the lock files whose permission bits could not
+    /// be fixed (`core.sharedRepository`).
+    pub lock_notes: Vec<std::path::PathBuf>,
     /// Entries that went (or would go, with `dry_run`).
     pub pruned: usize,
     /// Entries that stay.
@@ -478,6 +484,38 @@ pub fn prune(
     let logs = FilesReflog::new(&log.git_dir, common_dir, kind);
     let Ok(Some(data)) = logs.read_raw(&log.name) else {
         return result;
+    };
+    // git takes the lock of the reference first, which leaves the (empty)
+    // directories above a hierarchical name behind, also after a dry run.
+    let per_worktree = ["refs/bisect/", "refs/worktree/", "refs/rewritten/"]
+        .iter()
+        .any(|p| log.name.starts_with(p));
+    let ref_dir = if per_worktree {
+        &log.git_dir
+    } else {
+        common_dir
+    };
+    let _lock = if !repo.refs.store().is_reftable()
+        && (log.name.starts_with("refs/") || log.name == "HEAD")
+    {
+        let path = if log.name == "HEAD" {
+            log.git_dir.join("HEAD")
+        } else {
+            ref_dir.join(&log.name)
+        };
+        if let Some(parent) = path.parent() {
+            let _ = rgit_fs::create_dir_all_shared(parent, repo.shared());
+        }
+        match rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::new(repo.shared())) {
+            Ok(lock) => Some(lock),
+            Err(e) => {
+                result.lock_error = Some(e.to_string());
+                result.lock_notes = rgit_fs::permission_failures(&e);
+                return result;
+            }
+        }
+    } else {
+        None
     };
     let entries = Entry::parse_all(&data, kind);
     let mut tips: Vec<ObjectId> = tip(&log.git_dir, common_dir, kind, &log.name)

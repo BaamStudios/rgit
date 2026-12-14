@@ -10,6 +10,35 @@ use rgit_refs::RefStore;
 /// directory `dir`: its `.git` directory or `gitdir:` file, then `HEAD`.
 /// `None` when there is none or it cannot be read.
 pub fn submodule_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
+    let git_dir = nested_git_dir(dir)?;
+    rgit_refs::files::FilesStore::new(git_dir, hash)
+        .resolve_oid("HEAD")
+        .ok()
+        .flatten()
+}
+
+/// Like [`submodule_head`] for comparing a gitlink with the work tree: a
+/// nested repository that has a commit checked out but uses the other
+/// object format gives the null id. Its commit is not an id of `hash`, so
+/// it never equals the recorded one (git shows such a submodule as
+/// modified, with the null id on the work tree side).
+pub fn submodule_head_or_other(dir: &Path, hash: HashKind) -> Option<ObjectId> {
+    submodule_head(dir, hash)
+        .or_else(|| submodule_of_other_hash(dir, hash).then(|| ObjectId::null(hash)))
+}
+
+/// The commit checked out at `dir` in whatever object format that
+/// repository uses (it can differ from `hash`): what `git submodule`
+/// shows, since it asks the nested repository itself.
+pub fn submodule_head_any(dir: &Path, hash: HashKind) -> Option<ObjectId> {
+    let other = match hash {
+        HashKind::Sha1 => HashKind::Sha256,
+        HashKind::Sha256 => HashKind::Sha1,
+    };
+    submodule_head(dir, hash).or_else(|| submodule_head(dir, other))
+}
+
+fn nested_git_dir(dir: &Path) -> Option<std::path::PathBuf> {
     let dot_git = dir.join(".git");
     let meta = std::fs::metadata(&dot_git).ok()?;
     let git_dir = if meta.is_dir() {
@@ -20,10 +49,7 @@ pub fn submodule_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
         let target = std::str::from_utf8(rest).ok()?.trim();
         dir.join(target)
     };
-    rgit_refs::files::FilesStore::new(git_dir, hash)
-        .resolve_oid("HEAD")
-        .ok()
-        .flatten()
+    Some(git_dir)
 }
 
 /// Whether the nested repository at `dir` has a commit checked out but
@@ -234,7 +260,7 @@ pub fn state(
     {
         return (State::Uninitialized, None);
     }
-    let head = submodule_head(dir, hash);
+    let head = submodule_head_any(dir, hash);
     if head == Some(m.oid) {
         (State::Current, head)
     } else {
@@ -295,7 +321,7 @@ pub fn resolve_relative_url(rel: &str, base: &str, up_path: Option<&str>) -> Res
         rel.as_bytes(),
     )
     .map(|u| u.to_str_lossy().into_owned())
-    .map_err(|e| Error::fatal(e.to_string()))
+    .map_err(|e| Error::from_source(&e))
 }
 
 /// What `git submodule init` writes for one submodule ([`init_plan`]).
@@ -347,7 +373,12 @@ use crate::messages::submodule as msg;
 /// # Errors
 ///
 /// The file cannot be written.
-pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<()> {
+pub fn set_in_file(
+    path: &Path,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: Option<&str>,
+) -> Result<()> {
     // Names that are not UTF-8 go into the file as their raw bytes.
     let key = rgit_bstr::to_bytes(key);
     let raw = value.map(rgit_bstr::to_bytes);
@@ -358,10 +389,10 @@ pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<()> {
         all: value.is_none(),
         comment: None,
     };
-    match rgit_config::write::set_in_file(path, &Default::default(), &req) {
+    match rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared), &req) {
         Ok(()) => Ok(()),
         Err(_) if value.is_none() => Ok(()),
-        Err(e) => Err(Error::fatal(e.to_string())),
+        Err(e) => Err(Error::from_source(&e)),
     }
 }
 
@@ -415,9 +446,12 @@ pub fn connect(work_tree: &Path, git_dir: &Path) -> Result<()> {
         work_tree.join_git(".git"),
         format!("gitdir: {}\n", to_git.to_string_lossy()),
     )
-    .map_err(|e| Error::fatal(e.to_string()))?;
+    .map_err(|e| Error::from_source(&e))?;
     set_in_file(
         &git_dir.join_git("config"),
+        // The configuration of the submodule's own repository, whose
+        // `core.sharedRepository` is not read here.
+        rgit_fs::SharedRepository::Umask,
         "core.worktree",
         Some(&to_wt.to_string_lossy()),
     )
@@ -454,9 +488,9 @@ pub fn move_git_dir(from: &Path, target: &Path) -> Result<()> {
         })
         .collect();
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Error::fatal(e.to_string()))?;
+        std::fs::create_dir_all(parent).map_err(|e| Error::from_source(&e))?;
     }
-    std::fs::rename(from, target).map_err(|e| Error::fatal(e.to_string()))?;
+    std::fs::rename(from, target).map_err(|e| Error::from_source(&e))?;
     for (rel, wt) in nested {
         if wt.join_git(".git").is_file() {
             connect(&wt, &target.join_git(rel))?;

@@ -96,6 +96,9 @@ impl Graph {
     }
 }
 
+/// Deltas resolved between two lets-go of the pack pages read.
+const TRIM_EVERY: u64 = 4096;
+
 /// Everything the workers share.
 pub(crate) struct Ctx<'a, 'p> {
     pub pack: &'a [u8],
@@ -109,6 +112,9 @@ pub(crate) struct Ctx<'a, 'p> {
     pub abort: AtomicBool,
     pub error: Mutex<Option<Error>>,
     pub resolved: AtomicU64,
+    /// Lets go of the pages of the pack read so far (see
+    /// `FileData::release`), called now and then.
+    pub trim: Option<&'a (dyn Fn() + Sync)>,
     pub progress: Option<Mutex<&'p mut (dyn Progress + 'static)>>,
 }
 
@@ -150,6 +156,11 @@ impl Ctx<'_, '_> {
 
     fn tick(&self) {
         let n = self.resolved.fetch_add(1, Ordering::AcqRel) + 1;
+        if n % TRIM_EVERY == 0 {
+            if let Some(trim) = self.trim {
+                trim();
+            }
+        }
         if let Some(p) = &self.progress {
             let mut p = p.lock().unwrap_or_else(|p| p.into_inner());
             p.update(n, 0);
@@ -255,7 +266,7 @@ struct Frame {
 /// The `error:` line git prints before "failed to apply delta": none for
 /// deltas shorter than four bytes or with the wrong base size, the opcode
 /// message for opcode 0, otherwise "delta replay has gone wild".
-fn delta_note(delta: &[u8], reason: crate::DeltaError) -> Option<&'static str> {
+pub(super) fn delta_note(delta: &[u8], reason: crate::DeltaError) -> Option<&'static str> {
     use super::messages as m;
     if delta.len() < 4 || reason == "base size mismatch" || reason == "truncated delta header" {
         None
@@ -268,6 +279,7 @@ fn delta_note(delta: &[u8], reason: crate::DeltaError) -> Option<&'static str> {
 
 /// Resolve all deltas reachable from the base objects of the pack.
 /// Returns the number of resolved deltas.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_all(
     pack: &[u8],
     entries: &[Entry],
@@ -275,6 +287,7 @@ pub(crate) fn resolve_all(
     graph: &Graph,
     opts: &Options,
     checker: &Checker<'_>,
+    trim: Option<&(dyn Fn() + Sync)>,
     progress: Option<&mut (dyn Progress + 'static)>,
 ) -> Result<u64, Error> {
     let roots: Vec<u32> = entries
@@ -300,6 +313,7 @@ pub(crate) fn resolve_all(
         abort: AtomicBool::new(false),
         error: Mutex::new(None),
         resolved: AtomicU64::new(0),
+        trim,
         progress: progress.map(Mutex::new),
     };
     let next = AtomicUsize::new(0);

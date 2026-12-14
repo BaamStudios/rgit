@@ -416,7 +416,7 @@ pub fn archive(ctx: &Context, argv: &[String], output: Option<String>, origin: O
         ..Default::default()
     };
     let pathspec =
-        Pathspec::parse(&args[1..], &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        Pathspec::parse(&args[1..], &opts).map_err(|e| Die::from_error(&e))?;
     if !base.is_empty() {
         for item in pathspec.items().iter().filter(|i| !i.is_exclude()) {
             let p = item.pattern();
@@ -449,13 +449,13 @@ pub fn archive(ctx: &Context, argv: &[String], output: Option<String>, origin: O
         _ => repo
             .config
             .int("tar.umask")
-            .map_err(|e| Die::Fatal(e.to_string()))?
+            .map_err(|e| Die::from_error(&e))?
             .map_or(0o002, |v| v as u32),
     };
     let big_file_threshold = repo
         .config
         .int64("core.bigfilethreshold")
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .map_or(512 << 20, |v| v.max(0) as u64);
 
     let tree_source = if worktree_attributes.get() {

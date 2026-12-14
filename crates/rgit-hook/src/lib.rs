@@ -657,6 +657,18 @@ impl Hooks {
                 )
             }
             Source::HookDir { shown, path } => {
+                // Git for Windows cannot start a hook file that is neither
+                // a program nor has a `#!` line.
+                #[cfg(windows)]
+                if !is_startable_on_windows(path) {
+                    if let Some(o) = &self.output {
+                        o.line(&format!(
+                            "error: cannot spawn {}: No such file or directory",
+                            shown.to_string_lossy()
+                        ));
+                    }
+                    return Err(1);
+                }
                 // A relative name is relative to the directory the hook
                 // runs in; scripts see it as `$0`.
                 let mut c = rgit_fs::spawn::command_in(
@@ -821,6 +833,22 @@ impl Running {
             Err(_) => 1,
         }
     }
+}
+
+/// Windows: whether the hook file is a program (`MZ`), a batch file, or
+/// starts with `#!`.
+#[cfg(windows)]
+fn is_startable_on_windows(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 2];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .unwrap_or(0);
+    let head = if n == 2 { head } else { [0, 0] };
+    let batch = path
+        .extension()
+        .is_some_and(|e| ["bat", "cmd"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+    batch || head == *b"MZ" || head == *b"#!"
 }
 
 /// A command that runs the hook file `path` (scripts too, on Windows: see

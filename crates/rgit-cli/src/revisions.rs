@@ -199,7 +199,10 @@ impl ObjectLookup for Objects {
 pub struct IndexFile {
     path: PathBuf,
     kind: HashKind,
+    /// As the file holds it (sparse directory entries kept).
     index: OnceCell<Option<Index>>,
+    /// Expanded, for a lookup inside a sparse directory.
+    expanded: OnceCell<Option<Index>>,
 }
 
 impl IndexFile {
@@ -211,22 +214,39 @@ impl IndexFile {
             path,
             kind,
             index: OnceCell::new(),
+            expanded: OnceCell::new(),
         }
     }
 }
 
 impl IndexLookup for IndexFile {
     fn entry(&self, path: &[u8], stage: u8) -> Option<ObjectId> {
-        let index = self.index.get_or_init(|| {
-            crate::sparse_index::read_file(&self.path, self.kind, &ReadOptions::default()).ok()
-        });
         let stage = match stage {
             1 => Stage::BASE,
             2 => Stage::OURS,
             3 => Stage::THEIRS,
             _ => Stage::MERGED,
         };
-        let index = index.as_ref()?;
+        let sparse = self.index.get_or_init(|| {
+            let opts = ReadOptions {
+                keep_sparse: true,
+                ..ReadOptions::default()
+            };
+            let mut index = crate::sparse_index::read_file(&self.path, self.kind, &opts).ok()?;
+            crate::sparse_index::before_sparse_read(&mut index);
+            Some(index)
+        });
+        let sparse = sparse.as_ref()?;
+        let index = if crate::sparse_index::inside_sparse_dir(sparse, path) {
+            self.expanded
+                .get_or_init(|| {
+                    crate::sparse_index::read_file(&self.path, self.kind, &ReadOptions::default())
+                        .ok()
+                })
+                .as_ref()?
+        } else {
+            sparse
+        };
         crate::sparse_index::note_lookup(index, path);
         index.get(path, stage).map(|e| e.id)
     }
@@ -276,7 +296,7 @@ pub fn load_config(ctx: &crate::Context, setup: &Setup) -> Result<ConfigSet, Die
     )
     .map_err(|e| {
         use std::io::Write;
-        let mut err = std::io::stderr();
+        let mut err = crate::argv::stderr();
         for (level, msg) in e.report() {
             let _ = writeln!(err, "{} {msg}", level.prefix());
         }
@@ -311,7 +331,7 @@ pub fn options(ctx: &Context, config: &ConfigSet, kind: HashKind) -> Result<Opti
         ..Options::default()
     };
     let bool_of = |key: &str| -> Result<Option<bool>, Die> {
-        config.bool(key).map_err(|e| Die::Fatal(e.to_string()))
+        config.bool(key).map_err(|e| Die::from_error(&e))
     };
     if let Some(b) = bool_of("core.warnAmbiguousRefs")? {
         o.warn_ambiguous_refs = b;
@@ -342,7 +362,7 @@ pub fn options(ctx: &Context, config: &ConfigSet, kind: HashKind) -> Result<Opti
         } else {
             let n = e
                 .int(rgit_config::IntWidth::I32)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if n < 4 {
                 crate::messages::print_error(&crate::messages::abbrev_out_of_range(n));
                 return Err(Die::Fatal(unable_to_parse("core.abbrev", e)));
@@ -398,10 +418,10 @@ pub fn with_resolver<T>(
         return None;
     };
     if let Some(d) = &ctx.git_dir {
-        opts.git_dir = Some(d.into());
+        opts.git_dir = Some(crate::argv::path(d).into_owned());
     }
     if let Some(w) = &ctx.work_tree {
-        opts.work_tree = Some(w.into());
+        opts.work_tree = Some(crate::argv::path(w).into_owned());
     }
     if ctx.bare {
         opts.implicit_work_tree = false;

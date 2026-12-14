@@ -85,8 +85,10 @@ fn fatal(m: String) -> Stop {
     Stop::Die(Die::Fatal(m))
 }
 
+/// A path for messages: bytes that are not UTF-8 stay escaped, and
+/// the message functions print them as they are.
 fn lossy(p: &[u8]) -> String {
-    String::from_utf8_lossy(p).into_owned()
+    rgit_bstr::from_bytes(p).into_owned()
 }
 
 struct State<'a> {
@@ -127,7 +129,7 @@ impl State<'_> {
 
     fn say(&mut self, line: String) {
         if self.flag(Flag::Verbose) {
-            self.out.extend_from_slice(line.as_bytes());
+            self.out.extend_from_slice(&rgit_bstr::to_bytes(&line));
             self.out.push(b'\n');
         }
     }
@@ -174,6 +176,7 @@ impl State<'_> {
 
     /// Handle one path (relative to the top).
     fn update_one(&mut self, path: &[u8]) -> Result<(), Stop> {
+        self.open_up(Some(path))?;
         let shown = lossy(path);
         if !rgit_index::verify_path(path, &crate::index_config::path_options()) {
             eprintln!("{}", msg::ignoring_path(&shown));
@@ -428,11 +431,25 @@ impl State<'_> {
         Ok(())
     }
 
+    /// The files of the sparse directory holding `path` (`None`: of all
+    /// of them) are needed from here on.
+    fn open_up(&mut self, path: Option<&[u8]>) -> Result<(), Stop> {
+        if !self.index.is_sparse() {
+            return Ok(());
+        }
+        match path {
+            Some(p) => crate::sparse_index::expand_for_path_in(self.repo, &mut self.index, p),
+            None => crate::sparse_index::expand(self.repo, &mut self.index),
+        }
+        .map_err(Stop::Die)
+    }
+
     fn cacheinfo(&mut self, mode: &str, sha: &str, path: &str) -> Result<(), Stop> {
+        self.open_up(Some(path.as_bytes()))?;
         let bad = || Stop::Die(Die::Output(usage_error(msg::CACHEINFO_ARGS)));
         let mode = u32::from_str_radix(mode, 8).map_err(|_| bad())?;
         let id = ObjectId::from_hex(self.repo.hash, sha.as_bytes()).map_err(|_| bad())?;
-        let p = path.as_bytes();
+        let p = &*rgit_bstr::to_bytes(path);
         if !rgit_index::verify_path(p, &crate::index_config::path_options()) {
             eprintln!("error: {}", msg::invalid_path(path));
             return Err(fatal(msg::cacheinfo_cannot_add(path)));
@@ -488,7 +505,7 @@ impl State<'_> {
                     continue;
                 }
                 let full = os_path(&self.work_tree()?, e.path());
-                match repository::submodule_head(&full, self.repo.hash) {
+                match repository::submodule_head_or_other(&full, self.repo.hash) {
                     Some(h) if h != e.id => lines.push(msg::needs_update(&lossy(e.path()))),
                     _ => {}
                 }
@@ -536,7 +553,7 @@ impl State<'_> {
         lines.sort_by(|a, b| a.rsplit_once(": ").map(|x| x.0).cmp(&b.rsplit_once(": ").map(|x| x.0)));
         if !lines.is_empty() {
             for l in lines {
-                self.out.extend_from_slice(l.as_bytes());
+                self.out.extend_from_slice(&rgit_bstr::to_bytes(&l));
                 self.out.push(b'\n');
             }
             self.has_errors = true;
@@ -546,6 +563,7 @@ impl State<'_> {
 
     /// `--again`: update the entries that differ from `HEAD`.
     fn again(&mut self, ctx: &Context, args: &[String]) -> Result<(), Stop> {
+        self.open_up(None)?;
         let mut head: HashMap<Vec<u8>, (u32, ObjectId)> = HashMap::new();
         if let Some(tree) = self.head_tree {
             flatten_tree(self.repo, &tree, b"", &mut head);
@@ -561,7 +579,7 @@ impl State<'_> {
             globals: repository::pathspec_globals(ctx),
             ..Default::default()
         };
-        let ps = Pathspec::parse(args, &opts).map_err(|e| fatal(e.to_string()))?;
+        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))?;
         let prefix = self.repo.prefix();
         let paths: Vec<Vec<u8>> = self
             .index
@@ -632,6 +650,7 @@ impl State<'_> {
             let mode = u32::from_str_radix(mode, 8).map_err(|_| malformed())?;
             let id = ObjectId::from_hex(hash, sha.as_bytes()).map_err(|_| malformed())?;
             let stage = Stage::new(stage).ok_or_else(malformed)?;
+            self.open_up(Some(&path))?;
             if !rgit_index::verify_path(&path, &crate::index_config::path_options()) {
                 return Err(fatal(msg::malformed_index_info(&lossy(&raw))));
             }
@@ -692,9 +711,9 @@ impl State<'_> {
                 if let Some(w) = e.warning() {
                     eprintln!("warning: {w}");
                 }
-                Err(fatal(e.to_string()))
+                Err(Stop::Die(Die::from_error(&e)))
             }
-            Err(e) => Err(fatal(e.to_string())),
+            Err(e) => Err(Stop::Die(Die::from_error(&e))),
         }
     }
 }
@@ -1091,7 +1110,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .resolve("HEAD")
         .and_then(|id| repo.peel_to(id, ObjectKind::Tree));
     let repo = repo;
-    let (index, index_mtime) = repo.read_index()?;
+    // Sparse directory entries stay until a path inside one is named.
+    let (index, index_mtime) = repo.read_index_sparse()?;
     let mut st = State {
         repo: &repo,
         head_tree,
@@ -1135,7 +1155,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             if arg == "--" && !only_paths {
                 only_paths = true;
             } else {
-                st.path_arg(arg.as_bytes())?;
+                st.path_arg(&crate::argv::bytes(&arg))?;
             }
             if !only_paths && !rest.is_empty() {
                 rest = parse(&mut parser, &rest).map_err(Stop::Die)?;
@@ -1223,6 +1243,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if let Err(Stop::Die(d)) = st.write() {
             st.flush();
             return Err(d);
+        }
+    } else {
+        // git holds the index lock all along without needing it; a lock it
+        // cannot take is not an error, but a permission fix that failed
+        // says so.
+        let path = st.repo.setup.cwd.join(st.repo.index_path());
+        match rgit_fs::LockFile::acquire(&path, &st.repo.index_lock_options()) {
+            Ok(lock) => lock.rollback(),
+            Err(e) => {
+                crate::argv::noted(&e, String::new());
+            }
         }
     }
     st.flush();
@@ -1327,7 +1358,7 @@ impl State<'_> {
                     Vec::new()
                 };
                 for arg in args {
-                    let Ok(path) = self.repo.prefix_path(arg.as_bytes()) else {
+                    let Ok(path) = self.repo.prefix_path(&crate::argv::bytes(&arg)) else {
                         continue;
                     };
                     if self.index.unresolve(&path) {

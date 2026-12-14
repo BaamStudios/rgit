@@ -64,6 +64,11 @@ pub struct PickFlags<'a> {
     /// `GIT_CHERRY_PICK_HELP`: the advice after a conflict instead of
     /// git's (a cherry-pick then records no `CHERRY_PICK_HEAD`).
     pub help: Option<&'a str>,
+    /// A pick after the first of a sequence: the index is compared with
+    /// `HEAD` as the host held it after the previous step (a hook may have
+    /// changed the file since), and the commit tree comes from the index
+    /// after the update, which keeps what was staged meanwhile.
+    pub later_pick: bool,
 }
 
 /// How a pick ended.
@@ -155,6 +160,8 @@ pub trait PickHost {
 
     /// The git directory.
     fn git_dir(&self) -> &Path;
+    /// `core.sharedRepository` of the repository.
+    fn shared(&self) -> rgit_fs::SharedRepository;
     /// The hash of the repository.
     fn hash(&self) -> HashKind;
     /// The word of the reflog entries of new commits
@@ -218,6 +225,23 @@ pub trait PickHost {
     /// # Errors
     /// It cannot be read.
     fn index(&mut self) -> Result<Index, Self::Error>;
+    /// The index for the checks before a pick: for a later pick of a
+    /// sequence the one the host holds from the previous step.
+    ///
+    /// # Errors
+    /// It cannot be read.
+    fn index_before(&mut self, later_pick: bool) -> Result<Index, Self::Error> {
+        let _ = later_pick;
+        self.index()
+    }
+    /// The tree of the index after the update to `result` (which it is
+    /// unless something else was staged).
+    ///
+    /// # Errors
+    /// The index cannot be read or the tree written.
+    fn index_tree(&mut self, result: ObjectId) -> Result<ObjectId, Self::Error> {
+        Ok(result)
+    }
     /// Writes `index` (no unmerged paths) as a tree.
     ///
     /// # Errors
@@ -355,8 +379,17 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn write_state<H: PickHost>(host: &H, name: &str, data: &[u8]) -> Result<(), H::Error> {
-    rgit_refs::write_root_ref_file(host.git_dir(), name, data)
-        .map_err(|e| host.io_error(&host.git_dir().join(name), e))
+    let path = host.git_dir().join(name);
+    rgit_refs::write_root_ref_file(host.git_dir(), name, data, host.shared())
+        .map_err(|e| host.io_error(&path, e))?;
+    // A stopped pick or revert leaves `MERGE_MSG` with the shared
+    // permissions (a stopped merge does not).
+    if name == "MERGE_MSG" {
+        host.shared()
+            .apply(&path)
+            .map_err(|e| host.io_error(&path, e))?;
+    }
+    Ok(())
 }
 
 fn remove_state<H: PickHost>(host: &H, name: &str) {
@@ -373,7 +406,7 @@ pub fn pick<H: PickHost>(
     action: Action,
     id: &ObjectId,
 ) -> Result<Picked, H::Error> {
-    let index = host.index()?;
+    let index = host.index_before(flags.later_pick)?;
     if index.has_conflicts() {
         return Err(host.refuse(Refusal::Unmerged { action }));
     }
@@ -486,6 +519,11 @@ pub fn pick<H: PickHost>(
     // The index and work tree are updated before the messages appear.
     host.checkout(ours, result.tree, Some(&result))?;
     host.merge_messages(&result)?;
+    let tree = if flags.later_pick && !flags.no_commit && result.clean {
+        host.index_tree(result.tree)?
+    } else {
+        result.tree
+    };
     // Only the built-in merge writes AUTO_MERGE.
     if action == Action::Revert || !flags.resolve {
         write_state(
@@ -537,7 +575,7 @@ pub fn pick<H: PickHost>(
 
     // Empty results.
     let mut allow_empty = flags.allow_empty;
-    let empty = result.tree == head_tree;
+    let empty = tree == head_tree;
     if empty {
         let initially_empty = action == Action::Pick && commit_tree == parent_tree;
         if initially_empty {
@@ -599,7 +637,7 @@ pub fn pick<H: PickHost>(
     let parents: Vec<ObjectId> = head.into_iter().collect();
     let encoding = host.encoding()?;
     let new = rgit_commit::NewCommit {
-        tree: result.tree,
+        tree,
         parents: &parents,
         author: &author,
         committer: &committer,
@@ -609,7 +647,7 @@ pub fn pick<H: PickHost>(
     let reflog = msg::reflog(host.reflog_action(), &lossy(cmsg::first_line(&cleaned)));
     let oid = host.record(&new, head, &reflog)?;
     host.post_commit()?;
-    host.summary(head, oid, result.tree, &author, &committer, &cleaned)?;
+    host.summary(head, oid, tree, &author, &committer, &cleaned)?;
     // A commit also ends a pick that stopped before.
     for f in ["MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
         remove_state(host, f);

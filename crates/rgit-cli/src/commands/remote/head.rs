@@ -70,7 +70,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             ))
             .and_then(|()| tx.commit(&mut hooks));
         if let Err(e) = r {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
             return Err(Die::Error(msg::could_not_delete(&head), 1));
         }
         return Ok(0);
@@ -114,7 +114,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         )
         .and_then(|()| tx.commit(&mut hooks));
     if let Err(e) = r {
-        eprintln!("error: {e}");
+        eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
         return Err(Die::Error(msg::could_not_set_up(&head), 1));
     }
     if !report {

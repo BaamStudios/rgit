@@ -289,6 +289,9 @@ fn load_config(ctx: &Context, repo: Option<&Repo>) -> ConfigSet {
         sources::ScopeFilter::default(),
         &mut set,
     );
+    if rgit_odb::apply_pack_window_config(&set) == Ok(true) {
+        crate::pack_memory_limited();
+    }
     set
 }
 
@@ -413,7 +416,7 @@ impl ObjectHook for Checks<'_> {
             },
         );
         if !lines.is_empty() {
-            let mut err = io::stderr().lock();
+            let mut err = crate::argv::stderr();
             for l in lines {
                 let _ = writeln!(err, "{l}");
             }
@@ -436,7 +439,7 @@ fn check_gitmodules(
 ) -> Result<(), Die> {
     let idx = indexed.index_bytes(IndexVersion::default()).map_err(fail)?;
     let data = std::fs::read(pack_file).map_err(|e| Die::Fatal(m::cannot_create(pack_file, &e)))?;
-    let pack = rgit_pack::Pack::from_bytes(idx, data, pack_file, hash).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pack = rgit_pack::Pack::from_bytes(idx, data, pack_file, hash).map_err(|e| Die::from_error(&e))?;
     let mut cache = rgit_pack::DeltaBaseCache::default();
     let mut failed = false;
     for id in ids.iter().filter(|id| !checks.settings.skip.contains(id)) {
@@ -479,7 +482,7 @@ fn fail(e: ip::Error) -> Die {
     for line in e.errors_before() {
         eprintln!("error: {line}");
     }
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// `x.pack` -> `x.<ext>`; `None` if `name` does not end in `.pack`.
@@ -496,12 +499,17 @@ fn rev_name(idx: &str) -> String {
 }
 
 /// Write `data` to `dest` through a temporary file in its directory.
-fn write_file(dest: &Path, prefix: &str, data: &[u8]) -> Result<(), Die> {
+fn write_file(
+    dest: &Path,
+    prefix: &str,
+    shared: rgit_fs::SharedRepository,
+    data: &[u8],
+) -> Result<(), Die> {
     let dir = match dest.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let mut tmp = TempFile::with_mode(&dir, prefix, 0o444)
+    let mut tmp = TempFile::with_mode(&dir, prefix, 0o444, shared)
         .map_err(|e| Die::Fatal(m::cannot_create(&dir.join(format!("{prefix}XXXXXX")), &e)))?;
     tmp.write_all(data)
         .map_err(|e| Die::Fatal(m::cannot_create(tmp.path(), &e)))?;
@@ -544,6 +552,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .unwrap_or(HashKind::Sha1),
     )?;
     let cfg = load_config(ctx, repo.as_ref());
+    // Outside a repository nothing is shared.
+    let shared = if repo.is_some() {
+        cfg.shared_repository()
+    } else {
+        rgit_fs::SharedRepository::Umask
+    };
 
     if args.fix_thin && !args.stdin {
         return Err(Die::Fatal(m::FIX_THIN_NEEDS_STDIN.into()));
@@ -616,7 +630,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let cannot = || Die::Fatal(m::cannot_open_index(Path::new(name)));
         let data = std::fs::read(name).map_err(|_| cannot())?;
         if let Err(e) = rgit_pack::PackIndex::from_bytes(data.clone(), name, hash) {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
             return Err(cannot());
         }
         if args.index_version.is_none() {
@@ -660,7 +674,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.compression_level = compression;
     opts.big_file_threshold = cfg
         .ulong("core.bigfilethreshold")
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .unwrap_or(rgit_odb::DEFAULT_BIG_FILE_THRESHOLD);
     // Data after the pack on a pipe belongs to the caller and is passed
     // on to stdout; in a regular file it is junk.
@@ -696,8 +710,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             None => {
                 let dir = repo.as_ref().expect("checked").objects_dir().join("pack");
-                let _ = std::fs::create_dir_all(&dir);
-                let mut t = TempFile::with_mode(&dir, rgit_fs::PACK_PREFIX, 0o444).map_err(|e| {
+                let _ = rgit_fs::create_dir_all_shared(&dir, cfg.shared_repository());
+                let mut t = TempFile::with_mode(&dir, rgit_fs::PACK_PREFIX, 0o444, cfg.shared_repository()).map_err(|e| {
                     Die::Fatal(m::cannot_create(&dir.join("tmp_pack_XXXXXX"), &e))
                 })?;
                 let f = t
@@ -819,7 +833,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 } else {
                     format!("{msg}\n")
                 };
-                write_file(&with("promisor"), "tmp_promisor_", text.as_bytes())?;
+                write_file(&with("promisor"), "tmp_promisor_", shared, text.as_bytes())?;
             }
             tmp.persist(with("pack"))
                 .map_err(|e| Die::Fatal(m::cannot_rename(&with("pack"), &e)))?;
@@ -832,9 +846,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     Some(i) => PathBuf::from(rev_name(i)),
                     None => with("rev"),
                 };
-                write_file(&rev_path, "tmp_rev_", rev)?;
+                write_file(&rev_path, "tmp_rev_", shared, rev)?;
             }
-            write_file(&idx, "tmp_idx_", &index)?;
+            write_file(&idx, "tmp_idx_", shared, &index)?;
         }
         None => {
             let idx = index_name.expect("named pack");
@@ -842,9 +856,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 kept = write_keep(Path::new(k), msg)?;
             }
             if let Some(rev) = &rev {
-                write_file(Path::new(&rev_name(&idx)), "tmp_rev_", rev)?;
+                write_file(Path::new(&rev_name(&idx)), "tmp_rev_", shared, rev)?;
             }
-            write_file(Path::new(&idx), "tmp_idx_", &index)?;
+            write_file(Path::new(&idx), "tmp_idx_", shared, &index)?;
         }
     }
     pack_guard.0 = None;
@@ -867,7 +881,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// `--verify-stat[-only]`: the object list (with `list`) and the
 /// histogram of delta chain lengths, in pack order like git.
 fn print_stats(pack: &Path, hash: HashKind, indexed: &IndexedPack, list: bool) -> Result<(), Die> {
-    let data = rgit_pack::PackData::open(pack, hash).map_err(|e| Die::Fatal(e.to_string()))?;
+    let data = rgit_pack::PackData::open(pack, hash).map_err(|e| Die::from_error(&e))?;
     let objects = indexed.objects();
     let by_offset: HashMap<u64, usize> = objects.iter().enumerate().map(|(i, o)| (o.offset, i)).collect();
     let by_id: HashMap<ObjectId, usize> = objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
@@ -875,7 +889,7 @@ fn print_stats(pack: &Path, hash: HashKind, indexed: &IndexedPack, list: bool) -
     let mut size = Vec::with_capacity(objects.len());
     let mut base: Vec<Option<usize>> = Vec::with_capacity(objects.len());
     for o in objects {
-        let h = data.entry_header(o.offset).map_err(|e| Die::Fatal(e.to_string()))?;
+        let h = data.entry_header(o.offset).map_err(|e| Die::from_error(&e))?;
         size.push(h.size);
         base.push(match h.kind {
             rgit_pack::EntryKind::Base(_) => None,

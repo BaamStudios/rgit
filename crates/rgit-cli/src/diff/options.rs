@@ -248,7 +248,7 @@ impl Formats {
 
 /// An option error: text for stderr and the exit code.
 pub fn usage_exit(text: String) -> Die {
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), &rgit_bstr::to_bytes(&text));
     Die::Exit(rgit_options::EXIT_USAGE)
 }
 
@@ -264,7 +264,7 @@ fn dirstat_check(value: &str) -> Result<(), Die> {
 
 /// A word regex (POSIX extended syntax); an invalid one is fatal.
 pub fn word_regex(pattern: &str) -> Result<rgit_diff::WordRegex, Die> {
-    rgit_porcelain::diff::driver::word_regex(pattern).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_porcelain::diff::driver::word_regex(pattern).map_err(|e| Die::from_error(&e))
 }
 
 /// An `-I` expression (POSIX extended syntax).
@@ -463,7 +463,7 @@ impl DiffOpts {
         } else if let Some(v) = arg.strip_prefix("--anchored=") {
             self.algorithm = Some(rgit_diff::Algorithm::Patience);
             self.minimal = Some(false);
-            self.anchors.push(v.as_bytes().to_vec());
+            self.anchors.push(crate::argv::bytes(v));
         } else if let Some(v) = arg.strip_prefix("--abbrev=") {
             let n = v
                 .parse::<i64>()
@@ -486,9 +486,9 @@ impl DiffOpts {
                     .ok_or_else(|| usage_exit(msg::expects_magnitude("inter-hunk-context")))?,
             );
         } else if let Some(v) = arg.strip_prefix("--src-prefix=") {
-            self.src_prefix = Some(v.as_bytes().to_vec());
+            self.src_prefix = Some(crate::argv::bytes(v));
         } else if let Some(v) = arg.strip_prefix("--dst-prefix=") {
-            self.dst_prefix = Some(v.as_bytes().to_vec());
+            self.dst_prefix = Some(crate::argv::bytes(v));
         } else if arg == "--stat" {
             self.format().stat = true;
         } else if let Some(v) = arg.strip_prefix("--stat=") {
@@ -569,7 +569,7 @@ impl DiffOpts {
                 .get_or_insert_with(Vec::new)
                 .push(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--line-prefix=") {
-            self.line_prefix = Some(v.as_bytes().to_vec());
+            self.line_prefix = Some(crate::argv::bytes(v));
         } else if let Some((k, v)) = arg
             .strip_prefix("--output-indicator-new=")
             .map(|v| (0, v))

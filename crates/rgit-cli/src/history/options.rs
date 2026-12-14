@@ -345,7 +345,7 @@ pub enum Decorate {
 fn parse_pretty(value: &str, config: &ConfigSet) -> Result<Pretty, Die> {
     let alias = |name: &str| -> Option<String> {
         let v = config.string(format!("pretty.{name}")).ok()??;
-        Some(v.to_string())
+        Some(rgit_bstr::from_bytes(v).into_owned())
     };
     Pretty::parse(value, &alias).map_err(|e| match e {
         PrettyError::Invalid => Die::Fatal(msg::invalid_pretty(value)),
@@ -968,7 +968,7 @@ impl Options {
                         o.encoding = Some(v.to_string());
                     } else if let Some(v) = a.strip_prefix("--date=") {
                         o.date_mode = rgit_date::parse_date_mode(v, false)
-                            .map_err(|e| Die::Fatal(e.to_string()))?;
+                            .map_err(|e| Die::from_error(&e))?;
                         o.date_given = true;
                     } else if let Some(v) = a.strip_prefix("--decorate=") {
                         o.decorate = Some(match v {
@@ -1258,7 +1258,7 @@ impl Options {
             && let Ok(Some(v)) = config.string("log.date")
         {
             self.date_mode = rgit_date::parse_date_mode(&v.to_string(), false)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         Ok(())
     }

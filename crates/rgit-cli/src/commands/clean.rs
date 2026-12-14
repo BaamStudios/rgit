@@ -129,7 +129,7 @@ impl Cleaner<'_> {
                 .flatten()
                 .filter_map(|e| {
                     let is_dir = e.file_type().ok()?.is_dir();
-                    Some((rgit_fs::path::bytes_of_os(&e.file_name()).into_owned(), is_dir))
+                    Some((crate::index_config::precompose().file_name(&e.file_name()), is_dir))
                 })
                 .collect();
             entries.sort();
@@ -614,7 +614,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let require_force = repo
         .config
         .bool("clean.requireforce")
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .unwrap_or(true);
     if require_force && force.get() == 0 && !dry_run.get() && !interactive.get() {
         return Err(Die::Fatal(msg::REQUIRE_FORCE.to_string()));
@@ -637,7 +637,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         vec![".".to_string()]
     };
     let pathspec =
-        Pathspec::parse(&spec_args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        Pathspec::parse(&spec_args, &opts).map_err(|e| Die::from_error(&e))?;
 
     let mut ex = if no_ignore.get() {
         let mut ex = Excludes::new(work_tree.clone());
@@ -650,7 +650,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ex.add_pattern(p.as_bytes());
     }
 
-    let (index, _) = repo.read_index()?;
+    let (index, _) = repo.read_index_sparse()?;
     if !no_ignore.get() {
         untracked::use_skip_worktree_ignores(&repo, &index, b".gitignore", &mut ex);
     }
@@ -662,6 +662,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             pathspec: (!pathspec.is_empty()).then_some(&pathspec),
             scan_excluded: false,
             ignore_case: repo.ignore_case(),
+            typed_folds: true,
             trace: true,
         };
         walker.walk()

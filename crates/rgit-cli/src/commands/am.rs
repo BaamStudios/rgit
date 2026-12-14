@@ -366,8 +366,7 @@ impl Cli<'_> {
             eprintln!("{}", rgit_commit::messages::NOT_UTF8_WARNING);
         }
         let oid = crate::signing::create_commit(&repo, &new, self.sign.as_ref())?;
-        let action = std::env::var("GIT_REFLOG_ACTION")
-            .ok()
+        let action = crate::argv::env_string("GIT_REFLOG_ACTION")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "am".to_owned());
         let what = format!("{action}: {}", lossy(first_line(message)));
@@ -424,7 +423,12 @@ impl Cli<'_> {
                 let code = seq::reset_merge(self.ctx, &h.to_hex());
                 match orig {
                     Some(o) => {
-                        let _ = rgit_refs::write_root_ref_file(&self.git_dir, "ORIG_HEAD", &o);
+                        let _ = rgit_refs::write_root_ref_file(
+                            &self.git_dir,
+                            "ORIG_HEAD",
+                            &o,
+                            self.config.shared_repository(),
+                        );
                     }
                     None => {
                         let _ = rgit_refs::remove_root_ref_file(&self.git_dir, "ORIG_HEAD");
@@ -474,7 +478,7 @@ impl Cli<'_> {
         }
         let empty = rgit_index::Index::new(repo.hash);
         let path = repo.setup.cwd.join(repo.index_path());
-        let lock = rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::default())
+        let lock = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
             .map_err(crate::commands::read_tree::lock_failed)?;
         crate::switch_branch::write_index(&repo, &empty, lock)?;
         Ok(())
@@ -513,6 +517,10 @@ impl Cli<'_> {
 
 impl Host for Cli<'_> {
     type Error = Die;
+
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.config.shared_repository()
+    }
 
     fn fatal(&mut self, message: String) -> Die {
         Die::Fatal(message)
@@ -669,11 +677,11 @@ impl Host for Cli<'_> {
             None,
         )?);
         let result = rgit_merge::merge_trees(repo.odb(), base, head_tree, theirs, &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if result.tree == ObjectId::empty_tree(repo.hash) {
             repo.odb()
                 .write(ObjectKind::Tree, b"")
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         if let Err(f) = seq::two_way(&repo, *head_tree, result.tree, Some(&result), true) {
             return failed(f);
@@ -780,6 +788,7 @@ impl Host for Cli<'_> {
 /// format cannot be told.
 fn read_mails(
     inputs: &[PathBuf],
+    start: &Path,
     format: Option<Format>,
     keep_cr: bool,
 ) -> Result<Option<Vec<Vec<u8>>>, Die> {
@@ -802,7 +811,7 @@ fn read_mails(
             }
             let d = std::fs::read(p).map_err(|e| {
                 Die::Fatal(msg::could_not_open(
-                    &p.to_string_lossy(),
+                    &rgit_bstr::from_os(p.strip_prefix(start).unwrap_or(p).as_os_str()),
                     &crate::global::strerror(&e),
                 ))
             })?;
@@ -1121,8 +1130,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         -1 => keep_cr_default,
         v => v == 1,
     };
-    let inputs: Vec<PathBuf> = args.iter().map(|a| start.join(a)).collect();
-    let mails = match read_mails(&inputs, format, keep_cr)? {
+    let inputs: Vec<PathBuf> = args.iter().map(|a| start.join(&*crate::argv::path(a))).collect();
+    let mails = match read_mails(&inputs, &start, format, keep_cr)? {
         Some(m) => m,
         None => {
             eprintln!("{}", msg::FORMAT_DETECTION_FAILED);

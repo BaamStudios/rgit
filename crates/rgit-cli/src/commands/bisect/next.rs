@@ -32,7 +32,7 @@ impl History for Hist<'_, '_> {
             args.push("--first-parent".into());
         }
         args.push(bad.to_hex());
-        for g in goods {
+        for g in goods.iter().chain(self.0.carry.iter()) {
             args.push(format!("^{}", g.to_hex()));
         }
         args.push("--".into());
@@ -44,7 +44,7 @@ impl History for Hist<'_, '_> {
         self.0
             .revs
             .with_resolver(|r| r.merge_bases_many(one, others))
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 
     fn is_ancestor(&mut self, ancestor: &ObjectId, descendant: &ObjectId) -> bool {
@@ -189,7 +189,7 @@ impl Bisect<'_> {
         let head = self
             .child(&["--no-pager", "log", "-1", "--no-decorate", "--format=medium", &hex])
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let mut text = String::from_utf8_lossy(&head.stdout).into_owned();
         let parents = self
             .revs
@@ -227,7 +227,7 @@ impl Bisect<'_> {
         let stat = self
             .child(&args)
             .output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if !stat.status.success() {
             return Ok(Err(stat.stderr));
         }

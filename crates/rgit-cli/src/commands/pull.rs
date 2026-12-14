@@ -487,7 +487,7 @@ struct Children {
 
 impl Children {
     fn new(ctx: &Context, repo: &Repo, action: &str) -> Result<Children, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut env = ctx.child_env();
         if ctx.git_dir.is_some() || ctx.work_tree.is_some() {
             let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);
@@ -514,7 +514,7 @@ impl Children {
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::inherit())
             .status()
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 }
@@ -616,8 +616,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         _ => None,
     };
 
-    let action = std::env::var("GIT_REFLOG_ACTION")
-        .ok()
+    let action = crate::argv::env_string("GIT_REFLOG_ACTION")
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| {
             let mut a = String::from("pull");
@@ -817,7 +816,7 @@ fn require_clean_work_tree(repo: &Repo, head: ObjectId) -> Result<(), Die> {
         if e.mode.is_gitlink() || e.stage().is_conflict() {
             continue;
         }
-        let st = checker.check(e).map_err(|err| fatal(err.to_string()))?;
+        let st = checker.check(e).map_err(|err| Die::from_error(&err))?;
         if !matches!(st, Status::Unchanged | Status::StatOnly) {
             unstaged = true;
             break;
@@ -876,8 +875,9 @@ fn is_ancestor(repo: &Repo, a: &ObjectId, b: &ObjectId) -> Result<bool, Die> {
         objects: repo.odb(),
         shallow,
         label: Box::new(|id| id.to_hex().into_bytes()),
+        graph: repo.merge_graph(),
     };
-    let bases = rgit_merge::merge_bases(&commits, a, b).map_err(|e| fatal(e.to_string()))?;
+    let bases = rgit_merge::merge_bases(&commits, a, b).map_err(|e| Die::from_error(&e))?;
     Ok(bases.contains(a))
 }
 
@@ -903,7 +903,7 @@ fn no_candidates(
     let config = &repo.config;
     let b = match branch {
         Some(b) => Some(
-            BranchConfig::from_config(config, &rgit_bstr::to_bytes(b)).map_err(|e| fatal(e.to_string()))?,
+            BranchConfig::from_config(config, &rgit_bstr::to_bytes(b)).map_err(|e| Die::from_error(&e))?,
         ),
         None => None,
     };
@@ -917,7 +917,7 @@ fn no_candidates(
         return Ok(msg::not_on_a_branch(rebase));
     };
     let Some(merge) = b.merge.first() else {
-        let remotes = Remotes::from_config(config).map_err(|e| fatal(e.to_string()))?;
+        let remotes = Remotes::from_config(config).map_err(|e| Die::from_error(&e))?;
         let name = remotes.default_remote_name(b.remote.as_ref().map(|r| r.as_ref()));
         let configured = remotes
             .get(&name, Some(&repo.setup.git_dir))
@@ -985,6 +985,6 @@ fn pull_into_void(
     let mut tx = Transaction::new(&store);
     tx.push(update.message(msg::REFLOG_INITIAL.to_owned()))
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(0)
 }

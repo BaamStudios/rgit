@@ -685,6 +685,12 @@ impl Repository {
     pub fn config_mut(&self, scope: ConfigScope) -> Result<ConfigEditor> {
         let env: &Env = &*self.env;
         let local = || rgit_fs::path::join(&self.setup.common_dir, "config");
+        // The files of the repository take its `core.sharedRepository`; the
+        // user's and the system's configuration are no part of it.
+        let shared = match scope {
+            ConfigScope::Local | ConfigScope::Worktree => self.repo.shared(),
+            _ => rgit_fs::SharedRepository::Umask,
+        };
         let path = match scope {
             ConfigScope::System => sources::system_config_file(env),
             ConfigScope::Global => {
@@ -718,7 +724,7 @@ impl Repository {
             .map_or(Timeout::CONFIG_DEFAULT, Timeout::from_millis);
         Ok(ConfigEditor {
             path,
-            lock: LockOptions::new().timeout(timeout),
+            lock: LockOptions::new(shared).timeout(timeout),
         })
     }
 }

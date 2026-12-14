@@ -48,7 +48,7 @@ pub fn main(ctx: &mut Context, args: &[String]) -> CmdResult {
                     return Err(Die::Fatal(msg::C_REQUIRES_DIRECTORY.into()));
                 };
                 if !dir.is_empty() {
-                    std::env::set_current_dir(dir).map_err(|e| {
+                    std::env::set_current_dir(&*crate::argv::path(dir)).map_err(|e| {
                         Die::Fatal(msg::cannot_change_to(dir, &crate::global::strerror(&e)))
                     })?;
                 }
@@ -302,7 +302,12 @@ fn canonical(key: &str) -> String {
     )
 }
 
-fn set_local(setup: &rgit_repo::Setup, key: &str, value: Option<&str>) -> Result<(), Die> {
+fn set_local(
+    setup: &rgit_repo::Setup,
+    shared: rgit_fs::SharedRepository,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), Die> {
     use rgit_config::edit::{SetRequest, ValuePattern};
     let req = SetRequest {
         key: key.as_bytes(),
@@ -313,13 +318,13 @@ fn set_local(setup: &rgit_repo::Setup, key: &str, value: Option<&str>) -> Result
     };
     match rgit_config::write::set_in_file(
         &setup.absolute_common_dir().join("config"),
-        &rgit_fs::LockOptions::default(),
+        &rgit_fs::LockOptions::new(shared),
         &req,
     ) {
         Ok(()) => Ok(()),
         // Unsetting what is not there is fine.
         Err(_) if value.is_none() => Ok(()),
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }
 
@@ -336,7 +341,7 @@ fn set_recommended_config(
         if present && !(reconfigure && st.overwrite_on_reconfigure) {
             continue;
         }
-        set_local(setup, st.key, Some(st.value))?;
+        set_local(setup, config.shared_repository(), st.key, Some(st.value))?;
     }
     Ok(())
 }
@@ -830,6 +835,8 @@ fn clone(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         "+refs/heads/*:refs/remotes/origin/*".to_string()
     };
+    let shared = repo::load_config(ctx, &setup)
+        .map_or_else(|_| Default::default(), |c| c.shared_repository());
     let plain = |key: &str, value: Option<&str>| -> Result<(), Die> {
         use rgit_config::edit::{SetRequest, ValuePattern};
         let req = SetRequest {
@@ -841,11 +848,11 @@ fn clone(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         match rgit_config::write::set_in_file(
             &setup.absolute_common_dir().join("config"),
-            &rgit_fs::LockOptions::default(),
+            &rgit_fs::LockOptions::new(shared),
             &req,
         ) {
             Err(_) if value.is_none() => Ok(()),
-            r => r.map_err(|e| Die::Fatal(e.to_string())),
+            r => r.map_err(|e| Die::from_error(&e)),
         }
     };
     plain("remote.origin.url", Some(&url))?;

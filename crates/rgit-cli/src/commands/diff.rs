@@ -258,7 +258,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         match repo.resolve("HEAD").and_then(|h| repo.peel_to(h, ObjectKind::Tree)) {
             Some(t) => t,
             None => rgit_hash::hash_object(repo.hash, "tree", b"")
-                .map_err(|e| Die::Fatal(e.to_string()))?,
+                .map_err(|e| Die::from_error(&e))?,
         }
     } else {
         ObjectId::null(repo.hash)
@@ -268,6 +268,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut unmerged = Vec::new();
     // The index needs no refresh: all files matched their stat data.
     let mut stat_fresh = false;
+    // Files whose contents matched their entries: a refresh needs no hashing.
+    let mut stat_only: Vec<Vec<u8>> = Vec::new();
     if trees.len() > 2 && !cached {
         // `<merge> <parent>...`: the combined diff.
         page(ctx, Some(&repo), &opts)?;
@@ -297,6 +299,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 hash: repo.hash,
                 submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                 dirty: Default::default(),
+                stat_only: Default::default(),
                 preload: crate::commands::status::preload_threads(&repo),
             };
             let (mut pairs, fresh) = collect::files_with_freshness(&index, &pathspec, &wt, false)?;
@@ -312,7 +315,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                         .any(|e| e.path() == &p.path[..] && e.flags.intent_to_add);
                     if ita && p.old.is_none() {
                         let empty = rgit_hash::hash_object(repo.hash, "blob", b"")
-                            .map_err(|e| Die::Fatal(e.to_string()))?;
+                            .map_err(|e| Die::from_error(&e))?;
                         let mode = p.new.as_ref().map_or(0o100644, |s| s.mode);
                         p.old = Some(collect::Side {
                             mode,
@@ -322,6 +325,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     }
                 }
             }
+            stat_only = wt.stat_only.take();
             (pairs, Some(("i", "w")))
         }
         (0 | 1, true) | (1, false) => {
@@ -361,6 +365,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     hash: repo.hash,
                     submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                     dirty: Default::default(),
+                    stat_only: Default::default(),
                     preload: crate::commands::status::preload_threads(&repo),
                 };
                 (
@@ -389,11 +394,25 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         _ => return Err(usage_exit(usage())),
     };
+    // A file whose stat data changed but whose contents match its entry
+    // (found by the comparison above, which read it) drops out of the
+    // output as unchanged; reading it again is needed only for the
+    // conversion warnings of a path that converts.
+    if !stat_only.is_empty() && !pairs.is_empty() {
+        let conv = repo.converter()?;
+        let same: std::collections::HashSet<&[u8]> = stat_only.iter().map(Vec::as_slice).collect();
+        pairs.retain(|p| {
+            !(same.contains(&p.path[..])
+                && p.old.is_some()
+                && p.new.is_some()
+                && !conv.converts(&p.path))
+        });
+    }
     crate::submodules::IgnoreRules::drop_ignored(&repo, &mut pairs, opts.ignore_submodules()?, true)?;
     diff::attr_retain(&repo, &mut pairs, attr_filter)?;
     diff::retain_max_depth(&mut pairs, &pathspec, depth);
     if !cached && trees.is_empty() && !stat_fresh {
-        auto_refresh_index(&repo);
+        auto_refresh_index(&repo, &stat_only);
     }
     let index_read = trees.len() != 2;
     page(ctx, Some(&repo), &opts)?;
@@ -422,7 +441,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// `diff.autoRefreshIndex` (on by default): before comparing the index
 /// with the work tree, the cached stat data of files whose contents did not change is
 /// updated and the index written back, if it can be locked.
-fn auto_refresh_index(repo: &Repo) {
+fn auto_refresh_index(repo: &Repo, known: &[Vec<u8>]) {
     use rgit_worktree::stat::Status;
     let on = repo
         .config
@@ -434,9 +453,6 @@ fn auto_refresh_index(repo: &Repo) {
         return;
     }
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let Ok(lock) = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options()) else {
-        return;
-    };
     let Ok((mut index, mtime)) = repo.read_index_sparse() else {
         return;
     };
@@ -444,6 +460,7 @@ fn auto_refresh_index(repo: &Repo) {
         return;
     };
     let mut changed = false;
+    let known: std::collections::HashSet<&[u8]> = known.iter().map(Vec::as_slice).collect();
     // The `lstat` data of all files, gathered on several threads
     // (`core.preloadIndex`); files not examined there are looked at here.
     let metas = checker.preload(
@@ -461,23 +478,25 @@ fn auto_refresh_index(repo: &Repo) {
             continue;
         }
         let status = match meta {
+            // Hashed when the diff was made: only the stat data is new.
+            Some(_) if known.contains(e.path()) => Ok(Status::StatOnly),
             Some(meta) => checker.check_stat(e, meta),
             None => checker.check(e),
         };
-        match status {
-            Ok(Status::StatOnly) => {
-                if let (Ok(Some(meta)), Some(entry)) = (checker.lstat(e.path()), index.entry_mut(pos)) {
-                    checker.refresh(entry, &meta);
-                    changed = true;
-                }
+        if let Ok(Status::StatOnly) = status {
+            if let (Ok(Some(meta)), Some(entry)) = (checker.lstat(e.path()), index.entry_mut(pos)) {
+                checker.refresh(entry, &meta);
+                changed = true;
             }
-            Ok(Status::Unchanged) if checker.is_racy(e) => changed = true,
-            _ => {}
         }
     }
     if !changed {
         return;
     }
+    // As git, the index is locked only once there is something to write.
+    let Ok(lock) = rgit_fs::LockFile::acquire(&index_path, &repo.index_lock_options()) else {
+        return;
+    };
     if let Some(reference) = mtime {
         let _ = rgit_worktree::stat::smudge_racy_entries(&mut index, reference, &checker);
     }
@@ -620,7 +639,10 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
     if let Some(r) = repo {
         let _ = std::env::set_current_dir(&r.setup.original_cwd);
     }
-    let (a, b) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]));
+    let (a, b) = (
+        crate::argv::path(&args[0]).into_owned(),
+        crate::argv::path(&args[1]).into_owned(),
+    );
     let stdin_path = Path::new("-");
     let kind = |p: &Path| -> Result<NoIndexKind, Die> {
         if p == stdin_path {
@@ -631,7 +653,7 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
             return Ok(NoIndexKind::File);
         }
         let m = std::fs::symlink_metadata(p)
-            .map_err(|_| Die::Error(msg::could_not_access(&p.to_string_lossy()), 1))?;
+            .map_err(|_| Die::Error(msg::could_not_access(&rgit_bstr::from_os(p.as_os_str())), 1))?;
         Ok(if m.is_dir() {
             NoIndexKind::Dir
         } else if is_fifo(p) {
@@ -667,7 +689,7 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
             return Err(usage_exit(msg::NO_INDEX_USAGE.to_string()));
         }
         let parsed = rgit_pathspec::Pathspec::parse(specs, &rgit_pathspec::ParseOptions::default())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Some(parsed)
     };
     // Standard input and named pipes can be read only once.
@@ -677,11 +699,11 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
         match k {
             NoIndexKind::Stdin => {
                 std::io::Read::read_to_end(&mut std::io::stdin(), &mut data)
-                    .map_err(|e| Die::Fatal(e.to_string()))?;
+                    .map_err(|e| Die::from_error(&e))?;
             }
             NoIndexKind::Pipe => {
                 data = std::fs::read(p)
-                    .map_err(|_| Die::Error(msg::read_failed(&p.to_string_lossy()), 1))?;
+                    .map_err(|_| Die::Error(msg::read_failed(&rgit_bstr::from_os(p.as_os_str())), 1))?;
             }
             _ => continue,
         }
@@ -699,8 +721,12 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
         std::fs::symlink_metadata(if ka == NoIndexKind::Dir { &a } else { &b })
             .map_err(|_| {
                 let p = if ka == NoIndexKind::Dir { &a } else { &b };
-                Die::Error(msg::could_not_access(&p.to_string_lossy()), 1)
+                Die::Error(msg::could_not_access(&rgit_bstr::from_os(p.as_os_str())), 1)
             })?;
+    }
+    if repo.is_none() {
+        // `core.precomposeUnicode` from the global configuration.
+        crate::index_config::apply_precompose_unicode(&crate::repo::config_outside_repository(ctx));
     }
     let walk = NoIndexWalk {
         hash,
@@ -808,6 +834,19 @@ struct NoIndexWalk<'a> {
     pathspec: Option<&'a rgit_pathspec::Pathspec>,
 }
 
+/// A directory entry name, precomposed with `core.precomposeUnicode` (a
+/// name that is not UTF-8 stays as it is).
+fn precomposed_name(name: std::ffi::OsString) -> std::ffi::OsString {
+    let precompose = crate::index_config::precompose();
+    if !precompose.enabled() {
+        return name;
+    }
+    match String::from_utf8(precompose.file_name(&name)) {
+        Ok(text) => text.into(),
+        Err(_) => name,
+    }
+}
+
 impl NoIndexWalk<'_> {
     fn is_dir(p: &Path) -> bool {
         p != Path::new("-") && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
@@ -829,7 +868,7 @@ impl NoIndexWalk<'_> {
 
     fn names(p: &Path) -> Vec<std::ffi::OsString> {
         let mut v: Vec<_> = std::fs::read_dir(p)
-            .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+            .map(|rd| rd.flatten().map(|e| precomposed_name(e.file_name())).collect())
             .unwrap_or_default();
         v.sort();
         v
@@ -877,7 +916,7 @@ impl NoIndexWalk<'_> {
         };
         if let Ok(d) = data {
             s.oid = rgit_hash::hash_object(self.hash, "blob", &d)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         }
         Ok(Some(s))
     }

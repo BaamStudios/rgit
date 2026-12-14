@@ -63,16 +63,23 @@ impl PackStore {
         *self.cache.lock().unwrap_or_else(|p| p.into_inner()) = DeltaBaseCache::new(limit);
     }
 
+    /// The byte limit of the delta base cache.
+    pub fn cache_limit(&self) -> usize {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).limit()
+    }
+
     /// The underlying pack set (e.g. for reusing deltas when writing packs).
     pub fn set(&self) -> &Arc<PackSet> {
         &self.set
     }
 
     fn header_once(&self, oid: &ObjectId) -> Option<ObjectHeader> {
-        for pack in self.set.packs_shared_list().iter() {
+        let packs = self.set.packs_shared_list();
+        for (at, pack) in self.set.search_order(&packs) {
             let Some(pos) = pack.index().lookup(oid) else {
                 continue;
             };
+            self.set.note_hit(at);
             let info = pack
                 .index()
                 .offset_at(pos)
@@ -209,8 +216,26 @@ impl ObjectStore for PackStore {
         Ok(())
     }
 
+    fn object_count_hint(&self) -> usize {
+        self.set
+            .packs()
+            .iter()
+            .map(|p| p.index().len() as usize)
+            .sum()
+    }
+
     fn for_each_object(&self, f: &mut dyn FnMut(ObjectId)) -> Result<(), Error> {
         self.set.rescan_if_changed();
+        // One pack (the usual case after a gc): its ids are sorted and
+        // are handed out as they are read, not copied into a vector of
+        // all of them first (12 million objects: 400 MB).
+        let packs = self.set.packs();
+        if let [pack] = &packs[..] {
+            for id in pack.index().ids() {
+                f(id);
+            }
+            return Ok(());
+        }
         for id in self.set.all_ids() {
             f(id);
         }
@@ -222,10 +247,12 @@ impl ObjectStore for PackStore {
 /// (see [`rgit_pack::Pack::stream_at`]). `None` when no pack does: the
 /// object is a delta, missing or unreadable, and has to be read whole.
 pub fn stream_from_packs(set: &PackSet, oid: &ObjectId) -> Option<ObjectReader> {
-    for pack in set.packs_shared_list().iter() {
+    let packs = set.packs_shared_list();
+    for (at, pack) in set.search_order(&packs) {
         let Some(pos) = pack.index().lookup(oid) else {
             continue;
         };
+        set.note_hit(at);
         let Ok(offset) = pack.index().offset_at(pos) else {
             continue;
         };
@@ -249,10 +276,12 @@ pub fn check_pack_alloc(set: &PackSet, oid: &ObjectId) -> Result<(), Error> {
     if rgit_object::alloc::limit().is_none() {
         return Ok(());
     }
-    for pack in set.packs_shared_list().iter() {
+    let packs = set.packs_shared_list();
+    for (at, pack) in set.search_order(&packs) {
         let Some(pos) = pack.index().lookup(oid) else {
             continue;
         };
+        set.note_hit(at);
         let info = pack
             .index()
             .offset_at(pos)

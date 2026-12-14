@@ -19,7 +19,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_index::Index;
 use rgit_unpack::Worktree;
 use rgit_worktree::ignore::Excludes;
@@ -88,7 +88,7 @@ fn read_file(repo: &Repo) -> Option<Vec<u8>> {
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    rgit_bstr::from_bytes(b).into_owned()
 }
 
 /// `path` quoted like `ls-tree` (with `core.quotePath`).
@@ -103,16 +103,22 @@ fn quoted(repo: &Repo, path: &[u8]) -> Vec<u8> {
 /// Writes `core.sparseCheckout`, `core.sparseCheckoutCone` and (when given)
 /// `index.sparse` to the worktree configuration.
 fn write_config(repo: &Repo, enabled: bool, cone: bool, sparse_index: Option<bool>) -> Result<(), Die> {
-    let cwd = &repo.setup.cwd;
     porcelain::write_config(
-        &cwd.join(&repo.setup.common_dir),
-        &cwd.join(&repo.setup.git_dir),
+        &repo.setup.common_dir,
+        &repo.setup.git_dir,
         &repo.config,
+        repo.shared(),
         enabled,
         cone,
         sparse_index,
     )
-    .map_err(Die::Fatal)
+    .map_err(|e| {
+        crate::repo_objects::print_diagnostics(&e.diagnostics);
+        match e.fatal {
+            Some(m) => Die::Fatal(m),
+            None => Die::Exit(1),
+        }
+    })
 }
 
 /// The `--[no-]sparse-index` value (`-1` when not given).
@@ -131,9 +137,37 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
         return Ok(());
     }
     let root = root(repo)?;
-    let lock = LockFile::acquire(&index_path, &LockOptions::default())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    let (mut index, mtime) = repo.read_index()?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options())
+        .map_err(|e| Die::from_error(&e))?;
+    // Sparse directories that stay outside the checkout stay as they are.
+    let (mut index, mtime) = repo.read_index_sparse()?;
+    let si = crate::sparse_index::test_env()
+        .or(sparse_index)
+        .unwrap_or_else(|| crate::sparse_index::configured(&repo.config));
+    // Directories that leave the checkout are collapsed again from their
+    // files, which then need to be there for the sparse directories below.
+    let collapsing = |index: &rgit_index::Index| {
+        index.entries().iter().any(|e| {
+            !e.mode.is_dir() && {
+                let dir = e
+                    .path()
+                    .iter()
+                    .rposition(|&b| b == b'/')
+                    .map_or(&b""[..], |n| &e.path()[..n]);
+                !dir.is_empty()
+                    && sparse.dir_match(dir) == Some(rgit_worktree::sparse::DirMatch::Excluded)
+            }
+        })
+    };
+    if index.is_sparse() && (!(si && sparse.is_cone()) || collapsing(&index)) {
+        crate::sparse_index::expand(repo, &mut index)?;
+    } else if index.is_sparse() {
+        let outside = |dir: &[u8]| {
+            let bare = dir.strip_suffix(b"/").unwrap_or(dir);
+            sparse.dir_match(bare) == Some(rgit_worktree::sparse::DirMatch::Excluded)
+        };
+        crate::sparse_index::expand_where(repo, &mut index, &|d| !outside(d))?;
+    }
     // The settings may have just been turned on.
     if !repo
         .config
@@ -152,6 +186,8 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
     };
     let plan = rgit_unpack::reapply_sparse(repo.odb(), &index, &wt, sparse)
         .map_err(crate::commands::read_tree::unpack_failed)?;
+    // Directories may have left the checkout: collapse them again.
+    crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
     let applied = plan.apply(repo.odb(), &wt, &conv);
     shared::print_warnings(&applied.sparse_warnings, true);
@@ -160,9 +196,6 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
         let _ = smudge_racy_entries(&mut index, reference, &checker);
     }
     // The index is written for the new patterns and setting.
-    let si = crate::sparse_index::test_env()
-        .or(sparse_index)
-        .unwrap_or_else(|| crate::sparse_index::configured(&repo.config));
     crate::sparse_index::set_patterns(
         repo,
         (si && sparse.is_cone()).then(|| sparse.clone()),
@@ -194,9 +227,9 @@ fn remove_ignored_dirs(repo: &Repo, root: &Path, index: &Index, sparse: &Sparse)
 fn lock_file(repo: &Repo) -> Result<LockFile, Die> {
     let path = shared::file_path(repo);
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = rgit_fs::create_dir_all_shared(dir, repo.shared());
     }
-    LockFile::acquire(&path, &LockOptions::default()).map_err(|e| Die::Fatal(e.to_string()))
+    LockFile::acquire(&path, &repo.index_lock_options()).map_err(|e| Die::from_error(&e))
 }
 
 /// Updates the work tree for `data` and writes it as the new
@@ -210,8 +243,8 @@ fn write_patterns(
     let mut lock = lock_file(repo)?;
     let sparse = shared::parse(data, cone, shared::ignore_case(&repo.config));
     update_worktree(repo, &sparse, sparse_index)?;
-    lock.write_all(data).map_err(|e| Die::Fatal(e.to_string()))?;
-    lock.commit().map_err(|e| Die::Fatal(e.to_string()))?;
+    lock.write_all(data).map_err(|e| Die::from_error(&e))?;
+    lock.commit().map_err(|e| Die::from_error(&e))?;
     Ok(())
 }
 
@@ -221,8 +254,8 @@ pub fn init_for_clone(repo: &Repo) -> Result<Sparse, Die> {
     write_config(repo, true, true, None)?;
     let data = porcelain::DEFAULT_PATTERNS;
     let mut lock = lock_file(repo)?;
-    lock.write_all(data).map_err(|e| Die::Fatal(e.to_string()))?;
-    lock.commit().map_err(|e| Die::Fatal(e.to_string()))?;
+    lock.write_all(data).map_err(|e| Die::from_error(&e))?;
+    lock.commit().map_err(|e| Die::from_error(&e))?;
     Ok(shared::parse(data, true, shared::ignore_case(&repo.config)))
 }
 
@@ -369,11 +402,10 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
     } else {
         decide_cone(&repo, cone.get())
     };
-    let icase = shared::ignore_case(&repo.config);
     let raw: Vec<Vec<u8>> = if use_stdin.get() {
         stdin_lines(cone)
     } else {
-        args.iter().map(|a| a.as_bytes().to_vec()).collect()
+        args.iter().map(|a| crate::argv::bytes(a)).collect()
     };
     let prefix = repo.prefix();
     let (index, _) = repo.read_index()?;
@@ -386,14 +418,23 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
         add,
         cone,
         skip_checks: skip_checks.get(),
-        ignore_case: icase,
         prefix: &prefix,
     };
     let existing = if add { read_file(&repo) } else { None };
     let data = porcelain::new_patterns(&change, &index, existing.as_deref(), &raw, &mut |w| {
         eprintln!("warning: {w}");
     })
-    .map_err(|e| Die::Fatal(e.to_string()))?;
+    .map_err(|e| {
+        // The extension is on before the arguments are checked.
+        let cwd = &repo.setup.cwd;
+        let _ = porcelain::worktree_config(
+            &cwd.join(&repo.setup.common_dir),
+            &cwd.join(&repo.setup.git_dir),
+            &repo.config,
+            repo.shared(),
+        );
+        Die::from_error(&e)
+    })?;
     drop(index);
     if !add {
         write_config(&repo, true, cone, tri(sparse_index.get()))?;
@@ -611,7 +652,7 @@ fn list_files(root: &Path, dir: &[u8], out: &mut Vec<Vec<u8>>) {
         .flatten()
         .map(|e| {
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-            (rgit_fs::path::bytes_of_os(&e.file_name()).into_owned(), is_dir)
+            (crate::index_config::precompose().file_name(&e.file_name()), is_dir)
         })
         .collect();
     names.sort();

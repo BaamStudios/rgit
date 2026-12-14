@@ -153,7 +153,7 @@ struct Invocation {
 
 impl Invocation {
     fn new(ctx: &Context) -> Result<Invocation, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         Ok(Invocation {
             exe: exe.to_string_lossy().into_owned(),
             exec_path: ctx.exec_path.to_string_lossy().into_owned(),
@@ -247,7 +247,7 @@ fn schedule_lock(repo: &Repo) -> Result<rgit_fs::LockFile, Die> {
         .cwd
         .join(crate::repo_objects::objects_dir(&repo.setup));
     let path = rgit_fs::path::join(&objects, "schedule");
-    rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::new()).map_err(|_| {
+    rgit_fs::LockFile::acquire(&path, &repo.index_lock_options()).map_err(|_| {
         let lock = rgit_fs::path::join(&objects, "schedule.lock");
         eprintln!(
             "error: {}\n\n{}",
@@ -342,14 +342,14 @@ fn crontab_update(programs: &Programs, region: Option<(&Invocation, u32)>) -> Re
     // a shared temporary directory could put a file or a symbolic link
     // there first, and so choose the file that is written or change what
     // `crontab` installs. Removed when dropped.
-    let written = rgit_fs::TempFile::new_in(std::env::temp_dir(), ".git_cron_edit_tmp").and_then(
-        |mut tmp| {
-            use std::io::Write as _;
-            tmp.write_all(out.as_bytes())?;
-            tmp.flush()?;
-            Ok(tmp)
-        },
-    );
+    let written =
+        rgit_fs::TempFile::new_outside_repository(std::env::temp_dir(), ".git_cron_edit_tmp")
+            .and_then(|mut tmp| {
+                use std::io::Write as _;
+                tmp.write_all(out.as_bytes())?;
+                tmp.flush()?;
+                Ok(tmp)
+            });
     let ok = written.is_ok_and(|tmp| {
         let tmp_arg = tmp.path().to_string_lossy().into_owned();
         programs
@@ -657,7 +657,8 @@ fn set(path: &Path, key: &str, value: Option<&str>, pattern: &ValuePattern, all:
         all,
         comment: None,
     };
-    set_in_file(path, &Default::default(), &req).is_ok()
+    // The user's or the system's configuration file: not a repository.
+    set_in_file(path, &rgit_fs::LockOptions::outside_repository(), &req).is_ok()
 }
 
 /// `git maintenance register [--config-file <path>]`.
@@ -666,7 +667,7 @@ pub fn register(_ctx: &Context, repo: &Repo, config_file: Option<&str>) -> Resul
     let local = repo.setup.absolute_common_dir().join("config");
     let (target, list_config) = match config_file {
         Some(f) => {
-            let p = PathBuf::from(f);
+            let p = crate::argv::path(f).into_owned();
             let c = file_config(&p);
             (p, c)
         }
@@ -710,7 +711,7 @@ pub fn unregister(repo: &Repo, config_file: Option<&str>, force: bool) -> Result
     let path = repo_path(repo);
     let (target, list_config) = match config_file {
         Some(f) => {
-            let p = PathBuf::from(f);
+            let p = crate::argv::path(f).into_owned();
             let c = file_config(&p);
             (Some(p), c)
         }

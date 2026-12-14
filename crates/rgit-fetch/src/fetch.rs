@@ -188,12 +188,17 @@ pub struct FetchResult {
     pub head_warning: Option<HeadWarning>,
     /// Something asked for could not be fetched (exit code 1).
     pub failed: bool,
+    /// Errors to print with `error: ` after the table of updated refs;
+    /// the fetch then ends with exit code 255.
+    pub late_errors: Vec<String>,
 }
 
 impl FetchResult {
     /// Exit code of `git fetch`: 1 if any ref was rejected or failed.
     pub fn exit_code(&self) -> i32 {
-        if self.failed || self.lines.iter().any(|l| l.status.is_error()) {
+        if !self.late_errors.is_empty() {
+            255
+        } else if self.failed || self.lines.iter().any(|l| l.status.is_error()) {
             1
         } else {
             0
@@ -204,7 +209,7 @@ impl FetchResult {
 /// Parse a fetch refspec; `hash` decides what a full object name looks
 /// like.
 fn parse_spec(s: &str, hash: HashKind) -> Result<Refspec> {
-    Refspec::parse_with_hash(s.as_bytes(), Direction::Fetch, hash)
+    Refspec::parse_with_hash(rgit_bstr::to_bytes(s), Direction::Fetch, hash)
         .map_err(|e| Error::fatal(e.to_string()))
 }
 
@@ -322,6 +327,18 @@ pub fn fetch(
         specs.items.insert(0, parse_spec("HEAD", repo.hash)?);
     }
     let head_mode = follow_remote_head(repo, &remote.name);
+    if let Ok(Some(v)) = repo.config.string(format!(
+        "remote.{}.followremotehead",
+        remote.name.to_str_lossy()
+    )) {
+        let v = v.to_string().to_ascii_lowercase();
+        if !matches!(v.as_str(), "create" | "warn" | "always" | "never")
+            && !v.starts_with("warn-if-not-")
+        {
+            repo.sink
+                .warning(&messages::unrecognized_follow_remote_head(&v));
+        }
+    }
     let follow_head = !cmdline && !opts.prefetch && remote.is_configured() && head_mode != "never";
 
     let mut extra: Vec<String> = Vec::new();
@@ -376,7 +393,7 @@ pub fn fetch(
     // filters.
     let accepted = session.accept_promisor_remotes(&repo.config);
     if let Some(a) = &accepted {
-        a.write(&repo.common_dir.join("config"));
+        a.write(&repo.common_dir.join("config"), repo.shared());
     }
     let filter = match opts.filter.as_deref() {
         Some("auto") => accepted.as_ref().and_then(|a| a.auto_filter()),
@@ -785,10 +802,15 @@ pub fn fetch(
         for p in &packs {
             p.release();
         }
-        return Err(Error::fatal(messages::did_not_send_all(&result.url)));
+        // `error:` and exit code 1: git goes on to the next remote.
+        result.errors.push(messages::did_not_send_all(&result.url));
+        result.failed = true;
+        result.lines.clear();
+        result.entries.clear();
+        return Ok(result);
     }
     if let (Some(set), false) = (&new_shallow, opts.dry_run) {
-        shallow::write(&repo.shallow_file(), set)?;
+        shallow::write(&repo.shallow_file(), set, repo.shared())?;
     }
 
     // `--atomic`: every ref update (prunes included) in one transaction,
@@ -968,6 +990,9 @@ pub fn fetch(
         p.release();
     }
     result.entries = entries;
+    if let Ok(mut late) = repo.late_errors.lock() {
+        result.late_errors.append(&mut late);
+    }
     Ok(result)
 }
 

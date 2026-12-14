@@ -183,7 +183,7 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn io_die(e: std::io::Error) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 fn fail_die(f: Fail) -> Die {
@@ -218,8 +218,7 @@ pub fn in_progress(git_dir: &Path) -> bool {
 
 /// The reflog action: `GIT_REFLOG_ACTION` or `rebase`.
 fn reflog_action() -> String {
-    std::env::var("GIT_REFLOG_ACTION")
-        .ok()
+    crate::argv::env_string("GIT_REFLOG_ACTION")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "rebase".to_owned())
 }
@@ -294,12 +293,13 @@ fn commits_of(repo: &Repo) -> rgit_merge::ObjectCommits<'_> {
         objects: repo.odb(),
         shallow,
         label: Box::new(move |id| repo.abbrev(id, len).into_bytes()),
+        graph: repo.merge_graph(),
     }
 }
 
 fn merge_bases(repo: &Repo, a: &ObjectId, b: &ObjectId) -> Result<Vec<ObjectId>, Die> {
     let commits = commits_of(repo);
-    rgit_merge::merge_bases(&commits, a, b).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_merge::merge_bases(&commits, a, b).map_err(|e| Die::from_error(&e))
 }
 
 fn is_ancestor(repo: &Repo, a: &ObjectId, b: &ObjectId) -> Result<bool, Die> {
@@ -360,7 +360,7 @@ pub(crate) fn fork_point(
 /// uncommitted).
 fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
     let head = sequencer::head_commit(repo);
-    let (mut index, mtime) = repo.read_index()?;
+    let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
     // Like git's refresh: fresh stat data for touched files, racily clean
     // entries smudged, and the index written when that changed anything.
@@ -369,11 +369,24 @@ fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
     let smudged = mtime.map_or(0, |t| {
         rgit_worktree::stat::smudge_racy_entries(&mut index, t, &checker).unwrap_or(0)
     });
+    let path = repo.setup.cwd.join(repo.index_path());
     if smudged > 0 || index.entries().iter().map(|e| e.stat).ne(before) {
         if let Ok(opts) = crate::index_config::write_options(&repo.config, &index) {
-            let path = repo.setup.cwd.join(repo.index_path());
-            let _ =
-                crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts);
+            // A failure to write is not reported, except that a lock whose
+            // permission bits could not be fixed says so.
+            if let Err(e) =
+                crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
+            {
+                crate::argv::noted(&e, String::new());
+            }
+        }
+    } else {
+        // git takes the lock for its refresh whether or not it writes.
+        match rgit_fs::LockFile::acquire(&path, &repo.index_lock_options()) {
+            Ok(lock) => lock.rollback(),
+            Err(e) => {
+                crate::argv::noted(&e, String::new());
+            }
         }
     }
     let staged = match head {
@@ -389,7 +402,8 @@ fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
             unstaged = true;
             break;
         }
-        if e.mode.is_gitlink() {
+        // Sparse directories are outside the cone: nothing to compare.
+        if e.mode.is_gitlink() || e.mode.is_dir() {
             continue;
         }
         match checker.check(e) {
@@ -418,7 +432,7 @@ fn ref_tx(ctx: &Context, repo: &Repo, update: RefUpdate, symbolic_head: bool) ->
     let mut tx = Transaction::new(&store);
     tx.push(update)
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// Detaches `HEAD` at `new`.
@@ -523,7 +537,7 @@ pub(crate) fn apply_autostash(ctx: &Context, hex: &str) -> Result<(), Die> {
     )?;
     // Conflicts left in the index and work tree get their own message.
     let conflicted = Repo::open(ctx, Mode::Required)
-        .and_then(|r| r.read_index())
+        .and_then(|r| r.read_index_sparse())
         .is_ok_and(|(index, _)| index.has_conflicts());
     if conflicted {
         eprintln!("{}", msg::AUTOSTASH_APPLIED_WITH_CONFLICTS);
@@ -788,6 +802,9 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
                     }
                     crate::hooks::post_checkout(&repo, current, Some(orig_head), true)?;
                 }
+                if orig_head != onto {
+                    probe_replay_locks(&repo);
+                }
                 crate::maintenance::run_auto(ctx);
                 if !quiet {
                     crate::argv::outln(&msg::up_to_date(branch_short.as_deref(), false));
@@ -1006,7 +1023,12 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
     if !o.interactive {
         // The comments of the generated list stay in the backup only.
         todo.strip_comments(&comment);
-        write(&state_dir(&repo).join("git-rebase-todo"), todo.text())?;
+        write_todo(
+            &repo.setup.cwd,
+            &state_dir(&repo).join("git-rebase-todo"),
+            todo.text(),
+            repo.shared(),
+        )?;
     }
     let action = reflog_action();
     let onto_name = onto_name.clone();
@@ -1090,7 +1112,7 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
             done.push('\n');
         }
         write(&dir.join("done"), done)?;
-        write(&dir.join("git-rebase-todo"), todo.text())?;
+        write_adj(&dir.join("git-rebase-todo"), todo.text(), repo.shared())?;
     }
 
     // Check out the new base.
@@ -1467,7 +1489,7 @@ fn squash_onto_commit(repo: &Repo) -> Result<ObjectId, Die> {
         encoding: None,
         message: b"",
     };
-    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_commit::create_commit(repo.odb(), &new).map_err(|e| Die::from_error(&e))
 }
 
 /// The commits to replay, oldest first.
@@ -1601,6 +1623,45 @@ fn is_empty_commit(repo: &Repo, commit: &Commit) -> bool {
     tree.is_some() && tree == parent_tree
 }
 
+/// [`write`] for the state files git gives the `core.sharedRepository`
+/// permissions (`git-rebase-todo`, `author-script`, ...).
+fn write_adj(
+    path: &Path,
+    data: impl AsRef<[u8]>,
+    shared: rgit_fs::SharedRepository,
+) -> Result<(), Die> {
+    write(path, data)?;
+    shared.apply(path).map_err(io_die)
+}
+
+/// Writes the todo list through its lock file, as git does: a lock that
+/// cannot be taken (or fixed up for `core.sharedRepository`) is reported
+/// as `could not lock '<file>'` and `could not write '<file>'`, and the
+/// rebase stops with exit code 1 (what was written stays).
+fn write_todo(
+    cwd: &Path,
+    path: &Path,
+    data: impl AsRef<[u8]>,
+    shared: rgit_fs::SharedRepository,
+) -> Result<(), Die> {
+    let mut lock = match rgit_fs::LockFile::acquire(path, &rgit_fs::LockOptions::new(shared)) {
+        Ok(l) => l,
+        Err(e) => {
+            crate::argv::noted(&e, String::new());
+            let reason = match &e {
+                rgit_fs::LockError::Io { source, .. } => rgit_fs::messages::strerror(source),
+                other => other.to_string(),
+            };
+            let shown = path.strip_prefix(cwd).unwrap_or(path).display().to_string();
+            eprintln!("error: could not lock '{shown}': {reason}");
+            eprintln!("error: could not write '{shown}': {reason}");
+            return Err(Die::Exit(1));
+        }
+    };
+    std::io::Write::write_all(lock.file_mut(), &unescape(data.as_ref())).map_err(io_die)?;
+    lock.commit().map_err(io_die)
+}
+
 fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Die> {
     std::fs::write(path, unescape(data.as_ref())).map_err(io_die)
 }
@@ -1618,11 +1679,33 @@ pub(crate) fn read_text(path: impl AsRef<Path>) -> std::io::Result<String> {
     std::fs::read(path).map(rgit_bstr::from_vec)
 }
 
+/// What git takes locks for while it replays commits that need no change
+/// (a fast-forward), after the index it wrote when refreshing:
+/// `REBASE_HEAD` and `AUTO_MERGE` (a failure is reported as an `error:`
+/// and goes on). The locks are given back at once.
+fn probe_replay_locks(repo: &Repo) {
+    for name in ["REBASE_HEAD", "AUTO_MERGE"] {
+        let path = rgit_fs::path::join(&repo.setup.git_dir, name);
+        match rgit_fs::LockFile::acquire(&path, &repo.index_lock_options()) {
+            Ok(l) => l.rollback(),
+            Err(e) => {
+                let text = format!("error: cannot lock ref '{name}': {e}");
+                crate::argv::errln(&crate::argv::noted(&e, text));
+            }
+        }
+    }
+}
+
 /// Writes the root reference `name` (`REBASE_HEAD`, `AUTO_MERGE`, ...) of
 /// the git directory `git_dir`: a file, or in a reftable repository a
 /// record in the stack.
-fn write_root_ref(git_dir: &Path, name: &str, data: impl AsRef<[u8]>) -> Result<(), Die> {
-    rgit_refs::write_root_ref_file(git_dir, name, data.as_ref()).map_err(io_die)
+fn write_root_ref(
+    git_dir: &Path,
+    shared: rgit_fs::SharedRepository,
+    name: &str,
+    data: impl AsRef<[u8]>,
+) -> Result<(), Die> {
+    rgit_refs::write_root_ref_file(git_dir, name, data.as_ref(), shared).map_err(io_die)
 }
 
 /// Creates `.git/rebase-merge` for a new rebase; `help` is appended to
@@ -1635,7 +1718,7 @@ fn write_state(
     interactive: bool,
 ) -> Result<(), Die> {
     let dir = state_dir(repo);
-    std::fs::create_dir_all(&dir).map_err(io_die)?;
+    rgit_fs::create_dir_all_shared(&dir, repo.shared()).map_err(io_die)?;
     let f = |name: &str| dir.join(name);
     write(&f("head-name"), format!("{}\n", s.head_name))?;
     write(&f("onto"), format!("{}\n", s.onto.to_hex()))?;
@@ -1672,11 +1755,20 @@ fn write_state(
         write(&f("squash-onto"), format!("{}\n", sq.to_hex()))?;
     }
     let text = todo.text();
-    write(&f("git-rebase-todo.backup"), text.clone() + help)?;
+    write_adj(
+        &f("git-rebase-todo.backup"),
+        text.clone() + help,
+        repo.shared(),
+    )?;
     if interactive {
-        write(&f("git-rebase-todo"), text + help)?;
+        write_todo(
+            &repo.setup.cwd,
+            &f("git-rebase-todo"),
+            text + help,
+            repo.shared(),
+        )?;
     } else {
-        write(&f("git-rebase-todo"), &text)?;
+        write_todo(&repo.setup.cwd, &f("git-rebase-todo"), &text, repo.shared())?;
         write(&f("done"), "")?;
         write(&f("msgnum"), "0\n")?;
         write(&f("end"), format!("{}\n", todo.count()))?;
@@ -1755,6 +1847,8 @@ struct Rebase<'c> {
     /// The repository as the current command reads it; opened again after
     /// anything that may change it behind the handle (a child process).
     cache: Option<Repo>,
+    /// `core.sharedRepository` of the repository.
+    shared: rgit_fs::SharedRepository,
 }
 
 impl<'c> Rebase<'c> {
@@ -1768,6 +1862,7 @@ impl<'c> Rebase<'c> {
             merge_dir: state_dir(repo),
             hash: repo.hash,
             cache: None,
+            shared: repo.shared(),
         }
     }
 
@@ -1812,16 +1907,15 @@ impl<'c> Rebase<'c> {
     }
 
     fn dir(&self) -> Result<PathBuf, Die> {
-        let repo = self.repo()?;
         Ok(if self.apply {
-            git_dir(&repo).join("rebase-apply")
+            self.gd.join("rebase-apply")
         } else {
-            state_dir(&repo)
+            self.merge_dir.clone()
         })
     }
 
     fn remove_git_file(&self, name: &str) -> Result<(), Die> {
-        let _ = rgit_refs::remove_root_ref_file(&git_dir(&self.repo()?), name);
+        let _ = rgit_refs::remove_root_ref_file(&self.gd, name);
         Ok(())
     }
 
@@ -1891,7 +1985,7 @@ impl<'c> Rebase<'c> {
             Err(e) => return Err(Fail::Die(io_die(e))),
         };
         let repo2 = Repo::open(self.ctx, Mode::Required).map_err(Fail::Die)?;
-        let (index, _) = repo2.read_index().map_err(Fail::Die)?;
+        let (index, _) = repo2.read_index_sparse().map_err(Fail::Die)?;
         let conflicts: Vec<rgit_merge::ConflictedPath> = index
             .unmerged()
             .filter_map(|e| e.first())
@@ -1952,7 +2046,7 @@ impl<'c> Rebase<'c> {
                 .stderr(std::process::Stdio::inherit())
                 .output()
                 .map_err(io_die)?;
-            let mut e = std::io::stderr().lock();
+            let mut e = crate::argv::stderr();
             let _ = e.write_all(&out.stdout);
             let _ = e.flush();
             return Ok(out.status.code().unwrap_or(128));
@@ -1988,16 +2082,21 @@ impl<'c> Rebase<'c> {
     fn reschedule(&mut self, todo: &todo::Todo) -> CmdResult {
         let repo = self.repo()?;
         let dir = state_dir(&repo);
-        write(&dir.join("git-rebase-todo"), todo.text())?;
+        write_adj(&dir.join("git-rebase-todo"), todo.text(), self.shared)?;
         let item = todo.peek().expect("rescheduled command").clone();
         if let Some(c) = item.commit
             && (item.cmd.picks() || item.cmd == todo::Cmd::Merge)
         {
-            write_root_ref(&git_dir(&repo), "REBASE_HEAD", format!("{}\n", c.to_hex()))?;
+            write_root_ref(
+                &git_dir(&repo),
+                repo.shared(),
+                "REBASE_HEAD",
+                format!("{}\n", c.to_hex()),
+            )?;
             if let Some(Object::Commit(cm)) = repo.read_object(&c)
                 && let Some(a) = cm.author().and_then(|a| a.to_owned())
             {
-                write(&dir.join("author-script"), author_script(&a))?;
+                write_adj(&dir.join("author-script"), author_script(&a), self.shared)?;
             }
         }
         let advisor = self.ctx.advisor(&repo.config)?;
@@ -2116,6 +2215,10 @@ fn add_trailers(
 /// git's messages.
 impl steps::StepHost for Rebase<'_> {
     type Error = Die;
+
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.shared
+    }
 
     fn dir(&self) -> &Path {
         &self.merge_dir
@@ -2337,7 +2440,7 @@ impl steps::StepHost for Rebase<'_> {
         }
         let commits = commits_of(repo);
         rgit_merge::merge_commits(repo.odb(), &commits, head, target, &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 
     fn merge_messages(&mut self, result: &rgit_merge::MergeResult, show: bool) -> Result<(), Die> {
@@ -2477,8 +2580,8 @@ impl steps::StepHost for Rebase<'_> {
             None,
         )
         .map_err(|e| match e {
-            RecordError::Write(e) => Die::Fatal(e.to_string()),
-            RecordError::Ref(e) => Die::Fatal(e.to_string()),
+            RecordError::Write(e) => Die::from_error(&e),
+            RecordError::Ref(e) => Die::from_error(&e),
             RecordError::Sign(never) => match never {},
         })
     }
@@ -2805,13 +2908,13 @@ pub fn continue_rebase(ctx: &mut Context) -> CmdResult {
             Ok(t) => t,
             Err(()) => return Ok(1),
         };
-        write(&dir.join("git-rebase-todo"), todo.text())?;
+        write_adj(&dir.join("git-rebase-todo"), todo.text(), repo.shared())?;
         update_refs::sync(&repo, &todo)?;
         drop(repo);
         return rb.run(todo);
     }
 
-    let (index, mtime) = repo.read_index()?;
+    let (index, mtime) = repo.read_index_sparse()?;
     let mut unmerged: Vec<Vec<u8>> = Vec::new();
     for e in index.entries() {
         if e.stage().is_conflict() && unmerged.last().map(Vec::as_slice) != Some(e.path()) {
@@ -2822,6 +2925,7 @@ pub fn continue_rebase(ctx: &mut Context) -> CmdResult {
     let dirty = index.entries().iter().any(|e| {
         !e.stage().is_conflict()
             && !e.mode.is_gitlink()
+            && !e.mode.is_dir()
             && !matches!(
                 checker.check(e),
                 Ok(rgit_worktree::stat::Status::Unchanged | rgit_worktree::stat::Status::StatOnly)
@@ -3104,7 +3208,11 @@ pub fn edit_todo(ctx: &mut Context) -> CmdResult {
         Ok(t) => {
             // Once the rebase runs, missing commits are those removed now.
             if dir.join("msgnum").exists() {
-                write(&dir.join("git-rebase-todo.backup"), t.text() + &help)?;
+                write_adj(
+                    &dir.join("git-rebase-todo.backup"),
+                    t.text() + &help,
+                    repo.shared(),
+                )?;
             }
             render_for_edit(&repo, &t)
         }

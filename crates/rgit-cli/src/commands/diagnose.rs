@@ -251,7 +251,7 @@ pub fn create_archive(
     let t = i64::try_from(now).unwrap_or(i64::MAX);
     let local = t + rgit_date::tz_to_minutes(date.local_tz(t)) * 60;
     let mut zip = ZipWriter::new(std::io::BufWriter::new(file), 6, now, local);
-    let werr = |e: std::io::Error| Die::Fatal(e.to_string());
+    let werr = |e: std::io::Error| Die::from_error(&e);
     let add = |zip: &mut ZipWriter<_>, name: &str, data: &[u8]| {
         let utf8 = needs_utf8_flag(name.as_bytes()).unwrap_or(false);
         zip.add(name.as_bytes(), Kind::File { executable: false }, data, utf8, false)

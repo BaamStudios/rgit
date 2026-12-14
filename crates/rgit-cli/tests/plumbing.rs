@@ -18,7 +18,6 @@ fn repo() -> Fixture {
         .write("a", "hi\n")
         .write("d/b", "there\n")
         .write("path with spaces", "Hello World");
-    #[cfg(unix)]
     let fx = fx.symlink("a", "l");
     fx.git(["add", "."])
         .git(["commit", "-q", "-m", "first"])
@@ -349,7 +348,6 @@ fn cat_file_batch_command_session_1000_objects() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn cat_file_follow_symlinks() {
     let fx = fixture()

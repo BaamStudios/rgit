@@ -1404,9 +1404,14 @@ impl Repository {
         let head = self.head_state()?.0;
         if let Some(h) = head {
             write_file(dir.join("head"), format!("{}\n", h.to_hex()).as_bytes())?;
+            self.repo
+                .shared()
+                .apply(&dir.join("head"))
+                .map_err(|e| Error::io(dir.join("head"), e))?;
         }
         let picks: Vec<Pick> = commits.iter().map(|c| self.pick_item(action, *c)).collect();
-        engine::write_pick_todo(&dir, &picks).map_err(|e| Error::io(dir.join("todo"), e))?;
+        engine::write_pick_todo(&dir, &picks, self.repo.shared())
+            .map_err(|e| Error::io(dir.join("todo"), e))?;
         let opts = options_file(options);
         if opts.lines().count() > 1 {
             write_file(dir.join("opts"), opts.as_bytes())?;
@@ -1717,7 +1722,7 @@ impl Repository {
 
         // The state, then the checkout of the new base.
         let dir = self.state_path(REBASE_DIR);
-        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        rgit_fs::create_dir_all_shared(&dir, self.repo.shared()).map_err(|e| Error::io(&dir, e))?;
         let head_name = plan
             .branch
             .clone()
@@ -1751,6 +1756,10 @@ impl Repository {
         let text = todo.text();
         for name in ["git-rebase-todo.backup", "git-rebase-todo"] {
             engine::write_state_text(&f(name), &text).map_err(|e| Error::io(f(name), e))?;
+            self.repo
+                .shared()
+                .apply(&f(name))
+                .map_err(|e| Error::io(f(name), e))?;
         }
         update_refs::sync(&dir, self.object_format(), &todo, |name| {
             self.refs.resolve_oid(name).ok().flatten()
@@ -3210,6 +3219,10 @@ impl engine::PickSteps for PickRun<'_> {
     type Stop = SequenceOutcome;
     type Error = Error;
 
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.repo.shared()
+    }
+
     fn dir(&self) -> &Path {
         &self.dir
     }
@@ -3252,6 +3265,10 @@ pub(super) struct PickHost<'r> {
 
 impl pick::PickHost for PickHost<'_> {
     type Error = Error;
+
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.repo.shared()
+    }
 
     fn rerere(&mut self) -> Result<()> {
         self.repo.rerere_auto()

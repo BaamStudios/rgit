@@ -74,7 +74,7 @@ fn mode_name(m: FetchRecurse) -> &'static str {
 }
 
 /// `fetch.recurseSubmodules`, else `submodule.recurse`.
-fn configured(config: &ConfigSet) -> Option<FetchRecurse> {
+pub(crate) fn configured(config: &ConfigSet) -> Option<FetchRecurse> {
     if let Some(e) = config.get("fetch.recursesubmodules") {
         if let Some(m) = rgit_submodule::parse_fetch_recurse(e.value.as_deref().map(|v| v.as_ref()))
         {
@@ -427,7 +427,7 @@ pub fn fetch(repo: &Repo, opts: &Options, old: &[ObjectId], new: &[ObjectId]) ->
     if failed.is_empty() {
         return i32::from(broken);
     }
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     let _ = writeln!(err, "{}", msg::SUBMODULE_ERRORS);
     for f in &failed {
         let _ = writeln!(err, "\t{f}");
@@ -551,7 +551,7 @@ fn run_all(tasks: &[Task], opts: &Options, jobs: usize) -> Vec<bool> {
             let Some(out) = outputs[next_print].take() else {
                 break;
             };
-            let mut err = std::io::stderr().lock();
+            let mut err = crate::argv::stderr();
             if !opts.quiet {
                 let _ = writeln!(err, "{}", header(&tasks[next_print]));
             }

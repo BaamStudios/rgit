@@ -334,9 +334,14 @@ fn wrong_args(n: usize, min: usize, max: usize) -> Result<(), Die> {
     Ok(())
 }
 
-fn print_report(lines: &[(Level, String)]) {
-    let mut err = std::io::stderr().lock();
+fn print_report(lines: &[(Level, String)], notes: &[std::path::PathBuf]) {
+    let mut err = crate::argv::stderr();
+    let mut notes = notes.to_vec();
     for (level, m) in lines {
+        // A lock whose permission bits could not be fixed: git says so
+        // (with the absolute path) before the line.
+        let m = crate::argv::permission_notes(&notes, m.clone());
+        notes.clear();
         let _ = writeln!(err, "{} {m}", level.prefix());
     }
 }
@@ -561,7 +566,7 @@ fn stop_at_non_option() -> ParseFlags {
 fn missing_value(arg: &str) -> Die {
     let split = arg.split_once('=');
     let key = split.map_or(arg, |(k, _)| k);
-    let valid = rgit_config::Key::parse(key).is_ok();
+    let valid = rgit_config::Key::parse(rgit_bstr::to_bytes(key)).is_ok();
     eprintln!("error: {}", msg::missing_value(arg, valid));
     if let (true, Some((k, v))) = (valid, split) {
         eprintln!("hint: {}", msg::did_you_mean(k, v));
@@ -625,9 +630,9 @@ fn run_legacy(ctx: &mut Context, argv: &[String]) -> CmdResult {
         GET if o.action.get() == 0 => {
             // `git config name=value`: probably meant to set.
             let a = &args[0];
-            if rgit_config::Key::parse(a).is_err()
+            if rgit_config::Key::parse(rgit_bstr::to_bytes(a)).is_err()
                 && a.split_once('=')
-                    .is_some_and(|(k, _)| rgit_config::Key::parse(k).is_ok())
+                    .is_some_and(|(k, _)| rgit_config::Key::parse(rgit_bstr::to_bytes(k)).is_ok())
             {
                 return Err(missing_value(a));
             }
@@ -836,7 +841,7 @@ fn current_branch(git_dir: &Path) -> Option<BString> {
 
 /// A `--blob` that cannot be read: git's two lines, exit 128.
 fn blob_error(m: String) -> Die {
-    print_report(&[(Level::Error, m), (Level::Fatal, msg::ERROR_PROCESSING.into())]);
+    print_report(&[(Level::Error, m), (Level::Fatal, msg::ERROR_PROCESSING.into())], &[]);
     Die::Exit(128)
 }
 
@@ -873,7 +878,7 @@ impl<'o> Cmd<'o> {
             location = Location::File(f);
         }
         if count == 0 && o.blob.borrow().is_none() {
-            if let Some(f) = std::env::var("GIT_CONFIG").ok().filter(|f| !f.is_empty()) {
+            if let Some(f) = crate::argv::env_string("GIT_CONFIG").filter(|f| !f.is_empty()) {
                 location = Location::File(f);
             }
         }
@@ -892,7 +897,7 @@ impl<'o> Cmd<'o> {
             location = Location::Blob(name, found);
         }
         if let Location::File(f) = &mut location {
-            if f != "-" && !rgit_fs::path::is_absolute(Path::new(f.as_str())) && !prefix.is_empty() {
+            if f != "-" && !rgit_fs::path::is_absolute(crate::argv::path(f)) && !prefix.is_empty() {
                 *f = format!("{prefix}{f}");
             }
         }
@@ -924,7 +929,7 @@ impl<'o> Cmd<'o> {
     fn home(&self) -> Result<PathBuf, Die> {
         match self.env.var("HOME") {
             // Git for Windows turns the backslashes of HOME into slashes.
-            Some(h) if !h.is_empty() => Ok(rgit_fs::path::to_slash(PathBuf::from(h))),
+            Some(h) => Ok(rgit_fs::path::to_slash(PathBuf::from(h))),
             _ => Err(Die::Fatal(msg::HOME_NOT_SET.into())),
         }
     }
@@ -933,7 +938,7 @@ impl<'o> Cmd<'o> {
     fn read_files(&self) -> Result<Option<(Vec<PathBuf>, Scope)>, Die> {
         Ok(Some(match &self.location {
             Location::Default => return Ok(None),
-            Location::File(f) => (vec![PathBuf::from(f)], Scope::Command),
+            Location::File(f) => (vec![crate::argv::path(f).into_owned()], Scope::Command),
             Location::Blob(..) => (Vec::new(), Scope::Command),
             Location::Global => {
                 if self.env.var("GIT_CONFIG_GLOBAL").is_some() {
@@ -941,7 +946,7 @@ impl<'o> Cmd<'o> {
                 }
                 // git reads one global file here, the one it would write:
                 // ~/.gitconfig, or the XDG file when only that one exists.
-                let user = rgit_fs::path::join(self.home()?, ".gitconfig");
+                let user = sources::under_home(&self.home()?, ".gitconfig");
                 let paths = sources::global_config_paths(&self.env);
                 let file = match paths.first() {
                     Some(xdg) if *xdg != user && xdg.exists() && !user.exists() => xdg.clone(),
@@ -991,7 +996,7 @@ impl<'o> Cmd<'o> {
                 }));
             }
             Location::Blob(..) => return Err(Die::Fatal(msg::WRITE_BLOB.into())),
-            Location::File(f) => PathBuf::from(f),
+            Location::File(f) => crate::argv::path(f).into_owned(),
             Location::System => self
                 .env
                 .var("GIT_CONFIG_SYSTEM")
@@ -1002,7 +1007,7 @@ impl<'o> Cmd<'o> {
                     return Ok(PathBuf::from(g));
                 }
                 let home = self.home()?;
-                let user = rgit_fs::path::join(home, ".gitconfig");
+                let user = sources::under_home(&home, ".gitconfig");
                 let paths = sources::global_config_paths(&self.env);
                 match paths.first() {
                     Some(xdg) if *xdg != user && xdg.exists() && !user.exists() => xdg.clone(),
@@ -1109,8 +1114,8 @@ impl<'o> Cmd<'o> {
                         .map(|(l, m)| (if l == Level::Fatal { Level::Error } else { l }, m))
                         .collect();
                     lines.push((Level::Fatal, msg::ERROR_PROCESSING.into()));
-                    print_report(&lines);
-                    return Err(Die::Exit(128));
+                    print_report(&lines, &[]);
+                return Err(Die::Exit(128));
                 }
                 Ok(())
             }
@@ -1141,11 +1146,16 @@ impl<'o> Cmd<'o> {
         match result {
             Ok(()) => Ok(set),
             Err(e) => {
-                // Like git, print what was read before the error.
-                if strict {
+                // Like git, print what was read before the error; but the
+                // command line is checked before any file is read.
+                let report = e.report();
+                let bad_command_line = report
+                    .iter()
+                    .any(|(_, m)| m == crate::messages::config::UNABLE_TO_PARSE_COMMAND_LINE);
+                if strict && !bad_command_line {
                     self.print_entries(set.entries());
                 }
-                print_report(&e.report());
+                print_report(&report, &[]);
                 Err(Die::Exit(128))
             }
         }
@@ -1241,9 +1251,9 @@ impl<'o> Cmd<'o> {
                 .ok_or_else(|| Die::Error(msg::invalid_key_pattern(name), 6))?;
             Box::new(move |n: &BStr| re.is_match(n))
         } else {
-            let key = match rgit_config::key::canonicalize(name) {
+            let key = match rgit_config::key::canonicalize(rgit_bstr::to_bytes(name)) {
                 Ok(k) => k,
-                Err(e) => return Err(Die::Error(e.to_string(), 1)),
+                Err(e) => return Err(Die::Error(e.to_string(), 1).noted_by(&e)),
             };
             Box::new(move |n: &BStr| n == key.as_bstr())
         };
@@ -1361,7 +1371,7 @@ impl<'o> Cmd<'o> {
     /// line end.
     fn get_color(&mut self, slot: &str, default: Option<&str>) -> CmdResult {
         let set = self.load(false)?;
-        let entry = rgit_config::key::canonicalize(slot)
+        let entry = rgit_config::key::canonicalize(rgit_bstr::to_bytes(slot))
             .ok()
             .and_then(|k| set.entries().iter().rev().find(|e| e.name == k));
         let seq = match entry {
@@ -1392,7 +1402,7 @@ impl<'o> Cmd<'o> {
         use rgit_config::color::{ColorBool, parse_colorbool};
         let set = self.load(false)?;
         let last = |key: &str| {
-            let k = rgit_config::key::canonicalize(key).ok()?;
+            let k = rgit_config::key::canonicalize(rgit_bstr::to_bytes(key)).ok()?;
             set.entries().iter().rev().find(|e| e.name == k)
         };
         let setting = match last(name).or_else(|| last("color.ui")) {
@@ -1433,23 +1443,23 @@ impl<'o> Cmd<'o> {
         };
         let bad_bool = || Die::Fatal(msg::bad_boolean(v, name));
         Ok(match self.o.ty.get() {
-            Some(Type::Bool) => value::parse_bool(Some(v.as_bytes()))
+            Some(Type::Bool) => value::parse_bool(Some(&*rgit_bstr::to_bytes(v)))
                 .map(|b| value::format_bool(b).into())
                 .ok_or_else(bad_bool)?,
-            Some(Type::Int) => value::parse_int(v.as_bytes(), IntWidth::I64)
+            Some(Type::Int) => value::parse_int(&rgit_bstr::to_bytes(v), IntWidth::I64)
                 .map_err(bad_int)?
                 .to_string()
                 .into(),
-            Some(Type::BoolOrInt) => match value::parse_bool_or_int(Some(v.as_bytes())) {
+            Some(Type::BoolOrInt) => match value::parse_bool_or_int(Some(&*rgit_bstr::to_bytes(v))) {
                 Ok(BoolOrInt::Bool(b)) => value::format_bool(b).into(),
                 Ok(BoolOrInt::Int(i)) => i.to_string().into(),
                 Err(e) => return Err(bad_int(e)),
             },
-            Some(Type::BoolOrStr) => match value::parse_bool(Some(v.as_bytes())) {
+            Some(Type::BoolOrStr) => match value::parse_bool(Some(&*rgit_bstr::to_bytes(v))) {
                 Some(b) => value::format_bool(b).into(),
-                None => v.into(),
+                None => rgit_bstr::to_bytes(v).into_owned().into(),
             },
-            Some(Type::Path) => match value::interpolate_path(v.as_bytes(), &self.env) {
+            Some(Type::Path) => match value::interpolate_path(&rgit_bstr::to_bytes(v), &self.env) {
                 Ok(Some(p)) => path_bytes(&p),
                 Ok(None) => BString::default(),
                 Err(value::PathError::UserDir(p)) => {
@@ -1472,7 +1482,7 @@ impl<'o> Cmd<'o> {
                     return Err(Die::Fatal(msg::bad_default(v)));
                 }
             },
-            None => v.into(),
+            None => rgit_bstr::to_bytes(v).into_owned().into(),
         })
     }
 
@@ -1480,8 +1490,8 @@ impl<'o> Cmd<'o> {
         Ok(match p {
             Pat::Any => ValuePattern::Any,
             Pat::Never => ValuePattern::Never,
-            Pat::Given(p) if self.o.fixed_value.get() => ValuePattern::exact(p.as_bytes()),
-            Pat::Given(p) => ValuePattern::regex(p.as_bytes())
+            Pat::Given(p) if self.o.fixed_value.get() => ValuePattern::exact(&rgit_bstr::to_bytes(&p)),
+            Pat::Given(p) => ValuePattern::regex(&rgit_bstr::to_bytes(&p))
                 .map_err(|e| Die::Error(e.to_string(), e.exit_code()))?,
         })
     }
@@ -1489,26 +1499,26 @@ impl<'o> Cmd<'o> {
     /// Canonicalize a value for `--type` before writing.
     fn normalize_value(&self, key: &str, v: &str) -> Result<String, Die> {
         Ok(match self.o.ty.get() {
-            Some(Type::Bool) => match value::parse_bool(Some(v.as_bytes())) {
+            Some(Type::Bool) => match value::parse_bool(Some(&*rgit_bstr::to_bytes(v))) {
                 Some(b) => value::format_bool(b).to_string(),
                 None => {
                     return Err(Die::Fatal(msg::bad_boolean(v, key)));
                 }
             },
-            Some(Type::Int) => match value::parse_int(v.as_bytes(), IntWidth::I64) {
+            Some(Type::Int) => match value::parse_int(&rgit_bstr::to_bytes(v), IntWidth::I64) {
                 Ok(i) => i.to_string(),
                 Err(e) => {
                     return Err(Die::Fatal(msg::bad_numeric(v, key, e.reason())));
                 }
             },
-            Some(Type::BoolOrInt) => match value::parse_bool_or_int(Some(v.as_bytes())) {
+            Some(Type::BoolOrInt) => match value::parse_bool_or_int(Some(&*rgit_bstr::to_bytes(v))) {
                 Ok(BoolOrInt::Bool(b)) => value::format_bool(b).to_string(),
                 Ok(BoolOrInt::Int(i)) => i.to_string(),
                 Err(e) => {
                     return Err(Die::Fatal(msg::bad_numeric(v, key, e.reason())));
                 }
             },
-            Some(Type::BoolOrStr) => match value::parse_bool(Some(v.as_bytes())) {
+            Some(Type::BoolOrStr) => match value::parse_bool(Some(&*rgit_bstr::to_bytes(v))) {
                 Some(b) => value::format_bool(b).to_string(),
                 None => v.to_string(),
             },
@@ -1524,13 +1534,16 @@ impl<'o> Cmd<'o> {
     }
 
     fn lock_options(&self) -> LockOptions {
-        // core.configLockTimeout from the configuration on disk.
-        let timeout = self
-            .load_quiet()
+        // core.configLockTimeout and core.sharedRepository from the
+        // configuration on disk.
+        let loaded = self.load_quiet();
+        let timeout = loaded
+            .as_ref()
             .and_then(|s| s.int("core.configLockTimeout").ok().flatten())
             .map(Timeout::from_millis)
             .unwrap_or(Timeout::CONFIG_DEFAULT);
-        LockOptions::new().timeout(timeout)
+        let shared = loaded.as_ref().map_or_else(Default::default, ConfigSet::shared_repository);
+        LockOptions::new(shared).timeout(timeout)
     }
 
     fn load_quiet(&self) -> Option<ConfigSet> {
@@ -1570,7 +1583,7 @@ impl<'o> Cmd<'o> {
         let pattern = self.compile(pattern)?;
         let value = match value {
             Some(v) => {
-                if let Err(e) = rgit_config::Key::parse(key) {
+                if let Err(e) = rgit_config::Key::parse(rgit_bstr::to_bytes(key)) {
                     let code = EditError::from(e.clone()).exit_code();
                     return Err(Die::Error(e.to_string(), code));
                 }
@@ -1579,12 +1592,14 @@ impl<'o> Cmd<'o> {
             None => None,
         };
         let comment = self.o.comment.borrow().clone();
+        let value_bytes = value.as_deref().map(rgit_bstr::to_bytes);
+        let comment_bytes = comment.as_deref().map(rgit_bstr::to_bytes);
         let req = SetRequest {
-            key: key.as_bytes(),
-            value: value.as_deref().map(str::as_bytes),
+            key: &rgit_bstr::to_bytes(key),
+            value: value_bytes.as_deref(),
             pattern: &pattern,
             all,
-            comment: comment.as_deref().map(str::as_bytes),
+            comment: comment_bytes.as_deref(),
         };
         match write::set_in_file(&path, &self.lock_options(), &req) {
             Ok(()) => Ok(0),
@@ -1608,8 +1623,8 @@ impl<'o> Cmd<'o> {
         match write::rename_section_in_file(
             &path,
             &self.lock_options(),
-            old.as_bytes(),
-            new.map(str::as_bytes),
+            &rgit_bstr::to_bytes(old),
+            new.map(rgit_bstr::to_bytes).as_deref(),
         ) {
             Ok(()) => Ok(0),
             Err(e) => {
@@ -1704,15 +1719,19 @@ fn value_error(e: &Entry, err: Bad) -> Die {
         }
     };
     if err.kind == rgit_config::ValueErrorKind::Missing {
-        eprintln!("error: {err}");
+        eprintln!("error: {}", crate::argv::noted(&err, err.to_string()));
         return Die::Fatal(msg::bad_config_line(e.line, &e.source.origin.describe()));
     }
-    Die::Fatal(err.to_string())
+    Die::from_error(&err)
 }
 
 
 fn report_write_error(e: &WriteError, lines: Vec<(Level, String)>) -> Die {
-    print_report(&lines);
+    let lines: Vec<(Level, String)> = lines
+        .into_iter()
+        .map(|(l, m)| (l, crate::argv::absolute_chmod_path(e, m)))
+        .collect();
+    print_report(&lines, &rgit_fs::permission_failures(e));
     let code = if lines.last().is_some_and(|(l, _)| *l == Level::Fatal) {
         128
     } else {

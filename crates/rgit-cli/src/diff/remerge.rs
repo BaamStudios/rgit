@@ -53,6 +53,7 @@ pub fn diff(
         objects: repo.odb(),
         shallow: std::collections::HashSet::new(),
         label: Box::new(|id: &ObjectId| repo.abbrev(id, len).into_bytes()),
+        graph: repo.merge_graph(),
     };
     let result = rgit_merge::merge_commits(repo.odb(), &commits, ours, theirs, &merge_opts)
         .map_err(crate::commands::merge_tree::merge_failed)?;

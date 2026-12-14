@@ -424,7 +424,7 @@ impl Lister<'_> {
             if self.show.modified {
                 let gitlink_moved = e.mode.is_gitlink() && !deleted && {
                     let dir = checker_root(self.repo).join(lossy_os(e.path()));
-                    repository::submodule_head(&dir, self.repo.hash).is_some_and(|h| h != e.id)
+                    repository::submodule_head_or_other(&dir, self.repo.hash).is_some_and(|h| h != e.id)
                 };
                 let modified = deleted
                     || gitlink_moved
@@ -745,7 +745,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let prefix = repo.prefix();
 
-    let (index, index_mtime) = repo.read_index()?;
+    let (mut index, index_mtime) = repo.read_index_sparse()?;
     if recurse_submodules.get()
         && (others.get()
             || killed.get()
@@ -760,10 +760,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if recurse_submodules.get() && error_unmatch.get() {
         return Err(Die::Fatal(msg::RECURSE_ERROR_UNMATCH.to_string()));
     }
+    // The sparse directory entries stay for `--sparse`; the files of the
+    // sparse directories the pathspec matches or reaches into are listed
+    // otherwise (below, once the pathspec is known), and the other
+    // sparse directories have nothing to show. Combined with a tree or the
+    // submodules' files everything is expanded.
+    if with_tree.borrow().is_some() || recurse_submodules.get() {
+        crate::sparse_index::expand(&repo, &mut index)?;
+    }
     let mut entries: Vec<Entry> = match sparse
         .get()
         .then(|| crate::sparse_index::sparse_view(&index))
         .flatten()
+        .filter(|_| !index.is_sparse())
     {
         Some(view) => view.entries().to_vec(),
         None => index.entries().to_vec(),
@@ -787,7 +796,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         globals: repository::pathspec_globals(ctx),
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::from_error(&e))?;
     let pathspec = pathspec.strip_gitlink_slashes(|p| {
         entries
             .iter()
@@ -831,6 +840,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Listing index entries needs the files of sparse directories.
     if !sparse.get() && (show.cached || show.stage || show.deleted || show.modified) {
         crate::sparse_index::expand_for_pathspec(&pathspec);
+        // git also reads the sparse directories below the directory a
+        // literal pathspec is looked up in.
+        if index.is_sparse() && encloses_sparse_dir(&index, &pathspec) {
+            crate::sparse_index::ensure_full();
+        }
+    }
+    if !sparse.get() && index.is_sparse() {
+        if show.cached || show.stage || show.deleted || show.modified {
+            crate::sparse_index::expand_matching(&repo, &mut index, &pathspec)?;
+        } else if !crate::sparse_index::is_sparse() {
+            crate::sparse_index::expand(&repo, &mut index)?;
+        }
+        entries = index.entries().to_vec();
     }
 
     let mut ex = if excludes.is_empty() {
@@ -872,7 +894,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let implicit_spec;
         let spec = if lister.implicit {
             implicit_spec =
-                Pathspec::parse(["."], &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+                Pathspec::parse(["."], &opts).map_err(|e| Die::from_error(&e))?;
             Some(&implicit_spec)
         } else if lister.pathspec.is_empty() {
             None
@@ -896,6 +918,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             pathspec: spec,
             scan_excluded: lister.show.ignored,
             ignore_case: repo.ignore_case(),
+            typed_folds: false,
             trace: true,
         }
         .walk();
@@ -995,7 +1018,7 @@ fn with_submodules(ctx: &Context, repo: &Repo, entries: Vec<Entry>) -> Result<Ve
         // The submodule's configuration is read for real (as git does).
         sub.config
             .bool("index.sparse")
-            .map_err(|err| Die::Fatal(err.to_string()))?;
+            .map_err(|err| Die::from_error(&err))?;
         let (sub_index, _) = sub.read_index()?;
         let nested = with_submodules(ctx, &sub, sub_index.entries().to_vec())?;
         for n in nested {
@@ -1113,4 +1136,25 @@ fn checker_root(repo: &Repo) -> PathBuf {
 
 fn lossy_os(p: &[u8]) -> PathBuf {
     rgit_fs::path::path_from_bytes(p)
+}
+
+/// Whether a literal item of `pathspec` is looked up in a directory (its
+/// own when it ends in a slash, else its parent) that has a sparse
+/// directory entry of `index` below it.
+fn encloses_sparse_dir(index: &rgit_index::Index, pathspec: &rgit_pathspec::Pathspec) -> bool {
+    pathspec.items().iter().any(|i| {
+        if i.has_wildcard() || i.is_exclude() {
+            return false;
+        }
+        let p = i.pattern();
+        let dir: &[u8] = if p.ends_with(b"/") {
+            p
+        } else {
+            p.iter().rposition(|&c| c == b'/').map_or(&p[..0], |n| &p[..=n])
+        };
+        index
+            .entries()
+            .iter()
+            .any(|e| e.mode.is_dir() && e.path().starts_with(dir))
+    })
 }

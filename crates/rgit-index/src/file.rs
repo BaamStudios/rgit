@@ -16,9 +16,12 @@ use crate::{Error, Index, ReadOptions, WriteOptions};
 /// not read it: the command line passes its value to [`index_path`].
 pub const INDEX_FILE_ENV: &str = "GIT_INDEX_FILE";
 
-/// The index file of a repository: `index_file` if given and not empty
+/// The index file of a repository: `index_file` if given
 /// (`$GIT_INDEX_FILE` on the command line, taken as is, relative to the
 /// current directory), else `<git_dir>/index`.
+///
+/// An empty name is a name too (git does not treat an empty
+/// `GIT_INDEX_FILE` as unset): the index does not exist then.
 ///
 /// ```
 /// use std::path::Path;
@@ -28,8 +31,8 @@ pub const INDEX_FILE_ENV: &str = "GIT_INDEX_FILE";
 /// ```
 pub fn index_path(git_dir: &Path, index_file: Option<&Path>) -> PathBuf {
     match index_file {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => rgit_fs::path::join(git_dir, "index"),
+        Some(p) => p.to_path_buf(),
+        None => rgit_fs::path::join(git_dir, "index"),
     }
 }
 
@@ -49,7 +52,7 @@ pub fn index_path(git_dir: &Path, index_file: Option<&Path>) -> PathBuf {
 /// let hooks = IndexHooks { write_observer: Some(&observer), ..IndexHooks::NONE };
 /// let index = Index::read_file_with(".git/index", kind, &ReadOptions::default(), None, &hooks).unwrap();
 /// index
-///     .write_file_with(".git/index", &Default::default(), &WriteOptions::default(), &hooks)
+///     .write_file_with(".git/index", &rgit_fs::LockOptions::outside_repository(), &WriteOptions::default(), &hooks)
 ///     .unwrap();
 /// ```
 #[derive(Clone, Copy, Default)]
@@ -103,10 +106,10 @@ impl std::fmt::Debug for IndexHooks<'_> {
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
     /// `index.lock` could not be taken.
-    #[error(transparent)]
+    #[error("{0}")]
     Lock(#[from] LockError),
     /// Writing or renaming the lock file failed.
-    #[error("unable to write new index file: {0}")]
+    #[error("unable to write new index file")]
     Io(#[from] io::Error),
 }
 
@@ -163,6 +166,11 @@ impl Index {
                 Ok(index)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Index::new(kind)),
+            // git maps the file; a directory cannot be mapped.
+            Err(_) if path.is_dir() => Err(Error::Io {
+                path: path.to_owned(),
+                source: io::Error::other("unable to map index file: No such device"),
+            }),
             Err(source) => Err(Error::Io {
                 path: path.to_owned(),
                 source,
@@ -201,7 +209,7 @@ impl Index {
         let transformed = hooks.transform(path, self);
         let index = transformed.as_ref().unwrap_or(self);
         let mut file = LockFile::acquire(path, lock)?;
-        file.write_all(&index.file_bytes(path, lock, opts))?;
+        index.stream_file(path, lock, opts, &mut |b| file.write_all(b))?;
         file.commit()?;
         hooks.notify_written(path);
         Ok(())
@@ -224,16 +232,47 @@ impl Index {
         opts: &WriteOptions,
         hooks: &IndexHooks<'_>,
     ) -> io::Result<()> {
+        self.write_locked_transformed(file, opts, hooks).map(drop)
+    }
+
+    /// [`Index::write_locked_with`] that also returns the index the file
+    /// holds when the write transform changed it (`None`: this one).
+    pub fn write_locked_transformed(
+        &self,
+        file: &mut LockFile,
+        opts: &WriteOptions,
+        hooks: &IndexHooks<'_>,
+    ) -> io::Result<Option<Index>> {
         let target = file.target().to_path_buf();
         let transformed = hooks.transform(&target, self);
         let index = transformed.as_ref().unwrap_or(self);
-        let bytes = index.file_bytes(&target, &LockOptions::default(), opts);
-        file.write_all(&bytes)
+        index.stream_file(&target, &LockOptions::new(file.shared()), opts, &mut |b| {
+            file.write_all(b)
+        })?;
+        Ok(transformed)
     }
 
     /// The content of the index file at `path`; for a split index the
     /// shared index is written (or freshened) first. When it cannot be
     /// written the index is written whole, as git does.
+    /// [`Index::file_bytes`] handed to `sink` in parts when the index is
+    /// written whole (the file is not built in memory first).
+    fn stream_file(
+        &self,
+        path: &Path,
+        lock: &LockOptions,
+        opts: &WriteOptions,
+        sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        use crate::split::Plan;
+        if matches!(crate::split::plan(self, opts), Plan::Whole) {
+            crate::write::write_to(self, opts, crate::write::Content::Whole, Some(sink))?;
+            Ok(())
+        } else {
+            sink(&self.file_bytes(path, lock, opts))
+        }
+    }
+
     fn file_bytes(&self, path: &Path, lock: &LockOptions, opts: &WriteOptions) -> Vec<u8> {
         use crate::split::Plan;
         use crate::write::{Content, write};

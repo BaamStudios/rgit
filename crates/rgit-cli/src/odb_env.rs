@@ -41,10 +41,7 @@ pub fn resolve_alternates(objects_dir: &Path) -> Vec<PathBuf> {
 /// Prints an error about the alternates (`error: <text>`), each text once
 /// per process: the object directories are opened more than once.
 pub fn alternates_error(text: &str) {
-    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if !seen.iter().any(|s| s == text) {
-        seen.push(text.to_owned());
+    if !already_told(text) {
         eprintln!("error: {text}");
     }
 }
@@ -60,18 +57,87 @@ pub fn print_error(e: &rgit_odb::Error) {
         eprintln!("fatal: {text}");
         rgit_fs::exit(128);
     }
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for line in e.skipped_copy_lines() {
         let _ = writeln!(err, "error: {line}");
     }
 }
 
+/// Whether `text` (an `object directory ...` or `unable to normalize ...`
+/// message, with or without
+/// `error: `) was printed before: git reads the alternates once per
+/// process, so a command that opens the object database again must not
+/// say it twice. Remembers other texts as new.
+pub fn already_told(text: &str) -> bool {
+    static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let bare = text.strip_prefix("error: ").unwrap_or(text);
+    if !(bare.starts_with("object directory ")
+        || bare.starts_with(crate::messages::odb_env::NORMALIZE_ALTERNATE_PATH))
+    {
+        return false;
+    }
+    match TOLD.lock() {
+        Ok(mut told) => {
+            if told.iter().any(|t| t == bare) {
+                true
+            } else {
+                told.push(bare.to_owned());
+                false
+            }
+        }
+        Err(_) => false,
+    }
+}
+
 /// Print problems with a multi-pack index as `error: <text>`.
 fn print_midx_errors(errors: &[String]) {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for e in errors {
+        if already_told(e) {
+            continue;
+        }
         let _ = writeln!(err, "error: {e}");
     }
+}
+
+thread_local! {
+    /// The pack stores of the databases opened so far that are still in
+    /// use: a database over the same repository takes them, so that every
+    /// pack file is mapped once.
+    static PACK_STORES: std::cell::RefCell<Vec<std::sync::Weak<rgit_pack::PackSet>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Note the pack sets of `odb` for [`open_with_packs`].
+pub fn remember_packs(odb: &ObjectDatabase) {
+    remember_sets(odb.pack_sets());
+}
+
+/// Note the pack sets `sets` for [`open_with_packs`].
+pub fn remember_sets(sets: Vec<std::sync::Arc<rgit_pack::PackSet>>) {
+    PACK_STORES.with(|known| {
+        let mut known = known.borrow_mut();
+        known.retain(|w| w.strong_count() > 0);
+        for store in sets {
+            if !known.iter().any(|w| {
+                w.upgrade()
+                    .is_some_and(|k| std::sync::Arc::ptr_eq(&k, &store))
+            }) {
+                known.push(std::sync::Arc::downgrade(&store));
+            }
+        }
+    });
+}
+
+/// The known pack store of `pack_dir`, if any.
+pub(crate) fn known_packs(pack_dir: &Path) -> Option<std::sync::Arc<rgit_pack::PackSet>> {
+    let want = std::path::absolute(pack_dir).ok()?;
+    PACK_STORES.with(|known| {
+        known.borrow().iter().find_map(|w| {
+            let store = w.upgrade()?;
+            (std::path::absolute(store.dir()).ok()? == want).then_some(store)
+        })
+    })
 }
 
 /// Give `odb` the error sink and the lazy fetcher of the command line.
@@ -87,8 +153,10 @@ pub fn open_with_packs(
     hash: HashKind,
     options: LooseOptions,
 ) -> ObjectDatabase {
-    let mut odb = ObjectDatabase::open_with_packs(dir, hash, options, &object_dirs());
+    let mut odb =
+        ObjectDatabase::open_with_packs_reusing(dir, hash, options, &object_dirs(), &known_packs);
     prepare(&mut odb);
+    remember_packs(&odb);
     odb
 }
 
@@ -105,6 +173,7 @@ pub fn open_with_midx(
     print_midx_errors(&errors);
     let mut odb = result?;
     prepare(&mut odb);
+    remember_packs(&odb);
     Ok(odb)
 }
 
@@ -122,6 +191,7 @@ pub fn open_for_repo(
     print_midx_errors(&errors);
     let mut odb = result?;
     prepare(&mut odb);
+    remember_packs(&odb);
     Ok(odb)
 }
 

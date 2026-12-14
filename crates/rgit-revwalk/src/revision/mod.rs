@@ -57,7 +57,7 @@ pub enum Error {
     #[error("{0}")]
     Fatal(String),
     /// The repository could not be read.
-    #[error(transparent)]
+    #[error("{0}")]
     Lookup(#[from] LookupError),
 }
 

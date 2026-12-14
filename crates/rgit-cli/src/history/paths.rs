@@ -53,7 +53,7 @@ pub fn parse_pathspec(ctx: &Context, repo: &Repo<'_>, args: &[String]) -> Result
         globals: crate::repository::pathspec_globals(ctx),
         ..Default::default()
     };
-    Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))
+    Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))
 }
 
 impl PathFilter {

@@ -12,22 +12,22 @@ pub enum Error {
     #[error("{0}")]
     Fatal(String),
     /// The transport failed (connect, spawn, HTTP).
-    #[error(transparent)]
+    #[error("{0}")]
     Transport(#[from] rgit_transport::Error),
     /// The protocol failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Protocol(#[from] rgit_protocol::Error),
     /// Receiving the pack failed.
-    #[error(transparent)]
+    #[error("{0}")]
     IndexPack(#[from] rgit_pack::index_pack::Error),
     /// Reading the local repository failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Odb(#[from] rgit_odb::Error),
     /// Reading references failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Refs(#[from] rgit_refs::Error),
     /// Local I/O.
-    #[error(transparent)]
+    #[error("{0}")]
     Io(#[from] std::io::Error),
     /// The caller cancelled the fetch through the
     /// [`Cancel`](rgit_progress::callback::Cancel) token of its

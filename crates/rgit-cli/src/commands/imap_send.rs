@@ -158,7 +158,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .map_err(imap_die)?;
     let flags: Vec<&str> = if draft.get() { vec!["\\Draft"] } else { vec![] };
     let total = messages.len();
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     for (i, m) in messages.iter().enumerate() {
         let _ = write!(err, "\r{:4}% ({i}/{total}) done", i * 100 / total);
         let body = if server.html { wrap_html(m) } else { m.clone() };

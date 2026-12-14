@@ -43,11 +43,7 @@ fn full_parser(repo: &rgit_porcelain::Repo, name: &str) -> Result<ObjectId, Fail
 
 fn read_index(repo: &rgit_porcelain::Repo, path: &[u8]) -> Option<rgit_index::Index> {
     let index_file = crate::index_config::index_path(&repo.setup.git_dir);
-    let index =
-        crate::sparse_index::read_file(&index_file, repo.hash, &rgit_index::ReadOptions::default())
-            .ok()?;
-    crate::sparse_index::note_lookup(&index, path);
-    Some(index)
+    crate::sparse_index::read_file_for(&index_file, repo.hash, path).ok()
 }
 
 /// The default abbreviation length: `core.abbrev`, else derived from the

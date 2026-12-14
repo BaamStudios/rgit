@@ -222,3 +222,86 @@ fn posix_tz_without_rules() {
             .run();
     }
 }
+
+/// One commit per encoding (messages written in that encoding), shown in
+/// other output encodings with built-in and user formats: characters the
+/// encodings do not have (the whole text stays UTF-8), JIS X 0212 and
+/// extension characters, and the shift state at the end of the output.
+///
+/// The tables follow glibc's iconv. git on macOS converts with libiconv,
+/// whose tables differ (U+FF5E has no EUC-JP code there), so the test runs
+/// on Linux only.
+#[test]
+#[cfg(target_os = "linux")]
+fn log_converts_like_iconv() {
+    let texts: [(&str, &str); 6] = [
+        ("EUC-JP", "\u{e9} \u{65e5}\u{672c}\u{8a9e}"),
+        ("SHIFT_JIS", "\u{65e5}\u{672c} \u{ff71}"),
+        ("ISO-2022-JP", "\u{65e5}\u{672c}\u{8a9e}"),
+        ("BIG5", "\u{4e2d}\u{6587}"),
+        ("EUC-KR", "\u{d55c}\u{ad6d}\u{c5b4}"),
+        ("GBK", "\u{4e2d}\u{6587} \u{ff5e}"),
+    ];
+    let mut fx = repo();
+    for (i, (enc, text)) in texts.iter().enumerate() {
+        // The message in the encoding, as iconv writes it.
+        let (out, _) = {
+            use std::io::Write;
+            let mut child = std::process::Command::new("iconv")
+                .args(["-f", "UTF-8", "-t", enc])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("iconv");
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(text.as_bytes())
+                .unwrap();
+            let o = child.wait_with_output().unwrap();
+            (o.stdout, ())
+        };
+        let tree = String::from_utf8(fx.git_stdout(["write-tree"])).unwrap();
+        let mut body = format!(
+            "tree {}\nauthor a <a@a> {} +0000\ncommitter a <a@a> {} +0000\nencoding {enc}\n\n",
+            tree.trim(),
+            1_000_000_000 + i,
+            1_000_000_000 + i
+        )
+        .into_bytes();
+        body.extend_from_slice(&out);
+        body.push(b'\n');
+        fx = fx.write("msg", body.clone());
+        let id = String::from_utf8(fx.git_stdout([
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--literally",
+            "msg",
+        ]))
+        .unwrap();
+        fx = fx.git(["update-ref", &format!("refs/heads/b{i}"), id.trim()]);
+    }
+    for out_enc in [
+        "UTF-8",
+        "EUC-JP",
+        "ISO-2022-JP",
+        "SHIFT_JIS",
+        "BIG5",
+        "GBK",
+        "ISO-8859-1",
+    ] {
+        let enc = format!("--encoding={out_enc}");
+        for fmt in ["%s", "%B", "%s%n%an"] {
+            let f = format!("--format={fmt}");
+            fx.compare(["log", "--all", &enc, &f])
+                .checks(Check::OUTPUT)
+                .run();
+        }
+        fx.compare(["log", "--all", &enc])
+            .checks(Check::OUTPUT)
+            .run();
+    }
+}

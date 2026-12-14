@@ -54,6 +54,8 @@ pub fn read_worktree_file(root: &Path, rel: &[u8]) -> Option<Vec<u8>> {
 pub enum IndexItem<'e> {
     /// A submodule (not conflicted).
     Submodule(&'e Entry),
+    /// A sparse directory entry (`--cached`): its tree is searched.
+    SparseDir(&'e Entry),
     /// A file to search.
     File {
         /// The entry.
@@ -84,11 +86,14 @@ impl IndexWalk {
     }
 
     /// The next entry of `entries` to search whose path `wanted` accepts
-    /// (submodules are handed out without asking `wanted`).
+    /// (submodules are handed out without asking `wanted`); `wanted_dir`
+    /// says whether a sparse directory (path with the trailing `/`) may
+    /// hold wanted paths.
     pub fn next<'e>(
         &mut self,
         entries: &'e [Entry],
         mut wanted: impl FnMut(&[u8]) -> bool,
+        mut wanted_dir: impl FnMut(&[u8]) -> bool,
     ) -> Option<IndexItem<'e>> {
         while let Some(e) = entries.get(self.pos) {
             let i = self.pos;
@@ -96,6 +101,14 @@ impl IndexWalk {
             let conflict = e.stage().is_conflict();
             if e.mode.is_gitlink() && !conflict {
                 return Some(IndexItem::Submodule(e));
+            }
+            if e.mode.is_dir() {
+                // The files of a sparse directory are searched only in
+                // the index (`--cached`); the work tree has none.
+                if !self.worktree && wanted_dir(e.path()) {
+                    return Some(IndexItem::SparseDir(e));
+                }
+                continue;
             }
             if self.last.is_some_and(|l| entries[l].path() == e.path()) || !e.mode.is_file() {
                 continue;

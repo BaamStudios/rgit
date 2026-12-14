@@ -160,7 +160,7 @@ fn write(ctx: &mut Context, op: &str, argv: &[String]) -> CmdResult {
     let result = tx.push(update).and_then(|()| tx.commit(&mut hooks));
     match result {
         Ok(()) => Ok(0),
-        Err(e) if op == "delete" => Err(Die::Error(e.to_string(), 1)),
+        Err(e) if op == "delete" => Err(Die::Error(e.to_string(), 1).noted_by(&e)),
         Err(e) => Err(Die::Error(
             crate::messages::update_ref::update_ref_failed(name, &e.to_string()),
             1,
@@ -218,20 +218,20 @@ fn rename(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return store
             .rename_reftable(old, new, &committer, &message, false)
             .map(|()| 0)
-            .map_err(|e| Die::Fatal(e.to_string()));
+            .map_err(|e| Die::from_error(&e));
     }
     let logs = hooks.reflogs().cloned();
     let had_log = logs.as_ref().is_some_and(|l| l.exists(old));
     if let Some(logs) = &logs {
         if had_log {
-            logs.rename(old, new).map_err(|e| Die::Fatal(e.to_string()))?;
+            logs.rename(old, new).map_err(|e| Die::from_error(&e))?;
         }
     }
     let run = |update: RefUpdate, hooks: &mut UpdateHooks<'_>| -> Result<(), Die> {
         let mut tx = Transaction::new(&store);
         tx.push(update)
             .and_then(|()| tx.commit(hooks))
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     };
     // Deleting the old name notes it in the log of a symbolic reference
     // (`HEAD`) that points to it.

@@ -92,7 +92,11 @@ fn check_round_trip(fx: &Fixture, kind: HashKind, label: &str) -> Index {
         original.len()
     );
     index
-        .write_file(&path, &LockOptions::new(), &WriteOptions::default())
+        .write_file(
+            &path,
+            &LockOptions::outside_repository(),
+            &WriteOptions::default(),
+        )
         .unwrap();
     assert_same_text(label, &expected, &git_ls(fx));
     index
@@ -464,7 +468,11 @@ fn resolve_undo_records() {
     index.record_resolve_undo(b"m", [None, Some((0o100644, b)), None]);
     index.record_resolve_undo(b"z", [Some((0o100644, b)), Some((0o100644, a)), None]);
     index
-        .write_file(&path, &LockOptions::new(), &WriteOptions::default())
+        .write_file(
+            &path,
+            &LockOptions::outside_repository(),
+            &WriteOptions::default(),
+        )
         .unwrap();
     let got = String::from_utf8(fx.git_stdout(["ls-files", "--resolve-undo"])).unwrap();
     assert_eq!(
@@ -553,7 +561,11 @@ fn resolve_undo_from_edits() {
     index.remove_path(b"top");
     index.add(top.clone(), AddOptions::default()).unwrap();
     index
-        .write_file(&path, &LockOptions::new(), &WriteOptions::default())
+        .write_file(
+            &path,
+            &LockOptions::outside_repository(),
+            &WriteOptions::default(),
+        )
         .unwrap();
     let got = String::from_utf8(fx.git_stdout(["ls-files", "--resolve-undo"])).unwrap();
     let (t, o) = (top.id, other);

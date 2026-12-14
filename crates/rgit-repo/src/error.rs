@@ -106,10 +106,10 @@ pub enum Error {
     #[error("{0}")]
     BadProtectedValue(String),
     /// Reading configuration failed.
-    #[error(transparent)]
+    #[error("{0}")]
     Config(#[from] rgit_config::Error),
     /// A configuration value of the wrong type.
-    #[error(transparent)]
+    #[error("{0}")]
     Value(#[from] rgit_config::ValueError),
     /// A work tree path that cannot be resolved.
     #[error("{}", messages::invalid_path(.path.display(), crate::error::io_text(.source)))]

@@ -65,6 +65,32 @@ fn worktrees(repo: &Repo) -> Vec<Wt> {
     out
 }
 
+/// Whether a file of the git directory is checked like a reference: a
+/// name of capitals, `-` and `_` that ends in `_HEAD` (but not
+/// `FETCH_HEAD` or `MERGE_HEAD`), or one of a few others such as `HEAD`.
+fn is_root_ref(name: &str) -> bool {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'-' || b == b'_')
+    {
+        return false;
+    }
+    if matches!(name, "FETCH_HEAD" | "MERGE_HEAD") {
+        return false;
+    }
+    name.ends_with("_HEAD")
+        || matches!(
+            name,
+            "HEAD"
+                | "AUTO_MERGE"
+                | "BISECT_EXPECTED_REV"
+                | "NOTES_MERGE_PARTIAL"
+                | "NOTES_MERGE_REF"
+                | "MERGE_AUTOSTASH"
+        )
+}
+
 /// Loose ref files below `dir/refs`, sorted by name.
 fn loose_refs(dir: &Path, sorted: bool) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
@@ -282,9 +308,31 @@ impl Checker {
             }
             errors |= self.check_ref_file(&name, &path, emit);
         }
+        // The root references in the git directory (`HEAD` of the current
+        // worktree among them when it is the main one), as the directory
+        // lists them.
+        let main_is_current = crate::worktrees::real(&repo.setup.git_dir)
+            == crate::worktrees::real(&repo.setup.common_dir);
+        if let Ok(rd) = std::fs::read_dir(&repo.setup.common_dir) {
+            for e in rd.filter_map(Result::ok) {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name == "HEAD" && !main_is_current {
+                    continue;
+                }
+                if is_root_ref(&name) && e.path().is_file() {
+                    if self.opts.verbose {
+                        emit(Event::Step(Step::Ref(&name)));
+                    }
+                    errors |= self.check_ref_file(&name, &e.path(), emit);
+                }
+            }
+        }
         for wt in worktrees(repo) {
             if wt.prefix == "main-worktree/" {
                 errors |= self.check_ref_file("HEAD", &wt.git_dir.join("HEAD"), emit);
+                continue;
+            }
+            if wt.current && main_is_current {
                 continue;
             }
             let name = format!("{}HEAD", wt.prefix);
@@ -308,6 +356,10 @@ impl Checker {
             return;
         }
         if !has {
+            if self.logging {
+                let n = self.number(&oid);
+                self.lookup_log.push((n, 0));
+            }
             emit(Event::InvalidPointer { name, id: &oid });
             self.errors |= ERROR_REACHABLE;
             return;
@@ -430,6 +482,12 @@ impl Checker {
     }
 
     fn reflog_heads(&mut self, repo: &Repo, data: &[u8], name: &str, emit: &mut Emit<'_>) {
+        self.typed_lookups = 2;
+        self.reflog_heads_inner(repo, data, name, emit);
+        self.typed_lookups = 0;
+    }
+
+    fn reflog_heads_inner(&mut self, repo: &Repo, data: &[u8], name: &str, emit: &mut Emit<'_>) {
         for e in rgit_refs::reflog::Entry::parse_all(data, repo.hash) {
             if self.opts.verbose {
                 emit(Event::Step(Step::Reflog {
@@ -459,6 +517,18 @@ impl Checker {
     /// Index entries, cache trees and resolve-undo records of every
     /// worktree's index, read with `read_index`.
     pub fn index_heads(
+        &mut self,
+        repo: &Repo,
+        read_index: &super::ReadIndex<'_>,
+        emit: &mut Emit<'_>,
+    ) {
+        // The entries are looked up with their types.
+        self.typed_lookups = 1;
+        self.index_heads_typed(repo, read_index, emit);
+        self.typed_lookups = 0;
+    }
+
+    fn index_heads_typed(
         &mut self,
         repo: &Repo,
         read_index: &super::ReadIndex<'_>,

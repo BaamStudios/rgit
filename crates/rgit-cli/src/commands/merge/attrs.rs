@@ -37,12 +37,39 @@ impl RepoPathMerge {
         theirs: Option<&ObjectId>,
         attr_tree: Option<Option<ObjectId>>,
     ) -> Result<Rc<dyn PathMerge>, crate::Die> {
+        // Without renormalizing, the attributes of the checkout are what
+        // counts: sparse directories stay as they are.
+        Self::open_with(ctx, repo, renormalize, theirs, attr_tree, !renormalize)
+    }
+
+    /// [`RepoPathMerge::open`] for paths in the checkout only: the
+    /// sparse directories of the index are not expanded, so the
+    /// attributes files inside them are not found.
+    pub(crate) fn open_sparse(
+        ctx: &crate::Context,
+        repo: &Repo,
+    ) -> Result<Rc<dyn PathMerge>, crate::Die> {
+        Self::open_with(ctx, repo, false, None, None, true)
+    }
+
+    fn open_with(
+        ctx: &crate::Context,
+        repo: &Repo,
+        renormalize: bool,
+        theirs: Option<&ObjectId>,
+        attr_tree: Option<Option<ObjectId>>,
+        keep_sparse: bool,
+    ) -> Result<Rc<dyn PathMerge>, crate::Die> {
         let root = match &repo.setup.work_tree {
             Some(w) => repo.setup.cwd.join(w),
             None => repo.setup.cwd.join(&repo.setup.git_dir),
         };
         let paths = crate::index_config::path_options();
-        let (mut index, _) = repo.read_index()?;
+        let (mut index, _) = if keep_sparse {
+            repo.read_index_sparse()?
+        } else {
+            repo.read_index()?
+        };
         if renormalize {
             if let Some(tree) = theirs {
                 drivers::add_attribute_files(repo.odb(), paths, &mut index, tree);

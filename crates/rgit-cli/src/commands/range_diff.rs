@@ -16,19 +16,19 @@ use std::io::Write;
 use crate::diff::options::DiffOpts;
 use crate::messages::range_diff as msg;
 use crate::prelude::*;
-use crate::range_diff::{self, Colors, Options, is_commit, is_range, is_revision_arg, is_symmetric};
+use crate::range_diff::{self, Colors, Options, is_commit, is_range_in, is_revision_arg, is_symmetric};
 use crate::repo::Mode;
 use crate::repository::Repo;
 
 /// `fatal: <message>` followed by the usage, exit 129.
 fn fatal_usage(message: &str) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     let _ = write!(err, "fatal: {message}\n\n{}", msg::usage());
     Die::Exit(rgit_options::EXIT_USAGE)
 }
 
 fn error_usage(message: &str) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     let _ = write!(err, "error: {message}\n{}", msg::usage());
     Die::Exit(rgit_options::EXIT_USAGE)
 }
@@ -197,7 +197,7 @@ fn ranges(repo: &mut Repo, a: &Args) -> Result<(String, String, Vec<String>), Di
             }
             2 => {
                 for r in revs {
-                    if !is_range(r) {
+                    if !is_range_in(repo, r) {
                         return Err(fatal_usage(&msg::not_a_commit_range(r)));
                     }
                 }
@@ -230,7 +230,7 @@ fn ranges(repo: &mut Repo, a: &Args) -> Result<(String, String, Vec<String>), Di
             revs[3..].to_vec(),
         ));
     }
-    if revs.len() >= 2 && is_range(&revs[0]) && is_range(&revs[1]) {
+    if revs.len() >= 2 && is_range_in(repo, &revs[0]) && is_range_in(repo, &revs[1]) {
         for r in &revs[..2] {
             if !is_revision_arg(repo, r) {
                 return Err(Die::Fatal(msg::bad_revision(r)));

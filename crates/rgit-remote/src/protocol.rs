@@ -41,7 +41,7 @@ pub enum ProtocolError {
     #[error("{}", messages::transport_not_allowed(.0.as_bstr()))]
     NotAllowed(BString),
     /// A bad `protocol.*` value.
-    #[error(transparent)]
+    #[error("{0}")]
     Config(#[from] ConfigError),
     /// `GIT_PROTOCOL_FROM_USER` is not a boolean.
     #[error("{}", messages::bad_env_bool(.0.as_bstr(), FROM_USER_VAR))]

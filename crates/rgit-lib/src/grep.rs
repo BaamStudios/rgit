@@ -942,11 +942,15 @@ impl GrepMatches<'_> {
             let base = frame.base.clone();
             match &mut frame.walk {
                 Walk::Index { index, walk, root } => {
-                    let Some(item) = walk.next(index.entries(), |p| wanted(&join(&base, p))) else {
+                    let Some(item) =
+                        walk.next(index.entries(), |p| wanted(&join(&base, p)), |_| false)
+                    else {
                         self.stack.pop();
                         continue;
                     };
                     match item {
+                        // Libraries read expanded indexes.
+                        IndexItem::SparseDir(_) => continue,
                         IndexItem::Submodule(e) => {
                             if !self.recurse_submodules || depth > 64 {
                                 continue;

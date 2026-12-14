@@ -38,9 +38,7 @@ fn fixture() -> Fixture {
         )
         .write("global-excludes", "globalone\n!globaltwo\nglobalthree\n")
         .write(".git/info/exclude", "per-repo\n");
-    #[cfg(unix)]
-    let fx = fx.symlink("b", "a/symlink");
-    fx
+    fx.symlink("b", "a/symlink")
 }
 
 fn same(fx: &mut Fixture, dir: &str, args: &[&str]) {
@@ -177,7 +175,6 @@ fn usage_errors() {
     same(&mut fx, ".git", &[]);
 }
 
-#[cfg(unix)]
 #[test]
 fn symbolic_links() {
     let mut fx = fixture();

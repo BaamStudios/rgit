@@ -404,6 +404,7 @@ impl PathMerge for RepoPathMerge {
             objects: &*odb,
             shallow: std::collections::HashSet::new(),
             label: Box::new(|id: &ObjectId| id.to_hex().into_bytes()),
+            graph: None,
         };
         let bases = rgit_merge::merge_bases(&commits, ancestor, descendant).ok()?;
         Some(bases.contains(ancestor))

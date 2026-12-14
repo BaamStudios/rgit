@@ -48,7 +48,8 @@ struct Person {
 
 impl Person {
     fn parse(ident: &str) -> Result<Person, Die> {
-        let sig = SignatureRef::parse(ident.as_bytes())
+        let raw = crate::argv::bytes(ident);
+        let sig = SignatureRef::parse(&raw)
             .filter(|s| s.time_raw.trim_ascii().is_empty())
             .ok_or_else(|| Die::Fatal(msg::invalid_ident(ident)))?;
         Ok(Person {
@@ -149,7 +150,7 @@ impl CoverMode {
 }
 
 fn config_err(e: rgit_config::ValueError) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 fn config_string(config: &ConfigSet, key: &str) -> Result<Option<String>, Die> {
@@ -420,7 +421,7 @@ fn settings(repo: &Repo, o: &Options) -> Result<Settings, Die> {
     };
     let signature = match &o.signature {
         Some(None) => None,
-        Some(Some(s)) => Some(s.as_bytes().to_vec()),
+        Some(Some(s)) => Some(crate::argv::bytes(s).to_vec()),
         None => match &o.signature_file {
             Some(f) => Some(read_file(f, msg::cannot_read_signature)?),
             None => match config_string(config, "format.signature")? {
@@ -491,7 +492,7 @@ fn settings(repo: &Repo, o: &Options) -> Result<Settings, Die> {
 
 /// A path given relative to the directory the command was started in.
 fn cwd_path(repo: &Repo, path: &str) -> PathBuf {
-    let p = std::path::Path::new(path);
+    let p = &*crate::argv::path(path);
     match &repo.setup.prefix {
         Some(prefix) if p.is_relative() => std::path::Path::new(prefix).join(p),
         _ => p.to_path_buf(),
@@ -876,10 +877,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         let commit =
             crate::history::recode::for_output(&commit, &encoding, repo.hash).unwrap_or(commit);
-        let tree = commit.tree().map_err(|e| Die::Fatal(e.to_string()))?;
+        let tree = commit.tree().map_err(|e| Die::from_error(&e))?;
         let parent_tree = match first_parent(&id, &commit).as_ref() {
             Some(p) => match repo.read_object(p) {
-                Some(Object::Commit(pc)) => Some(pc.tree().map_err(|e| Die::Fatal(e.to_string()))?),
+                Some(Object::Commit(pc)) => Some(pc.tree().map_err(|e| Die::from_error(&e))?),
                 _ => {
                     return Err(Die::Fatal(crate::messages::rev_list::bad_object(
                         &p.to_hex(),
@@ -929,7 +930,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             ..Formats::default()
         };
         let key_of = |c: &Commit, id: &ObjectId| -> Result<Option<Vec<u8>>, Die> {
-            let tree = c.tree().map_err(|e| Die::Fatal(e.to_string()))?;
+            let tree = c.tree().map_err(|e| Die::from_error(&e))?;
             let parent_tree = match first_parent(id, c) {
                 Some(p) => match repo.read_object(&p) {
                     Some(Object::Commit(pc)) => pc.tree().ok(),
@@ -1008,7 +1009,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let tip_tree = patches[count - 1]
         .commit
         .tree()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let interdiff = match &interdiff_base {
         Some(prev) => {
             let diff = diff_between(
@@ -1037,10 +1038,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if parents.len() > 1 {
             return Ok(None);
         }
-        let tree = c.tree().map_err(|e| Die::Fatal(e.to_string()))?;
+        let tree = c.tree().map_err(|e| Die::from_error(&e))?;
         let parent_tree = match parents.first() {
             Some(p) => match repo.read_object(p) {
-                Some(Object::Commit(pc)) => Some(pc.tree().map_err(|e| Die::Fatal(e.to_string()))?),
+                Some(Object::Commit(pc)) => Some(pc.tree().map_err(|e| Die::from_error(&e))?),
                 _ => return Ok(None),
             },
             None => None,
@@ -1088,11 +1089,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut first = true;
     let mut thread_headers = |out: &mut Vec<u8>, id: String, first: &mut bool| {
         if s.thread.is_some() {
-            out.extend_from_slice(format!("Message-ID: {id}\n").as_bytes());
+            out.extend_from_slice(&rgit_bstr::to_bytes(&format!("Message-ID: {id}\n")));
         }
         if let Some(last) = refs.last() {
-            out.extend_from_slice(format!("In-Reply-To: {last}\n").as_bytes());
-            out.extend_from_slice(format!("References: {}\n", refs.join("\n\t")).as_bytes());
+            out.extend_from_slice(&rgit_bstr::to_bytes(&format!("In-Reply-To: {last}\n")));
+            out.extend_from_slice(&rgit_bstr::to_bytes(&format!("References: {}\n", refs.join("\n\t"))));
         }
         // Shallow threads hang off the head: the cover letter, else the
         // message replied to, else the first patch.
@@ -1135,7 +1136,18 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let description = match &o.description_file {
             Some(f) => Some(
                 std::fs::read(cwd_path(&repo, f))
-                    .map_err(|_| Die::Fatal(msg::cannot_read_description(f)))?,
+                    .map_err(|e| {
+                        // The first line of the cover letter is out by now.
+                        if o.stdout {
+                            let _ = rgit_fs::stdio::stdout().write_all(
+                                format!("From {hex} {}\n", msg::MAGIC_DATE).as_bytes(),
+                            );
+                        }
+                        Die::Fatal(msg::cannot_read_description(
+                            f,
+                            &crate::global::strerror(&e),
+                        ))
+                    })?,
             ),
             None => branch.as_ref().and_then(|b| {
                 repo.config
@@ -1190,7 +1202,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         let number = numbered.then_some((0, total));
         out.extend_from_slice(b"Subject: ");
-        out.extend_from_slice(mail::subject_tag(&s.prefix, number).as_bytes());
+        out.extend_from_slice(&rgit_bstr::to_bytes(&mail::subject_tag(&s.prefix, number)));
         rgit_mail::write_text(&mut out, &subject, CHARSET, s.encode);
         out.push(b'\n');
 
@@ -1234,12 +1246,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             text.push(b'\n');
         }
         if let Some((header, diff)) = &interdiff {
-            text.extend_from_slice(header.as_bytes());
+            text.extend_from_slice(&rgit_bstr::to_bytes(header));
             text.push(b'\n');
             text.extend_from_slice(diff);
         }
         if let Some((header, body)) = &range_diff {
-            text.extend_from_slice(header.as_bytes());
+            text.extend_from_slice(&rgit_bstr::to_bytes(header));
             text.push(b'\n');
             text.extend_from_slice(body);
         }
@@ -1362,7 +1374,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         out.extend_from_slice(b"Subject: ");
         if !s.keep_subject {
             let number = numbered.then_some((n, total));
-            out.extend_from_slice(mail::subject_tag(&s.prefix, number).as_bytes());
+            out.extend_from_slice(&rgit_bstr::to_bytes(&mail::subject_tag(&s.prefix, number)));
         }
         rgit_mail::write_text(&mut out, &subject, &charset, s.encode);
         out.push(b'\n');
@@ -1398,11 +1410,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             )
         };
         if s.attach.is_none() && (!subject.is_ascii() || !text.is_ascii()) {
-            out.extend_from_slice(msg::mime_headers(&charset).as_bytes());
+            out.extend_from_slice(&rgit_bstr::to_bytes(&msg::mime_headers(&charset)));
         }
         extra_headers(&mut out, &s);
         if let Some((boundary, _)) = &s.attach {
-            out.extend_from_slice(msg::multipart_head(boundary).as_bytes());
+            out.extend_from_slice(&rgit_bstr::to_bytes(&msg::multipart_head(boundary)));
         }
         // The message part has an empty line only before a body.
         if s.attach.is_none() || blank_before_body {
@@ -1430,7 +1442,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 (Some((boundary, inline)), Some((head, patch))) if !head.is_empty() => {
                     out.extend_from_slice(head);
                     out.push(b'\n');
-                    out.extend_from_slice(msg::attachment_head(boundary, &name, *inline).as_bytes());
+                    out.extend_from_slice(&rgit_bstr::to_bytes(&msg::attachment_head(boundary, &name, *inline)));
                     out.extend_from_slice(patch);
                 }
                 _ => out.extend_from_slice(&p.diff),
@@ -1439,7 +1451,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if !cover && count == 1 {
             if let Some((header, diff)) = &interdiff {
                 out.push(b'\n');
-                out.extend_from_slice(header.as_bytes());
+                out.extend_from_slice(&rgit_bstr::to_bytes(header));
                 out.push(b'\n');
                 for line in diff.split_inclusive(|&b| b == b'\n') {
                     out.extend_from_slice(b"  ");
@@ -1448,7 +1460,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             if let Some((header, body)) = &range_diff {
                 out.push(b'\n');
-                out.extend_from_slice(header.as_bytes());
+                out.extend_from_slice(&rgit_bstr::to_bytes(header));
                 out.push(b'\n');
                 out.extend_from_slice(body);
             }
@@ -1460,7 +1472,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             out = g.prefix_mail(i == 0, &out);
         }
         if let Some((boundary, _)) = &s.attach {
-            out.extend_from_slice(msg::multipart_end(boundary).as_bytes());
+            out.extend_from_slice(&rgit_bstr::to_bytes(&msg::multipart_end(boundary)));
         } else if let Some(sig) = &s.signature {
             mail::signature_block(&mut out, sig);
         }
@@ -1513,14 +1525,14 @@ fn signoff(
 /// `To:`, `Cc:` and the extra headers.
 fn extra_headers(out: &mut Vec<u8>, s: &Settings) {
     for h in &s.extra {
-        out.extend_from_slice(h.as_bytes());
+        out.extend_from_slice(&rgit_bstr::to_bytes(h));
         out.push(b'\n');
     }
     for (name, list) in [("To", &s.to), ("Cc", &s.cc)] {
         if list.is_empty() {
             continue;
         }
-        out.extend_from_slice(format!("{name}: {}\n", list.join(",\n    ")).as_bytes());
+        out.extend_from_slice(&rgit_bstr::to_bytes(&format!("{name}: {}\n", list.join(",\n    "))));
     }
 }
 
@@ -1541,7 +1553,10 @@ fn range_diff_block(
         .and_then(|p| p.commit.parents().ok())
         .and_then(|ps| ps.first().copied());
     let tip = patches.last().map(|p| p.id);
-    let range1 = if crate::range_diff::is_range(prev) {
+    // The names are checked in a repository of their own: `repo` is
+    // shared with the diff machinery here.
+    let mut names = Repo::open(ctx, Mode::Required)?;
+    let range1 = if crate::range_diff::is_range_in(&mut names, prev) {
         prev.to_string()
     } else {
         match base {
@@ -1549,9 +1564,6 @@ fn range_diff_block(
             None => prev.to_string(),
         }
     };
-    // The names are checked in a repository of their own: `repo` is
-    // shared with the diff machinery here.
-    let mut names = Repo::open(ctx, Mode::Required)?;
     if !crate::range_diff::is_revision_arg(&mut names, &range1) {
         return Err(Die::Fatal(crate::messages::range_diff::bad_revision(prev)));
     }
@@ -1801,7 +1813,7 @@ impl Writer {
             return Ok(());
         }
         if let Some(f) = &mut self.single {
-            return f.write_all(mail).map_err(|e| Die::Fatal(e.to_string()));
+            return f.write_all(mail).map_err(|e| Die::from_error(&e));
         }
         let (shown, path) = match &self.dir {
             Some((given, dir)) => {
@@ -1817,7 +1829,7 @@ impl Writer {
         std::fs::write(&path, mail)
             .map_err(|e| Die::Fatal(msg::cannot_open_file(&shown, &crate::global::strerror(&e))))?;
         if !self.quiet {
-            self.out.extend_from_slice(shown.as_bytes());
+            self.out.extend_from_slice(&rgit_bstr::to_bytes(&shown));
             self.out.push(b'\n');
         }
         Ok(())

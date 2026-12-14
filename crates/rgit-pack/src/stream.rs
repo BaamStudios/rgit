@@ -114,6 +114,102 @@ impl Read for EntryReader {
     }
 }
 
+/// The content of one whole pack entry in the pieces `unpack-objects`
+/// hands to the deflater: the pack is read in blocks of 128 KiB at
+/// multiples of 128 KiB in the pack file, the entry is inflated from what
+/// is left of the block into 8 KiB of output, and each call gives one
+/// piece. The
+/// compressed bytes of a streamed loose object depend on these pieces.
+pub struct EntryPieces {
+    file: File,
+    z: Decompress,
+    size: u64,
+    pos: u64,
+    done: bool,
+    input: Vec<u8>,
+}
+
+impl EntryPieces {
+    const BLOCK: u64 = 128 * 1024;
+
+    /// The zlib stream at `data_offset` of the pack file `path`, which
+    /// inflates to `size` bytes.
+    pub fn open(path: &std::path::Path, data_offset: u64, size: u64) -> io::Result<EntryPieces> {
+        Ok(EntryPieces {
+            file: File::open(path)?,
+            z: Decompress::new(true),
+            size,
+            pos: data_offset,
+            done: false,
+            input: vec![0; EntryPieces::BLOCK as usize],
+        })
+    }
+
+    /// The next piece, put in `piece` (replacing its content); `true` when
+    /// it is the last one.
+    pub fn next_piece(&mut self, piece: &mut Vec<u8>) -> io::Result<bool> {
+        piece.clear();
+        if self.done {
+            return Ok(true);
+        }
+        let want = (Self::BLOCK - self.pos % Self::BLOCK) as usize;
+        let mut input = std::mem::take(&mut self.input);
+        self.file.seek(SeekFrom::Start(self.pos))?;
+        let mut got = 0;
+        while got < want {
+            let n = self.file.read(&mut input[got..want])?;
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        piece.resize(8192, 0);
+        let result = self.inflate_piece(&input[..got], piece);
+        self.input = input;
+        result
+    }
+
+    fn inflate_piece(&mut self, input: &[u8], piece: &mut Vec<u8>) -> io::Result<bool> {
+        let (before_in, before_out) = (self.z.total_in(), self.z.total_out());
+        let status = self
+            .z
+            .decompress(input, piece, FlushDecompress::None)
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    Error::Inflate {
+                        detail: e.message().unwrap_or("invalid data").to_string(),
+                    },
+                )
+            })?;
+        let used = self.z.total_in() - before_in;
+        let made = (self.z.total_out() - before_out) as usize;
+        piece.truncate(made);
+        self.pos += used;
+        if status == Status::StreamEnd {
+            self.done = true;
+            if self.z.total_out() != self.size {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    Error::InflateSize {
+                        offset: self.pos,
+                        expected: self.size,
+                        actual: self.z.total_out(),
+                    },
+                ));
+            }
+            return Ok(true);
+        }
+        if used == 0 && made == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                Error::InflateTruncated,
+            ));
+        }
+        Ok(false)
+    }
+}
+
 /// `fill_buf`/`consume` under names that do not need `BufRead` in scope
 /// at the call site.
 trait Buffered {
@@ -202,6 +298,7 @@ mod tests {
             kind: ObjectKind::Blob,
             name_hash: 0,
             no_delta: false,
+            phase: Default::default(),
         }];
         let (summary, bytes) = write_pack(
             Vec::new(),

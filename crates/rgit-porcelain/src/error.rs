@@ -18,6 +18,11 @@ pub struct Diagnostic {
     pub level: Level,
     /// The text, without the prefix and without a trailing line feed.
     pub text: String,
+    /// For the note `cannot fix permission bits on <path>`: the lock file
+    /// (relative to the current directory as it was taken). The command
+    /// line prints the absolute path, as git does, also in the diagnostics
+    /// that follow.
+    pub permission_path: Option<std::path::PathBuf>,
 }
 
 impl Diagnostic {
@@ -26,6 +31,7 @@ impl Diagnostic {
         Diagnostic {
             level: Level::Warning,
             text: text.into(),
+            permission_path: None,
         }
     }
 
@@ -35,7 +41,21 @@ impl Diagnostic {
         Diagnostic {
             level: Level::Error,
             text: text.into(),
+            permission_path: None,
         }
+    }
+
+    /// `error: cannot fix permission bits on <lock_path>`, for each lock
+    /// file in the chain of `err` whose bits could not be fixed.
+    pub fn permission_notes(err: &(dyn std::error::Error + 'static)) -> Vec<Diagnostic> {
+        rgit_fs::permission_failures(err)
+            .into_iter()
+            .map(|p| Diagnostic {
+                level: Level::Error,
+                text: format!("cannot fix permission bits on {}", p.display()),
+                permission_path: Some(p),
+            })
+            .collect()
     }
 
     /// The prefix git prints in front of the text, with the trailing space
@@ -78,7 +98,15 @@ pub enum ErrorKind {
 #[derive(Debug)]
 pub struct Error {
     kind: ErrorKind,
+    extra: Box<Extra>,
+}
+
+/// What an [`Error`] carries besides its kind (boxed: errors are returned
+/// by value everywhere).
+#[derive(Debug, Default)]
+struct Extra {
     diagnostics: Vec<Diagnostic>,
+    permission_failures: Vec<std::path::PathBuf>,
 }
 
 impl Error {
@@ -86,8 +114,32 @@ impl Error {
     pub fn new(kind: ErrorKind) -> Error {
         Error {
             kind,
-            diagnostics: Vec::new(),
+            extra: Box::default(),
         }
+    }
+
+    /// `fatal: <the text of err>`, remembering the lock files in the chain
+    /// of `err` whose permission bits could not be fixed
+    /// ([`Error::permission_failures`]).
+    pub fn from_source(err: &(dyn std::error::Error + 'static)) -> Error {
+        let mut e = Error::fatal(err.to_string());
+        e.extra.permission_failures = rgit_fs::permission_failures(err);
+        e
+    }
+
+    /// The lock files whose permission bits could not be fixed
+    /// (`core.sharedRepository`); git says `error: cannot fix permission
+    /// bits on <path>` for each before the fatal line.
+    pub fn permission_failures(&self) -> &[std::path::PathBuf] {
+        &self.extra.permission_failures
+    }
+
+    /// The error with the lock files of `err` that failed to fix their
+    /// permission bits remembered.
+    #[must_use]
+    pub fn noting(mut self, err: &(dyn std::error::Error + 'static)) -> Error {
+        self.extra.permission_failures = rgit_fs::permission_failures(err);
+        self
     }
 
     /// `fatal: <message>`.
@@ -98,7 +150,7 @@ impl Error {
     /// The error with `diagnostics` reported before it.
     #[must_use]
     pub fn with_diagnostics(mut self, diagnostics: Vec<Diagnostic>) -> Error {
-        self.diagnostics = diagnostics;
+        self.extra.diagnostics = diagnostics;
         self
     }
 
@@ -109,12 +161,23 @@ impl Error {
 
     /// Messages git would have printed before the final one, in order.
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+        &self.extra.diagnostics
+    }
+
+    /// The kind (as text only, for [`ErrorKind::Fatal`]) and diagnostics
+    /// of this error, leaving it intact.
+    pub(crate) fn clone_parts(&self) -> (ErrorKind, Vec<Diagnostic>) {
+        let kind = match &self.kind {
+            ErrorKind::Fatal(m) => ErrorKind::Fatal(m.clone()),
+            ErrorKind::ConfigValue(m) => ErrorKind::ConfigValue(m.clone()),
+            _ => ErrorKind::Fatal(self.to_string()),
+        };
+        (kind, self.extra.diagnostics.clone())
     }
 
     /// The parts, for a caller that renders them itself.
     pub fn into_parts(self) -> (ErrorKind, Vec<Diagnostic>) {
-        (self.kind, self.diagnostics)
+        (self.kind, self.extra.diagnostics)
     }
 }
 

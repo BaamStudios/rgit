@@ -25,7 +25,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use flate2::Compression;
-use flate2::write::ZlibEncoder;
+use rgit_pack::deflate::Deflater;
 use rgit_hash::{HashKind, Hasher, ObjectId};
 use rgit_object::ObjectKind;
 use crate::repo_objects::Repo;
@@ -95,7 +95,17 @@ pub struct Store {
     config_threshold: Option<u64>,
     /// The previous blob written: the base for the next one.
     last_blob: Option<(ObjectId, Vec<u8>)>,
+    /// Calls of `store`, to give memory back now and then.
+    stored_calls: u64,
+    /// The object written loose last while the pack is exploded: the base
+    /// of the next, usually.
+    last_read: std::cell::RefCell<Option<(ObjectId, Vec<u8>)>>,
+    /// `core.sharedRepository`.
+    pub shared: rgit_fs::SharedRepository,
 }
+
+/// Objects between two gives-back of memory.
+const RELEASE_EVERY: u64 = 128;
 
 /// Takes the pieces of a streamed blob.
 pub type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), Die>;
@@ -162,6 +172,8 @@ impl Store {
             pack_dir: objects_dir.join("pack"),
             open: None,
             known: HashMap::new(),
+            stored_calls: 0,
+            last_read: std::cell::RefCell::new(None),
             level: level.map_or(Compression::default(), |l| Compression::new(l.min(9))),
             unpack_limit: 100,
             max_pack_size: 0,
@@ -172,6 +184,7 @@ impl Store {
             big_file_threshold,
             config_threshold: Some(big_file_threshold),
             last_blob: None,
+            shared: rgit_fs::SharedRepository::Umask,
         }
     }
 
@@ -201,33 +214,62 @@ impl Store {
         Ok(repo.odb.read(oid).ok().flatten().map(|o| (o.kind, o.data)))
     }
 
-    /// Read `oid` from the open pack, resolving deltas.
+    /// Read `oid` from the open pack, resolving deltas. The chain of
+    /// deltas is walked down to its base (or to the object `cache` holds)
+    /// and applied one step at a time, so no more than two versions of
+    /// the object are in memory at once.
     fn read_open(&self, oid: &ObjectId) -> Result<Option<(ObjectKind, Vec<u8>)>, Die> {
-        let Some(Known::Open {
-            offset,
-            len,
-            kind,
-            data_at,
-            base,
-            ..
-        }) = self.known.get(oid).copied()
-        else {
+        let Some(Known::Open { kind, .. }) = self.known.get(oid).copied() else {
             return Ok(None);
         };
         let open = self.open.as_ref().expect("open pack");
-        let mut entry = vec![0u8; len as usize];
-        open.file
-            .read_exact_at(&mut entry, offset)
-            .map_err(|e| io_fatal(&open.path, &e))?;
-        let mut data = Vec::new();
-        flate2::read::ZlibDecoder::new(&entry[usize::from(data_at)..])
-            .read_to_end(&mut data)
-            .map_err(|e| io_fatal(&open.path, &e))?;
-        if let Some(base) = base {
-            let Some((_, base_data)) = self.read_open(&base)? else {
-                return Err(Die::Fatal(msg::object_not_found(&base.to_hex())));
+        let inflate = |offset: u64, len: u64, data_at: u8| -> Result<Vec<u8>, Die> {
+            let mut entry = vec![0u8; len as usize];
+            open.file
+                .read_exact_at(&mut entry, offset)
+                .map_err(|e| io_fatal(&open.path, &e))?;
+            let mut data = Vec::new();
+            flate2::read::ZlibDecoder::new(&entry[usize::from(data_at)..])
+                .read_to_end(&mut data)
+                .map_err(|e| io_fatal(&open.path, &e))?;
+            Ok(data)
+        };
+        // The deltas from the top down, until a base is reached.
+        let mut chain: Vec<(u64, u64, u8)> = Vec::new();
+        let mut cur = *oid;
+        let mut data = loop {
+            let hit = {
+                let mut last = self.last_read.borrow_mut();
+                if last.as_ref().is_some_and(|(id, _)| *id == cur) {
+                    last.take().map(|(_, d)| d)
+                } else {
+                    None
+                }
             };
-            data = rgit_pack::apply_delta(&base_data, &data)
+            if let Some(d) = hit {
+                break d;
+            }
+            let Some(Known::Open {
+                offset,
+                len,
+                data_at,
+                base,
+                ..
+            }) = self.known.get(&cur).copied()
+            else {
+                return Err(Die::Fatal(msg::object_not_found(&cur.to_hex())));
+            };
+            match base {
+                Some(b) => {
+                    chain.push((offset, len, data_at));
+                    cur = b;
+                }
+                None => break inflate(offset, len, data_at)?,
+            }
+        };
+        for &(offset, len, data_at) in chain.iter().rev() {
+            let delta = inflate(offset, len, data_at)?;
+            data = rgit_pack::apply_delta(&data, &delta)
                 .map_err(|e| Die::Fatal(format!("{}: {e}", open.path.display())))?;
         }
         Ok(Some((kind, data)))
@@ -235,10 +277,9 @@ impl Store {
 
     /// Write `oid` of the open pack as a loose object.
     fn write_loose(&self, repo: &Repo, oid: &ObjectId) -> Result<(), Die> {
-        let fatal = |e: rgit_odb::Error| Die::Fatal(e.to_string());
+        let fatal = |e: rgit_odb::Error| Die::from_error(&e);
         let Some(Known::Open {
             offset,
-            len,
             kind,
             data_at,
             base: None,
@@ -247,6 +288,7 @@ impl Store {
         else {
             let (kind, data) = self.read_open(oid)?.expect("own object");
             repo.odb.loose().write(kind, &data).map_err(fatal)?;
+            *self.last_read.borrow_mut() = Some((*oid, data));
             return Ok(());
         };
         let open = self.open.as_ref().expect("open pack");
@@ -259,15 +301,20 @@ impl Store {
         for (i, b) in header[1..n].iter().enumerate() {
             size |= u64::from(b & 0x7f) << (4 + 7 * i);
         }
-        let mut reader = flate2::read::ZlibDecoder::new(PackReader {
-            file: &open.file,
-            at: offset + u64::from(data_at),
-            end: offset + len,
-        });
-        repo.odb
-            .loose()
-            .write_stream(kind, size, &mut reader)
-            .map_err(fatal)?;
+        // As `unpack-objects` writes it: large blobs in the pieces it
+        // streams them in, the others from memory.
+        if size > repo.odb.big_file_threshold() {
+            let mut pieces = rgit_pack::EntryPieces::open(&open.path, offset + u64::from(data_at), size)
+                .map_err(|e| io_fatal(&open.path, &e))?;
+            repo.odb
+                .loose()
+                .write_pieces(kind, size, &mut |piece| pieces.next_piece(piece))
+                .map_err(fatal)?;
+        } else {
+            let (kind, data) = self.read_open(oid)?.expect("own object");
+            repo.odb.loose().write(kind, &data).map_err(fatal)?;
+            *self.last_read.borrow_mut() = Some((*oid, data));
+        }
         Ok(())
     }
 
@@ -281,10 +328,10 @@ impl Store {
     }
 
     fn compress(&self, payload: &[u8]) -> Result<Vec<u8>, Die> {
-        let mut z = ZlibEncoder::new(Vec::new(), self.level);
-        z.write_all(payload)
+        let mut out = Vec::new();
+        rgit_pack::deflate::deflate_once(payload, self.level, &mut out)
             .map_err(|e| io_fatal(&self.pack_dir, &e))?;
-        z.finish().map_err(|e| io_fatal(&self.pack_dir, &e))
+        Ok(out)
     }
 
     /// Store an object unless it exists already; returns its id. Blobs
@@ -300,6 +347,15 @@ impl Store {
     ) -> Result<ObjectId, Die> {
         let oid = self.object_id(kind, data)?;
         let ki = kind_index(kind);
+        // Like git, a long import stays small: the allocator's free pages
+        // and the code pages read once go back now and then.
+        self.stored_calls += 1;
+        if cfg!(feature = "alloc-stats") && self.stored_calls % 100 == 0 {
+            crate::memstat::mark(&format!("store {} (kind {ki}, {} bytes)", self.stored_calls, data.len()));
+        }
+        if self.stored_calls % RELEASE_EVERY == 0 {
+            crate::commands::pack_objects::release_memory();
+        }
         // Only objects of this import and of packs count as present (as
         // with git, a loose copy is written again).
         if self.known.contains_key(&oid) || repo.is_packed(&oid) {
@@ -426,17 +482,31 @@ impl Store {
             at: offset,
             crc: crc32fast::Hasher::new(),
         };
-        out.write_all(&header)
-            .map_err(|e| io_fatal(&open.path, &e))?;
         let mut hasher = Hasher::new(self.hash);
         hasher.update(format!("blob {len}\0").as_bytes());
-        let mut z = ZlibEncoder::new(out, self.level);
+        // Fed as git does: pieces of 64 KiB without a flush, the end asked
+        // for with the last piece.
+        const PIECE: usize = 64 * 1024;
+        let mut z = Deflater::carrying(self.level, PIECE, &header);
+        let mut pending: Vec<u8> = Vec::with_capacity(PIECE);
+        let mut left = len;
         let path = &open.path;
-        fill(&mut |chunk: &[u8]| {
+        fill(&mut |mut chunk: &[u8]| {
             hasher.update(chunk);
-            z.write_all(chunk).map_err(|e| io_fatal(path, &e))
+            while !chunk.is_empty() {
+                let take = (PIECE - pending.len()).min(chunk.len());
+                pending.extend_from_slice(&chunk[..take]);
+                chunk = &chunk[take..];
+                left = left.saturating_sub(take as u64);
+                if pending.len() == PIECE && left > 0 {
+                    z.feed(&pending, &mut out).map_err(|e| io_fatal(path, &e))?;
+                    pending.clear();
+                }
+            }
+            Ok(())
         })?;
-        let out = z.finish().map_err(|e| io_fatal(&open.path, &e))?;
+        z.finish(&pending, &mut out)
+            .map_err(|e| io_fatal(&open.path, &e))?;
         let (end, crc) = (out.at, out.crc.finalize());
         let oid = hasher
             .finalize()
@@ -526,9 +596,17 @@ impl Store {
             // entries are inflated while being written.
             let entries = std::mem::take(&mut open.entries);
             self.open = Some(open);
-            for e in &entries {
+            crate::memstat::mark("explode: start");
+            for (n, e) in entries.iter().enumerate() {
                 self.write_loose(repo, &e.id)?;
+                if n % 512 == 511 {
+                    crate::commands::pack_objects::release_memory();
+                }
+                if cfg!(feature = "alloc-stats") && n % 500 == 0 {
+                    crate::memstat::mark(&format!("explode {n}"));
+                }
             }
+            *self.last_read.borrow_mut() = None;
             for e in &entries {
                 self.known.insert(e.id, Known::Closed(e.kind));
             }
@@ -569,18 +647,18 @@ impl Store {
         let indexed = IndexedPack::from_parts(self.hash, open.entries, checksum, pack_len);
         let idx = indexed
             .index_bytes(IndexVersion::default())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let hex = checksum.to_hex();
         let pack_path = self.pack_dir.join(format!("pack-{hex}.pack"));
         let idx_path = self.pack_dir.join(format!("pack-{hex}.idx"));
         drop(open.file);
-        set_read_only(&open.path);
+        let _ = rgit_fs::make_read_only(&open.path, self.shared);
         rgit_fs::rename(&open.path, &pack_path).map_err(|e| io_fatal(&pack_path, &e))?;
         let tmp_idx = self
             .pack_dir
             .join(format!("tmp_idx_{}_{id}", std::process::id()));
         std::fs::write(&tmp_idx, idx).map_err(|e| io_fatal(&tmp_idx, &e))?;
-        set_read_only(&tmp_idx);
+        let _ = rgit_fs::make_read_only(&tmp_idx, self.shared);
         rgit_fs::rename(&tmp_idx, &idx_path).map_err(|e| io_fatal(&idx_path, &e))?;
         self.packs_written += 1;
         Ok(Some(ClosedPack {
@@ -595,28 +673,6 @@ impl Store {
             drop(open.file);
             let _ = std::fs::remove_file(&open.path);
         }
-    }
-}
-
-/// Reads a range of the open pack.
-struct PackReader<'a> {
-    file: &'a File,
-    at: u64,
-    end: u64,
-}
-
-impl Read for PackReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = usize::try_from(self.end - self.at)
-            .unwrap_or(usize::MAX)
-            .min(buf.len())
-            .min(1 << 20);
-        if n == 0 {
-            return Ok(0);
-        }
-        self.file.read_exact_at(&mut buf[..n], self.at)?;
-        self.at += n as u64;
-        Ok(n)
     }
 }
 
@@ -637,21 +693,6 @@ impl Write for PackWriter<'_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-#[cfg(unix)]
-fn set_read_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444));
-}
-
-#[cfg(not(unix))]
-fn set_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perms = meta.permissions();
-        perms.set_readonly(true);
-        let _ = std::fs::set_permissions(path, perms);
     }
 }
 

@@ -106,15 +106,22 @@ pub struct Settings<'a> {
 /// `git://` URLs a [`DaemonTransport`]. Other schemes return `Ok(None)`
 /// (smart HTTP lives in `rgit-http`, whose `transport_for` covers all).
 pub fn transport_for(url: &str, settings: &Settings<'_>) -> Result<Option<Box<dyn Transport>>> {
-    let exists = |p: &str| std::path::Path::new(p).exists();
+    let exists = |p: &str| std::path::Path::new(&*rgit_bstr::to_os(p)).exists();
+    // The URL is a string with its bytes that are not UTF-8 escaped
+    // ([`rgit_bstr`]); the program gets them as they were.
+    let raw =
+        |b: bstr::BString| bstr::BString::from(rgit_bstr::to_bytes(&b.to_string()).into_owned());
     Ok(match url::parse_remote(url, &exists)? {
         Remote::Local { path } => Some(Box::new(LocalTransport {
-            path,
+            path: raw(path),
             base_env: settings.base_env.clone(),
             child_env: settings.env.child_env(),
         })),
-        Remote::Ssh(target) => Some(Box::new(SshTransport {
-            target,
+        Remote::Ssh(mut target) => Some(Box::new(SshTransport {
+            target: {
+                target.path = raw(target.path);
+                target
+            },
             ssh: SshCommand::from_config(settings.env, settings.config),
             ip: settings.ip,
             base_env: settings.base_env.clone(),

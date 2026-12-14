@@ -13,7 +13,7 @@
 use crate::argv::CommandArgs as _;
 use std::io::Write as _;
 
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_index::{Entry, Index, Stage};
 use rgit_object::ObjectKind;
@@ -122,7 +122,7 @@ fn merge_mode() -> Option<MergeMode> {
 /// error).
 fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>), Die> {
     let _ = rgit_fs::stdio::stdout().flush();
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut cmd = std::process::Command::new(exe);
     if let Some(style) = &mode.style {
         cmd.raw_arg("-c")
@@ -133,7 +133,7 @@ fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>),
         .envs(mode.env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok((out.status.code().unwrap_or(128), out.stdout, out.stderr))
 }
 
@@ -189,7 +189,7 @@ pub fn subject(objects: &Objects, id: &ObjectId) -> String {
     let Some((_, data)) = objects.read(id) else {
         return String::new();
     };
-    let text = String::from_utf8_lossy(&data);
+    let text = rgit_bstr::from_bytes(&data);
     let body = text.split_once("\n\n").map(|(_, b)| b).unwrap_or("");
     body.lines()
         .skip_while(|l| l.trim().is_empty())
@@ -234,13 +234,37 @@ pub fn refresh_stat_repo(repo: &Repo, index: &mut Index, checker: &Checker) {
 }
 
 /// Writes `index` into the held `index.lock` and commits it.
-pub fn write_index(repo: &Repo, index: &Index, mut lock: LockFile) -> Result<(), Die> {
+pub fn write_index(repo: &Repo, index: &Index, lock: LockFile) -> Result<(), Die> {
+    write_index_with(repo, index, lock, false)
+}
+
+/// Writes `index` through the transform of the configuration (sparse
+/// directories collapsed, split index, ...) and commits the lock.
+///
+/// Invariants: the index read before is never served after a write (the
+/// cached one is dropped first, also when the write fails); with `keep`
+/// the index the transform produced (what a read of the file returns) is
+/// remembered for the next read, after the commit and only when the write
+/// succeeded; a write that left errors, stopped at conflicts or ran hooks
+/// that may change the file is not kept by its caller.
+fn write_index_with(repo: &Repo, index: &Index, mut lock: LockFile, keep: bool) -> Result<(), Die> {
     let opts = crate::index_config::write_options(&repo.config, index)?;
     let fail = || Die::Fatal(crate::messages::read_tree::UNABLE_TO_WRITE_INDEX.into());
-    crate::sparse_index::write_locked(index, &mut lock, &opts).map_err(|_| fail())?;
+    crate::repository::forget_cached_index();
+    let written = crate::sparse_index::write_locked_transformed(index, &mut lock, &opts)
+        .map_err(|_| fail())?;
     lock.commit().map_err(|_| fail())?;
     crate::sparse_index::notify_written(&repo.setup.cwd.join(repo.index_path()));
+    if keep {
+        crate::repository::remember_written_index(repo, written.as_ref().unwrap_or(index));
+    }
     Ok(())
+}
+
+/// [`write_index`] that keeps the index for the next read of the file
+/// (the caller holds it in the form a read returns).
+pub fn write_index_kept(repo: &Repo, index: &Index, lock: LockFile) -> Result<(), Die> {
+    write_index_with(repo, index, lock, true)
 }
 
 /// The outcome of [`move_index`].
@@ -303,7 +327,7 @@ fn move_index_inner(
 ) -> Result<Option<Moved>, Die> {
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
-    let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
+    let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
@@ -354,7 +378,9 @@ fn move_index_inner(
             for m in r.porcelain_messages(cmd) {
                 eprintln!("error: {m}");
             }
-            eprintln!("{}", rgit_unpack::messages::ABORTING);
+            if r.aborts() {
+                eprintln!("{}", rgit_unpack::messages::ABORTING);
+            }
             return Err(Die::Exit(1));
         }
         Err(e) => return Err(unpack_failed(e)),
@@ -504,9 +530,7 @@ fn local_changes(
                 let st = if e.flags.skip_worktree {
                     Status::Unchanged
                 } else {
-                    checker
-                        .check(e)
-                        .map_err(|err| Die::Fatal(err.to_string()))?
+                    checker.check(e).map_err(|err| Die::from_error(&err))?
                 };
                 match st {
                     Status::Deleted => line(b'D', e.path()),
@@ -603,7 +627,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
         let mut tx = Transaction::new(&store);
         tx.push(u)
             .and_then(|()| tx.commit(hooks))
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     };
 
     let mut existed = false;
@@ -628,6 +652,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
             let trepo = tracking::Repo {
                 setup: &repo.setup,
                 config: &repo.config,
+                shared: repo.shared(),
                 store: &store,
                 revs,
             };
@@ -1061,6 +1086,15 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
         let empty = ObjectId::empty_tree(repo.hash);
         let old_tree = old.and_then(|o| commit_tree(repo, &o)).unwrap_or(empty);
         move_index(repo, old_tree, empty, false)?;
+    } else if let Some(old) = old_head {
+        // Without an index file (`clone --no-checkout`) the orphan branch
+        // starts from the checkout of the old commit.
+        let index_path = repo.setup.cwd.join(repo.index_path());
+        if !index_path.exists() {
+            if let Some(tree) = commit_tree(repo, &old) {
+                move_index_unlisted(repo, tree, tree, false)?;
+            }
+        }
     }
     let objects = Objects::open(&repo.setup);
     let mut hooks = UpdateHooks::new(&repo.setup, &repo.config, &objects);
@@ -1068,7 +1102,7 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
     let mut tx = Transaction::new(&store);
     tx.push(RefUpdate::symref_update("HEAD", full.as_str(), None).no_deref(true))
         .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     prefer_symlink_head(repo, &store, &full);
     let cancelled = crate::commands::reset::remove_branch_state(&repo.setup.git_dir, repo.hash);
     if reflog {
@@ -1076,8 +1110,9 @@ pub fn orphan(repo: &Repo, name: &str, clear: bool, quiet: bool, reflog: bool) -
             repo.setup.git_dir.clone(),
             repo.setup.common_dir.clone(),
             repo.hash,
-        );
-        logs.create(&full).map_err(|e| Die::Fatal(e.to_string()))?;
+        )
+        .with_shared(repo.shared());
+        logs.create(&full).map_err(|e| Die::from_error(&e))?;
     }
     if !quiet {
         // `checkout --orphan` keeps the index and work tree and says

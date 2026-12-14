@@ -738,7 +738,8 @@ fn check_ssh(
 /// # Errors
 /// The text of the system error.
 pub fn temp_file(dir: &Path, prefix: &str, data: &[u8]) -> Result<rgit_fs::TempFile, String> {
-    let mut f = rgit_fs::TempFile::new_in(dir, prefix).map_err(|e| rgit_messages::strerror(&e))?;
+    let mut f = rgit_fs::TempFile::new_outside_repository(dir, prefix)
+        .map_err(|e| rgit_messages::strerror(&e))?;
     f.write_all(data).map_err(|e| rgit_messages::strerror(&e))?;
     f.flush().map_err(|e| rgit_messages::strerror(&e))?;
     Ok(f)

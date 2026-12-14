@@ -6,7 +6,6 @@
 //! ends the run with its exit code; with it the result is 1.
 
 use crate::argv::CommandArgs as _;
-use bstr::ByteSlice;
 
 use crate::messages::maintenance as msg;
 use crate::prelude::*;
@@ -42,7 +41,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Err(Die::Fatal(msg::MISSING_CONFIG.into()));
     };
     if let Err(e) = rgit_config::Key::parse(key.as_bytes()) {
-        eprintln!("error: {e}");
+        eprintln!("error: {}", crate::argv::noted(&e, e.to_string()));
         return Err(Die::Output(parser.usage_msg(&msg::bad_config(&key))));
     }
     let config = match crate::repo::setup_gently(ctx)? {
@@ -52,7 +51,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut paths = Vec::new();
     for e in config.get_all(key.as_str()) {
         match &e.value {
-            Some(v) => paths.push(v.to_str_lossy().into_owned()),
+            Some(v) => paths.push(rgit_bstr::from_bytes(v).into_owned()),
             None => {
                 eprintln!("error: {}", msg::missing_value(&key));
                 return Err(Die::Output(parser.usage_msg(&msg::bad_config(&key))));
@@ -60,17 +59,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     drop(parser);
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut env = ctx.child_env();
     env.retain(|(k, _)| !LOCAL_ENV.iter().any(|l| k == l));
     let mut result = 0;
     for path in paths {
         let path = match path.strip_prefix("~/") {
             Some(rest) => match std::env::var_os("HOME") {
-                Some(h) => std::path::Path::new(&h)
-                    .join(rest)
-                    .to_string_lossy()
-                    .into_owned(),
+                Some(h) => {
+                    let joined = std::path::Path::new(&h).join(&*rgit_bstr::to_os(rest));
+                    rgit_bstr::from_os(joined.as_os_str()).into_owned()
+                }
                 None => path,
             },
             None => path,
@@ -90,7 +89,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Default::default(),
             &rgit_trace::trace2::git_argv(&args),
         )
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
         if !status.success() {
             if !keep_going.get() {
                 return Ok(rgit_trace::trace2::status_code(status));

@@ -20,6 +20,7 @@ crates/rgit-diff/src/lines.rs:thread_local! SLOTS  #734 performance cache, no ob
 crates/rgit-fetch/src/promisor.rs:static ACCEPTED  #724 promisor remotes accepted during this process; needs a per-fetch result instead
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
+crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
 crates/rgit-fs/src/ask.rs:std::env::var_os  #683 GIT_ASK_YESNO names the program that answers 'Should I try again?' (Windows)
 crates/rgit-fs/src/ask.rs:std::io::stderr  #683 the terminal prompt 'Should I try again? (y/n)' of Git for Windows
 crates/rgit-fs/src/ask.rs:std::io::stderr  #683 the terminal prompt of Git for Windows (flush)
@@ -135,3 +136,7 @@ crates/rgit-transport/src/sigpipe.rs:static STATE  #734 IgnoreSigpipe guard coun
 crates/rgit-unpack/src/checkout.rs:static FATAL  #681 how git dies in the middle of a checkout, set once by the command line (rgit_unpack::set_fatal_handler)
 crates/rgit-unpack/src/checkout.rs:thread_local! KNOWN_DIR  #604 performance cache, no observable state (last leading directory known to exist, rechecked on failure)
 crates/rgit-version/src/lib.rs:static AGENT  #724 GIT_USER_AGENT set once by the host (rgit_version::set_user_agent)
+crates/rgit-pack/src/mmap.rs:static TRACKING  #654 core.packedGitLimit is set once by the host (rgit_pack::set_window_policy); without a limit nothing is recorded
+crates/rgit-pack/src/mmap.rs:static NEXT_ID  #654 id of a mapped pack in the window registry, no observable state
+crates/rgit-pack/src/mmap.rs:static WINDOWS  #654 recently read windows of the mapped packs of the process, which core.packedGitLimit bounds (pages given back, no observable result)
+crates/rgit-pack/src/mmap.rs:static SHARED  #654 the live mappings of pack files of the process, so that opening the object store twice maps each file once (resident size); no observable result

@@ -268,7 +268,13 @@ impl Fixture {
     /// On Windows this needs the privilege to create symbolic links
     /// (Developer Mode or an elevated process); the link is a directory
     /// link when `target` names an existing directory, else a file link.
-    pub fn symlink(self, target: impl AsRef<Path>, rel: impl AsRef<Path>) -> Self {
+    ///
+    /// Where the process may not create symbolic links (Windows without the
+    /// privilege), the fixture becomes skipped ([`Fixture::is_skipped`]).
+    pub fn symlink(mut self, target: impl AsRef<Path>, rel: impl AsRef<Path>) -> Self {
+        if self.inner.is_some() && !crate::symlinks_supported() {
+            self.inner = None;
+        }
         if self.inner.is_some() && !crate::funny_name(rel.as_ref()) {
             let path = self.path(rel);
             if let Some(parent) = path.parent() {
@@ -853,6 +859,8 @@ fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    // A relative target with `/` does not resolve on Windows.
+    let target = &PathBuf::from(target.to_string_lossy().replace('/', "\\"));
     let resolved = link
         .parent()
         .map_or_else(|| target.to_path_buf(), |p| p.join(target));
@@ -972,6 +980,13 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
                 }
                 #[cfg(not(windows))]
                 f.set_modified(mtime)?;
+            } else {
+                // Read-only files (packs) keep their age too: git orders
+                // packs by it. The owner may set it without write access.
+                #[cfg(not(windows))]
+                if let Ok(f) = fs::File::open(&dst) {
+                    let _ = f.set_modified(mtime);
+                }
             }
         }
     }

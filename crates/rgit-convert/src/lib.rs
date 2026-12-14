@@ -32,6 +32,8 @@
 pub mod encoding;
 pub mod eol;
 pub mod filter;
+mod iconv;
+mod iconv_tables;
 pub mod ident;
 mod jis;
 mod jis_tables;

@@ -10,10 +10,11 @@
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use common::Scratch;
 use rgit_fs::{LockFile, LockOptions, TempFile};
@@ -28,14 +29,15 @@ fn child() {
     };
     rgit_fs::enable_cleanup_on_exit();
     let dir = std::path::PathBuf::from(std::env::var(DIR).unwrap());
-    let opts = LockOptions::new().pid_file(true);
+    let opts = LockOptions::outside_repository().pid_file(true);
     let mut locks = Vec::new();
     for name in ["index", "config", "refs/heads/main"] {
         let mut l = LockFile::acquire(dir.join(name), &opts).unwrap();
         l.write_all(b"partial").unwrap();
         locks.push(l);
     }
-    let _tmp = TempFile::new_in(dir.join("objects"), rgit_fs::OBJECT_PREFIX).unwrap();
+    let _tmp =
+        TempFile::new_outside_repository(dir.join("objects"), rgit_fs::OBJECT_PREFIX).unwrap();
     println!("ready");
     std::io::stdout().flush().unwrap();
     match mode.as_str() {
@@ -62,21 +64,83 @@ fn leftovers(dir: &Path) -> Vec<String> {
     found
 }
 
+/// The child process of a test: killed and reaped whenever the test ends,
+/// by success, failed assertion or panic; a watchdog thread kills it
+/// after a minute so that a blocked read of its output cannot hang the
+/// test either.
+struct Held {
+    child: Child,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Held {
+    fn new(child: Child) -> Held {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (flag, pid) = (done.clone(), child.id() as libc::pid_t);
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                if start.elapsed() > Duration::from_secs(60) {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        Held { child, done }
+    }
+
+    /// Waits for the child to end; it is killed and the test fails when
+    /// that takes longer than 30 seconds.
+    fn wait(&mut self) -> std::process::ExitStatus {
+        let start = Instant::now();
+        loop {
+            if let Some(st) = self.child.try_wait().unwrap() {
+                return st;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the child did not end"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Starts the child, waits until it holds its locks, returns it.
-fn spawn_child(dir: &Path, mode: &str) -> std::process::Child {
+fn spawn_child(dir: &Path, mode: &str) -> Held {
     for sub in ["refs/heads", "objects"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", "child", "--nocapture", "--test-threads=1"])
         .env(MODE, mode)
         .env(DIR, dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let stdout = child.stdout.take().unwrap();
+        .stderr(Stdio::null());
+    // A test run started as a background job of a shell has SIGINT, SIGQUIT
+    // and SIGHUP ignored, and the child would inherit that: the signals
+    // below must reach it with their default action.
+    unsafe {
+        command.pre_exec(|| {
+            for sig in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM] {
+                libc::signal(sig, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
+    let mut child = Held::new(command.spawn().unwrap());
+    let stdout = child.child.stdout.take().unwrap();
     let mut lines = BufReader::new(stdout).lines();
     loop {
         let line = lines.next().expect("child exited early").unwrap();
@@ -95,8 +159,8 @@ fn signals_remove_lock_files() {
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         let s = Scratch::new("sig");
         let mut child = spawn_child(s.path(), "sleep");
-        unsafe { libc::kill(child.id() as libc::pid_t, sig) };
-        let status = child.wait().unwrap();
+        unsafe { libc::kill(child.child.id() as libc::pid_t, sig) };
+        let status = child.wait();
         assert_eq!(status.signal(), Some(sig), "status {status:?}");
         assert!(
             leftovers(s.path()).is_empty(),
@@ -110,8 +174,14 @@ fn signals_remove_lock_files() {
 fn exit_removes_lock_files() {
     let s = Scratch::new("exit");
     let mut child = spawn_child(s.path(), "exit");
-    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
-    let status = child.wait().unwrap();
+    child
+        .child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"go\n")
+        .unwrap();
+    let status = child.wait();
     assert_eq!(status.code(), Some(3));
     assert!(leftovers(s.path()).is_empty(), "{:?}", leftovers(s.path()));
 }
@@ -122,10 +192,11 @@ fn sigkill_leaves_lock_and_git_reports_it() {
     // next writer say the lock is stale.
     let s = Scratch::new("kill");
     let mut child = spawn_child(s.path(), "sleep");
-    let pid = child.id();
+    let pid = child.child.id();
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-    child.wait().unwrap();
-    let err = LockFile::acquire(s.path().join("index"), &LockOptions::new()).unwrap_err();
+    child.wait();
+    let err =
+        LockFile::acquire(s.path().join("index"), &LockOptions::outside_repository()).unwrap_err();
     assert_eq!(
         err.to_string(),
         format!(

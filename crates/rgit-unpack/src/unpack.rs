@@ -70,6 +70,11 @@ pub struct Options<'a> {
     /// changes and untracked files are overwritten instead of refusing.
     /// (Two-way entries that match neither tree are still refused.)
     pub reset: bool,
+    /// The target is a merge result written as it is: with
+    /// `core.ignoreCase` a file replacing a directory of another case does
+    /// not take the index entries of that directory with it (the files
+    /// leave the work tree, the entries stay).
+    pub keep_folded_directory_entries: bool,
     /// Accept an index with conflicts without `reset`: every conflicted
     /// path takes the new tree's version (or goes away), overwriting its
     /// work tree file, while the other paths keep their checks
@@ -196,6 +201,10 @@ impl SparseWarnings {
 /// Why the merge would lose local work. Ordered as git groups them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Problem {
+    /// A tree path that may not be checked out (`.git`, a reserved device
+    /// name on Windows, ...). Git reports every such path as it finds it,
+    /// before the other problems.
+    InvalidPath,
     /// The index entry matches neither tree (or a staged removal).
     WouldOverwrite,
     /// The work tree file differs from its index entry.
@@ -257,6 +266,7 @@ impl Rejection {
             .map(|(p, path)| {
                 let path = lossy(path);
                 match p {
+                    Problem::InvalidPath => msg::invalid_path(&path),
                     Problem::WouldOverwrite => msg::would_overwrite(&path),
                     Problem::NotUptodateFile => msg::not_uptodate_file(&path),
                     Problem::NotUptodateDir => msg::not_uptodate_dir(&path),
@@ -275,42 +285,54 @@ impl Rejection {
         let mut kinds: Vec<Problem> = self.problems.iter().map(|(p, _)| *p).collect();
         kinds.sort();
         kinds.dedup();
-        kinds
-            .into_iter()
-            .map(|kind| {
-                let (head, tail) = match (kind, cmd) {
-                    (Problem::WouldOverwrite | Problem::NotUptodateFile, Porcelain::Checkout) => {
-                        msg::CHECKOUT_LOCAL_CHANGES
-                    }
-                    (Problem::WouldOverwrite | Problem::NotUptodateFile, Porcelain::Merge) => {
-                        msg::MERGE_LOCAL_CHANGES
-                    }
-                    (Problem::NotUptodateDir, _) => msg::DIRS_WITH_UNTRACKED,
-                    (Problem::UntrackedOverwritten, Porcelain::Checkout) => {
-                        msg::CHECKOUT_UNTRACKED_OVERWRITTEN
-                    }
-                    (Problem::UntrackedOverwritten, Porcelain::Merge) => {
-                        msg::MERGE_UNTRACKED_OVERWRITTEN
-                    }
-                    (Problem::UntrackedRemoved, Porcelain::Checkout) => {
-                        msg::CHECKOUT_UNTRACKED_REMOVED
-                    }
-                    (Problem::UntrackedRemoved, Porcelain::Merge) => msg::MERGE_UNTRACKED_REMOVED,
-                    (Problem::SubmoduleUpdate, _) => msg::CANNOT_UPDATE_SUBMODULE,
-                    (Problem::CwdRemoved, _) => msg::CWD_IN_THE_WAY,
-                };
-                let mut s = head.to_string();
-                for (p, path) in &self.problems {
-                    if *p == kind {
-                        s.push('\t');
-                        s.push_str(&lossy(path));
-                        s.push('\n');
-                    }
+        let mut out: Vec<String> = self
+            .problems
+            .iter()
+            .filter(|(p, _)| *p == Problem::InvalidPath)
+            .map(|(_, path)| msg::invalid_path(&lossy(path)))
+            .collect();
+        kinds.retain(|k| *k != Problem::InvalidPath);
+        out.extend(kinds.into_iter().map(|kind| {
+            let (head, tail) = match (kind, cmd) {
+                (Problem::InvalidPath, _) => unreachable!(),
+                (Problem::WouldOverwrite | Problem::NotUptodateFile, Porcelain::Checkout) => {
+                    msg::CHECKOUT_LOCAL_CHANGES
                 }
-                s.push_str(tail);
-                s
-            })
-            .collect()
+                (Problem::WouldOverwrite | Problem::NotUptodateFile, Porcelain::Merge) => {
+                    msg::MERGE_LOCAL_CHANGES
+                }
+                (Problem::NotUptodateDir, _) => msg::DIRS_WITH_UNTRACKED,
+                (Problem::UntrackedOverwritten, Porcelain::Checkout) => {
+                    msg::CHECKOUT_UNTRACKED_OVERWRITTEN
+                }
+                (Problem::UntrackedOverwritten, Porcelain::Merge) => {
+                    msg::MERGE_UNTRACKED_OVERWRITTEN
+                }
+                (Problem::UntrackedRemoved, Porcelain::Checkout) => msg::CHECKOUT_UNTRACKED_REMOVED,
+                (Problem::UntrackedRemoved, Porcelain::Merge) => msg::MERGE_UNTRACKED_REMOVED,
+                (Problem::SubmoduleUpdate, _) => msg::CANNOT_UPDATE_SUBMODULE,
+                (Problem::CwdRemoved, _) => msg::CWD_IN_THE_WAY,
+            };
+            let mut s = head.to_string();
+            for (p, path) in &self.problems {
+                if *p == kind {
+                    s.push('\t');
+                    s.push_str(&lossy(path));
+                    s.push('\n');
+                }
+            }
+            s.push_str(tail);
+            s
+        }));
+        out
+    }
+
+    /// Whether the porcelain commands print `Aborting` after the messages:
+    /// not when only invalid paths were found.
+    pub fn aborts(&self) -> bool {
+        self.problems
+            .iter()
+            .any(|(p, _)| *p != Problem::InvalidPath)
     }
 }
 
@@ -540,9 +562,25 @@ impl Plan {
                     continue;
                 };
                 let entry = index.entries()[pos].clone();
-                let existed = collisions
-                    && !entry.mode.is_gitlink()
-                    && fs::symlink_metadata(join(wt.root, path)).is_ok();
+                let present = if collisions && !entry.mode.is_gitlink() {
+                    fs::symlink_metadata(join(wt.root, path)).ok()
+                } else {
+                    None
+                };
+                let existed = present.is_some();
+                // A symlink that meets a directory of the same name in
+                // another case leaves the directory alone (also without
+                // `core.symlinks`, where it would be a plain file): the tree
+                // below it is the user's data, the link is the loser.
+                if entry.mode.is_symlink() {
+                    if let Some(meta) = present.as_ref().filter(|m| m.is_dir()) {
+                        collided.push(pos);
+                        if let Some(e) = index.entry_mut(pos) {
+                            e.stat = stat_at(wt.root, path, meta);
+                        }
+                        continue;
+                    }
+                }
                 if let Some(mut reader) = checkout::big_blob_stream(odb, filter, &entry) {
                     // A streamed file goes after the ones queued before it.
                     writer.wait_idle();
@@ -716,8 +754,8 @@ impl Plan {
 ///
 /// # Errors
 /// [`Error::Unmerged`] when the index has conflicts (unless `reset`),
-/// [`Error::Rejected`] with the problems found, [`Error::InvalidPath`] for
-/// a tree path that may not be checked out, and object errors.
+/// [`Error::Rejected`] with the problems found (a tree path that may not
+/// be checked out is [`Problem::InvalidPath`]), and object errors.
 pub fn plan(
     odb: &dyn Objects,
     index: &Index,
@@ -731,7 +769,7 @@ pub fn plan(
     // Sparse directory entries (gitformat-index(5)) that every tree has
     // as they are stay as they are; otherwise their files are merged one
     // by one.
-    let (whole, rest) = split_sparse(odb, index, merge, opts.sparse)?;
+    let (whole, rest) = split_sparse(odb, index, merge, opts.sparse, opts.visible)?;
     let index = rest.as_ref().unwrap_or(index);
     if let Merge::ThreeWay {
         bases,
@@ -744,15 +782,13 @@ pub fn plan(
     // Where both trees of a two-way merge have the same subtree, each
     // index entry below it stays as it is and a path missing from the
     // index stays missing: the subtree need not be read. (Not for a first
-    // checkout, which takes the tree's files, nor with conflicts, a reset
-    // or sparse directories, which take the other ways.)
+    // checkout, which takes the tree's files, nor with conflicts or a
+    // reset, which take the other ways.)
     let same = match merge {
         Merge::TwoWay { old, new }
             if !opts.initial_checkout
                 && !opts.reset
                 && !opts.discard_unmerged
-                && opts.sparse_dirs.is_empty()
-                && whole.is_empty()
                 && !index.has_conflicts() =>
         {
             crate::objects::equal_subtrees(odb, old, new)
@@ -858,8 +894,11 @@ pub fn plan(
     }
     u.apply_sparse()?;
     u.result.extend(whole);
-    let mut out = index.clone();
-    out.clear_entries();
+    // The whole directories came last: in index order the entries are
+    // merged in without a set (the sort is cheap, two runs).
+    u.result
+        .sort_by(|a, b| (a.path(), a.stage()).cmp(&(b.path(), b.stage())));
+    let mut out = index.clone_empty();
     // Like git, a result of unpacking trees has no resolve undo records.
     out.clear_resolve_undo();
     out.set_cache_tree(None);
@@ -903,52 +942,79 @@ pub fn plan(
 /// The sparse directory entries of `index` that stay whole while
 /// unpacking `merge`, and the index to unpack instead of `index`
 /// (`None`: `index` itself). The entries stay whole when each lies
-/// outside the cone of `sparse` and every tree of a one- or two-way
-/// merge has the same tree at its path: then each of their files would
-/// stay as it is. Otherwise the index is expanded.
+/// outside the cone of `sparse` and the trees of a one- or two-way merge
+/// leave them as they are or replace them by another tree (then the entry
+/// names it): none of their files is in the work tree. The other entries
+/// are expanded.
 fn split_sparse(
     odb: &dyn Objects,
     index: &Index,
     merge: &Merge,
     sparse: Option<&Sparse>,
+    visible: &[Vec<u8>],
 ) -> Result<(Vec<Entry>, Option<Index>), Error> {
     if !index.is_sparse() {
         return Ok((Vec::new(), None));
     }
-    let trees: Vec<&ObjectId> = match merge {
-        Merge::OneWay(t) => vec![t],
-        Merge::TwoWay { old, new } => vec![old, new],
-        Merge::ThreeWay { .. } => Vec::new(),
-    };
+    if !index.entries().iter().any(|e| e.mode.is_dir()) {
+        return Ok((Vec::new(), None));
+    }
     let dirs: Vec<&Entry> = index.entries().iter().filter(|e| e.mode.is_dir()).collect();
-    let whole = !trees.is_empty()
-        && dirs.iter().all(|e| {
-            let dir = e.path().strip_suffix(b"/").unwrap_or(e.path());
-            e.stage() == Stage::MERGED
-                && e.flags.skip_worktree
-                && sparse.is_some_and(|s| {
-                    s.dir_match(dir) == Some(rgit_worktree::sparse::DirMatch::Excluded)
-                })
-                && trees
-                    .iter()
-                    .all(|t| crate::objects::tree_lookup(odb, t, dir) == Some(e.id))
-        });
-    let mut rest = index.clone();
-    if !whole {
+    let is_tree = |id: &ObjectId| matches!(odb.read_raw(id), Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree);
+    let mut kept: Vec<Entry> = Vec::new();
+    let mut expand: HashSet<Vec<u8>> = HashSet::new();
+    for e in dirs {
+        let dir = e.path().strip_suffix(b"/").unwrap_or(e.path());
+        // Conflicts are written wherever they are.
+        let outside = e.stage() == Stage::MERGED
+            && !visible.iter().any(|v| v.starts_with(e.path()))
+            && e.flags.skip_worktree
+            && sparse.is_some_and(|s| {
+                s.dir_match(dir) == Some(rgit_worktree::sparse::DirMatch::Excluded)
+            });
+        // The directory the trees have at its path: the entry stays as it
+        // is when they all agree with it, and names the new tree when the
+        // new tree has another where the entry agrees with the old one
+        // (all its files stay outside the checkout either way).
+        let target = if !outside {
+            None
+        } else {
+            match merge {
+                Merge::OneWay(t) => crate::objects::tree_lookup(odb, t, dir).filter(&is_tree),
+                Merge::TwoWay { old, new } => {
+                    let o = crate::objects::tree_lookup(odb, old, dir);
+                    let n = crate::objects::tree_lookup(odb, new, dir);
+                    match (o, n) {
+                        // The index already has the new tree, or has the old
+                        // one and takes the new.
+                        (_, Some(n)) if n == e.id => Some(n),
+                        (Some(o), Some(n)) if o == e.id && is_tree(&n) => Some(n),
+                        _ => None,
+                    }
+                }
+                Merge::ThreeWay { .. } => None,
+            }
+        };
+        match target {
+            Some(id) => {
+                let mut kept_entry = e.clone();
+                kept_entry.id = id;
+                kept.push(kept_entry);
+            }
+            None => {
+                expand.insert(e.path().to_vec());
+            }
+        }
+    }
+    let mut rest = index.without_dir_entries(&|p| expand.contains(p));
+    if !expand.is_empty() {
         let mut read = |id: &ObjectId| match odb.read_raw(id) {
             Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree => Some(raw.data.to_vec()),
             _ => None,
         };
-        rest.expand_sparse(&mut read)
+        rest.expand_sparse_where(&mut read, &|p| expand.contains(p))
             .map_err(|e| Error::Io(e.to_string()))?;
         rest.set_sparse_origin(None);
-        return Ok((Vec::new(), Some(rest)));
-    }
-    let kept: Vec<Entry> = dirs.into_iter().cloned().collect();
-    for pos in (0..rest.len()).rev() {
-        if rest.entries()[pos].mode.is_dir() {
-            rest.remove_at(pos);
-        }
     }
     Ok((kept, Some(rest)))
 }
@@ -1180,8 +1246,7 @@ fn three_way(
         return Err(Error::Rejected(u.rejection));
     }
     u.apply_sparse()?;
-    let mut out = index.clone();
-    out.clear_entries();
+    let mut out = index.clone_empty();
     // Like git, a result of unpacking trees has no resolve undo records.
     out.clear_resolve_undo();
     out.set_cache_tree(None);
@@ -1447,7 +1512,7 @@ impl<'o> Unpacker<'_, 'o, '_> {
         match t {
             Some(t) => {
                 if !verify_checkout_path(t.path(), t.mode, self.opts.paths) {
-                    return Err(Error::InvalidPath(t.path().to_vec()));
+                    return Ok(self.problem(Problem::InvalidPath, t.path()));
                 }
                 self.result.push(t.clone());
                 if update {
@@ -1511,7 +1576,7 @@ impl<'o> Unpacker<'_, 'o, '_> {
             return Ok(false);
         }
         if !verify_checkout_path(t.path(), t.mode, self.opts.paths) {
-            return Err(Error::InvalidPath(t.path().to_vec()));
+            return Ok(self.problem(Problem::InvalidPath, t.path()));
         }
         let old_sub = old.filter(|o| o.mode.is_gitlink()).map(|o| o.id);
         let new_sub = t.mode.is_gitlink().then_some(t.id);
@@ -1633,6 +1698,9 @@ impl<'o> Unpacker<'_, 'o, '_> {
         let result = std::mem::take(&mut self.result);
         let mut out = Vec::with_capacity(result.len());
         let mut last_unmerged: Option<Vec<u8>> = None;
+        let mut cursor = 0;
+        let cone = sparse.dir_match(b"").is_some();
+        let mut dir_included: Option<(Vec<u8>, bool)> = None;
         for mut r in result {
             let path = r.path().to_vec();
             if r.stage() != Stage::MERGED {
@@ -1652,9 +1720,36 @@ impl<'o> Unpacker<'_, 'o, '_> {
                 out.push(r);
                 continue;
             }
-            let want_skip =
-                !sparse.includes(&path) && self.opts.visible.binary_search(&path).is_err();
-            let old = self.index.get(&path, Stage::MERGED);
+            // In cone mode only the directory decides, and the results
+            // come in path order: the answer for the last one holds.
+            let dir_end = path.iter().rposition(|&c| c == b'/').unwrap_or(0);
+            let included = match &mut dir_included {
+                Some((dir, answer)) if dir.as_slice() == &path[..dir_end] => *answer,
+                slot => {
+                    let answer = sparse.includes(&path);
+                    if cone {
+                        *slot = Some((path[..dir_end].to_vec(), answer));
+                    }
+                    answer
+                }
+            };
+            let want_skip = !included && self.opts.visible.binary_search(&path).is_err();
+            let old = {
+                // The results come in path order, as the entries do: go
+                // on from where the last one was found.
+                let ents = self.index.entries();
+                if cursor > 0 && cursor <= ents.len() && ents[cursor - 1].path() >= path.as_slice()
+                {
+                    cursor = ents.partition_point(|e| e.path() < path.as_slice());
+                }
+                while cursor < ents.len() && ents[cursor].path() < path.as_slice() {
+                    cursor += 1;
+                }
+                ents[cursor..]
+                    .iter()
+                    .take_while(|e| e.path() == path.as_slice())
+                    .find(|e| e.stage() == Stage::MERGED)
+            };
             if !update {
                 r.flags.skip_worktree = match old {
                     Some(o) => o.flags.skip_worktree,
@@ -1885,7 +1980,7 @@ impl<'o> Unpacker<'_, 'o, '_> {
             .collect();
         // With core.ignoreCase the directory also holds the entries that
         // spell it differently; they are not contiguous in the index.
-        if self.opts.paths.ignore_case {
+        if self.opts.paths.ignore_case && !self.opts.keep_folded_directory_entries {
             range.extend(index.entries().iter().filter(|e| {
                 e.path().len() > dir.len()
                     && e.path()[dir.len()] == b'/'
@@ -1929,6 +2024,12 @@ impl<'o> Unpacker<'_, 'o, '_> {
         let Some(wt) = self.wt else {
             return false;
         };
+        // The directory listing never shows a directory named `.git` (only
+        // its literal name, not `git~1`).
+        let base = dir.rsplit(|&b| b == b'/').next().unwrap_or(dir);
+        if base == b".git" || (self.opts.paths.ignore_case && base.eq_ignore_ascii_case(b".git")) {
+            return false;
+        }
         let Ok(read) = fs::read_dir(join(wt.root, dir)) else {
             return false;
         };

@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 /// `unsafe` in edition 2024); child processes get [`Context::child_env`].
 #[derive(Debug, Clone, Default)]
 pub struct Context {
+    /// Where the object database of a command that opens the repository
+    /// again and again is kept (see [`rgit_porcelain::OpenOptions::shared_objects`]).
+    pub shared_objects: Option<std::sync::Arc<rgit_porcelain::SharedObjects>>,
     /// argv[0] was `git` or `git-<cmd>`, not `rgit`.
     pub invoked_as_git: bool,
     /// Run as a dashed program (`git-<cmd>`, `rgit-<cmd>`).
@@ -115,7 +118,7 @@ impl Context {
     /// pager runs.
     pub fn child_env_with(&self, pager_started: bool) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = Vec::new();
-        let mut set = |k: &str, v: &str| env.push((k.into(), v.into()));
+        let mut set = |k: &str, v: &str| env.push((k.into(), rgit_bstr::to_os(v).into_owned()));
         if let Some(c) = self.config_parameters_env() {
             set("GIT_CONFIG_PARAMETERS", &c);
         }

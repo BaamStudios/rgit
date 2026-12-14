@@ -74,22 +74,27 @@ pub struct LockOptions {
     fsync: Option<FsyncMethod>,
 }
 
-impl Default for LockOptions {
-    fn default() -> Self {
+impl LockOptions {
+    /// Options for a lock file inside a repository: `shared` is the
+    /// repository's `core.sharedRepository` setting, which the lock file gets
+    /// right after it is created. There is no way to build options without
+    /// it; a file outside any repository (user configuration, the
+    /// credential store, a scheduler file) takes
+    /// [`outside_repository`](Self::outside_repository).
+    pub fn new(shared: SharedRepository) -> Self {
         Self {
             timeout: Timeout::Immediate,
             pid_file: false,
             follow_symlinks: true,
-            shared: SharedRepository::Umask,
+            shared,
             fsync: None,
         }
     }
-}
 
-impl LockOptions {
-    /// Same as `Default::default()`.
-    pub fn new() -> Self {
-        Self::default()
+    /// Options for a lock file that does not belong to a repository: its
+    /// permissions are what the umask gives.
+    pub fn outside_repository() -> Self {
+        Self::new(SharedRepository::Umask)
     }
 
     /// Retry while the lock exists (default: [`Timeout::Immediate`]).
@@ -110,12 +115,6 @@ impl LockOptions {
     /// `false` the symlink itself gets replaced on commit.
     pub fn follow_symlinks(mut self, follow: bool) -> Self {
         self.follow_symlinks = follow;
-        self
-    }
-
-    /// Adjust the lock file's permissions (`core.sharedRepository`).
-    pub fn shared(mut self, shared: SharedRepository) -> Self {
-        self.shared = shared;
         self
     }
 
@@ -162,6 +161,29 @@ impl LockHolder {
     }
 }
 
+/// The lock files (as named when they were taken) whose
+/// `core.sharedRepository` permission bits could not be fixed, among the
+/// lock errors in the chain of `err` and its sources. git says `error:
+/// cannot fix permission bits on <absolute lock path>` for each, before
+/// the message that reports the failure; the library cannot print, so the
+/// command line asks the error it reports.
+pub fn permission_failures(err: &(dyn std::error::Error + 'static)) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(LockError::Io {
+            lock_path,
+            permission_fix_failed: true,
+            ..
+        }) = e.downcast_ref::<LockError>()
+        {
+            found.push(lock_path.clone());
+        }
+        current = e.source();
+    }
+    found
+}
+
 /// Failure to take a lock.
 ///
 /// `Display` gives git's message without the `fatal: ` prefix, for example
@@ -192,6 +214,11 @@ pub enum LockError {
         /// The underlying error.
         #[source]
         source: io::Error,
+        /// The file was created but its `core.sharedRepository`
+        /// permissions could not be set (it is removed again).
+        /// Whether the permission bits could not be fixed
+        /// ([`permission_failures`]).
+        permission_fix_failed: bool,
     },
 }
 
@@ -230,6 +257,7 @@ pub struct LockFile {
     lock_reg: Option<Registration>,
     pid: Option<(PathBuf, Registration)>,
     fsync: Option<FsyncMethod>,
+    shared: SharedRepository,
 }
 
 impl LockFile {
@@ -265,9 +293,10 @@ impl LockFile {
                         lock_reg: Some(reg),
                         pid,
                         fsync: options.fsync,
+                        shared: options.shared,
                     });
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Err((e, _)) if e.kind() == io::ErrorKind::AlreadyExists => {
                     let wait = match (options.timeout, deadline) {
                         (Timeout::Immediate, _) => None,
                         (Timeout::Forever, _) => Some(rng.jitter(backoff)),
@@ -288,9 +317,21 @@ impl LockFile {
                         }
                     }
                 }
-                Err(source) => return Err(LockError::Io { lock_path, source }),
+                Err((source, permission_fix_failed)) => {
+                    return Err(LockError::Io {
+                        lock_path,
+                        source,
+                        permission_fix_failed,
+                    });
+                }
             }
         }
+    }
+
+    /// The `core.sharedRepository` setting this lock was taken with: files
+    /// written next to the target (a split index's shared part) take it too.
+    pub fn shared(&self) -> SharedRepository {
+        self.shared
     }
 
     /// The path that [`commit`](Self::commit) replaces (symlinks resolved).
@@ -444,7 +485,12 @@ fn resolve_symlinks(path: &Path) -> PathBuf {
     current
 }
 
-fn try_create(lock_path: &Path, shared: SharedRepository) -> io::Result<(File, Registration)> {
+/// Creates the lock file. The error carries whether it is the failed
+/// adjustment of the permissions.
+fn try_create(
+    lock_path: &Path,
+    shared: SharedRepository,
+) -> Result<(File, Registration), (io::Error, bool)> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -452,7 +498,7 @@ fn try_create(lock_path: &Path, shared: SharedRepository) -> io::Result<(File, R
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o666);
     }
-    let file = opts.open(lock_path)?;
+    let file = opts.open(lock_path).map_err(|e| (e, false))?;
     let reg = registry::register(lock_path);
     #[cfg(unix)]
     if shared != SharedRepository::Umask {
@@ -469,7 +515,7 @@ fn try_create(lock_path: &Path, shared: SharedRepository) -> io::Result<(File, R
             drop(file);
             let _ = std::fs::remove_file(lock_path);
             registry::unregister(reg);
-            return Err(e);
+            return Err((e, true));
         }
     }
     #[cfg(not(unix))]

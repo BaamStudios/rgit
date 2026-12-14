@@ -871,11 +871,15 @@ impl Checker {
             os::join_into(path, root, e.path());
             Ok(stream_blob_id_with(kind, path, buf)? != e.id)
         };
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(max_threads)
-            .min(files.len() / PER_THREAD)
-            .max(1);
+        // (Asking for the number of CPUs reads files: only when it matters.)
+        let wanted = max_threads.min(files.len() / PER_THREAD);
+        let threads = if wanted > 1 {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(wanted)
+        } else {
+            1
+        };
         // The threads get their memory from here: memory first allocated
         // on a thread costs that thread pages of its own.
         let mut results: Vec<Option<io::Result<bool>>> = (0..files.len()).map(|_| None).collect();
@@ -1161,6 +1165,12 @@ impl Preloader<'_> {
                 |rel: &[u8]| root.lstat(rel).is_ok_and(|m| m.is_some_and(|m| m.is_dir()));
             for (e, slot) in chunk.iter().zip(out) {
                 if fsmonitor && !e.mode.is_gitlink() && e.fsmonitor_valid() {
+                    continue;
+                }
+                // No work tree file is looked at for these (git's preload
+                // skips them too): the many sparse directory entries and
+                // skip-worktree files of a sparse checkout cost nothing.
+                if e.flags.skip_worktree || e.mode.is_dir() {
                     continue;
                 }
                 if !beyond_symlink(e.path(), &mut cache, is_real_dir) {

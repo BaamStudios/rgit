@@ -149,7 +149,7 @@ pub(crate) fn create_commit(
     }
     repo.odb
         .write(rgit_object::ObjectKind::Commit, &commit.serialize())
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }
 
 /// The key to sign with: `-S<key>`, `user.signingKey`, else for SSH the

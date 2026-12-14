@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use bstr::ByteSlice;
 use rgit_config::write as config_write;
 use rgit_config::{ConfigSet, EditError, SetRequest, ValuePattern};
+use rgit_fs::{LockOptions, SharedRepository};
 use rgit_hash::ObjectId;
 use rgit_refs::files::FilesStore;
 use rgit_refs::name::check_branch_name;
@@ -56,7 +57,7 @@ pub fn remotes_mapping(
     git_dir: &Path,
     full: &str,
 ) -> Result<Vec<(String, String)>> {
-    let remotes = Remotes::from_config(config).map_err(|e| Error::fatal(e.to_string()))?;
+    let remotes = Remotes::from_config(config).map_err(|e| Error::from_source(&e))?;
     let names: Vec<String> = remotes
         .names()
         .map(|n| n.to_str_lossy().into_owned())
@@ -78,6 +79,7 @@ pub fn remotes_mapping(
 /// is only warned about (the returned diagnostic).
 fn config_edit(
     path: &Path,
+    shared: SharedRepository,
     key: &str,
     value: Option<&str>,
     add: bool,
@@ -97,14 +99,14 @@ fn config_edit(
         all: false,
         comment: None,
     };
-    match config_write::set_in_file(path, &Default::default(), &req) {
+    match config_write::set_in_file(path, &LockOptions::new(shared), &req) {
         Ok(()) => Ok(None),
         Err(e) => match e.edit_error() {
             Some(EditError::NothingToUnset) => Ok(None),
             Some(err @ EditError::MultipleValues { .. }) => {
                 Ok(Some(Diagnostic::warning(err.to_string())))
             }
-            _ => Err(Error::fatal(e.to_string())),
+            _ => Err(Error::from_source(&e)),
         },
     }
 }
@@ -120,6 +122,7 @@ fn config_edit(
 /// that cannot be written.
 pub fn write_upstream(
     path: &Path,
+    shared: SharedRepository,
     branch: &str,
     remote: &str,
     merges: &[String],
@@ -130,7 +133,7 @@ pub fn write_upstream(
     }
     let mut warnings = Vec::new();
     let mut edit = |key: String, value: Option<&str>, add: bool| -> Result<()> {
-        warnings.extend(config_edit(path, &key, value, add)?);
+        warnings.extend(config_edit(path, shared, &key, value, add)?);
         Ok(())
     };
     edit(format!("branch.{branch}.remote"), Some(remote), false)?;
@@ -149,7 +152,7 @@ pub fn write_upstream(
 ///
 /// # Errors
 /// A configuration file that cannot be written.
-pub fn unset_upstream(path: &Path, branch: &str) -> Result<()> {
+pub fn unset_upstream(path: &Path, shared: SharedRepository, branch: &str) -> Result<()> {
     for var in ["remote", "merge"] {
         let key = config_key(branch, var);
         let pattern = ValuePattern::Any;
@@ -160,10 +163,10 @@ pub fn unset_upstream(path: &Path, branch: &str) -> Result<()> {
             all: true,
             comment: None,
         };
-        match config_write::set_in_file(path, &Default::default(), &req) {
+        match config_write::set_in_file(path, &LockOptions::new(shared), &req) {
             Ok(()) => {}
             Err(e) if e.exit_code() == 5 => {}
-            Err(e) => return Err(Error::fatal(e.to_string())),
+            Err(e) => return Err(Error::from_source(&e)),
         }
     }
     Ok(())
@@ -171,10 +174,10 @@ pub fn unset_upstream(path: &Path, branch: &str) -> Result<()> {
 
 /// Removes the section `branch.<branch>` from the configuration file
 /// `path`, if there is one (after deleting the branch).
-pub fn remove_config(path: &Path, branch: &str) {
+pub fn remove_config(path: &Path, shared: SharedRepository, branch: &str) {
     let _ = config_write::rename_section_in_file(
         path,
-        &Default::default(),
+        &LockOptions::new(shared),
         &config_key(branch, ""),
         None,
     );
@@ -194,6 +197,8 @@ pub struct Context<'a, O: ObjectInfo + ?Sized> {
     pub setup: &'a Setup,
     /// Its configuration.
     pub config: &'a ConfigSet,
+    /// Its `core.sharedRepository` (`Repo::shared`).
+    pub shared: SharedRepository,
     /// Its reference store.
     pub store: &'a FilesStore,
     /// The objects (peeling start points).
@@ -272,8 +277,56 @@ impl<O: ObjectInfo + ?Sized> Context<'_, O> {
         let mut tx = Transaction::new(self.store);
         tx.push(update)
             .and_then(|()| tx.commit(hooks))
-            .map_err(|e| Error::fatal(e.to_string()))
+            .map_err(|e| Error::from_source(&e))
     }
+}
+
+/// git's report when the old branch cannot be deleted after the new one
+/// was made: the reason, then `unable to delete old <ref>`, then (the
+/// branch is put back) the failure to lock it again for the rollback and
+/// the fatal `branch rename failed`. Only when a lock failed to fix its
+/// permission bits do both lock attempts fail; otherwise the first error is
+/// what is reported.
+fn rename_rollback(
+    shared: rgit_fs::SharedRepository,
+    old_ref: &str,
+    first: Error,
+    failed: &str,
+) -> Error {
+    let Some(lock_path) = first.permission_failures().first().cloned() else {
+        return first;
+    };
+    let mut diagnostics = Vec::new();
+    let (kind, earlier) = first.clone_parts();
+    diagnostics.extend(earlier);
+    let text = match &kind {
+        crate::ErrorKind::Fatal(m) => m.clone(),
+        _ => return Error::new(kind).with_diagnostics(diagnostics),
+    };
+    // The notes of the first failure come before its text.
+    let mut notes = Vec::new();
+    notes.push(Diagnostic {
+        level: rgit_messages::Level::Error,
+        text: format!("cannot fix permission bits on {}", lock_path.display()),
+        permission_path: Some(lock_path.clone()),
+    });
+    notes.push(Diagnostic::error(text));
+    notes.push(Diagnostic::error(msg::unable_to_delete_old(old_ref)));
+    let target = lock_path
+        .to_str()
+        .and_then(|p| p.strip_suffix(rgit_fs::LOCK_SUFFIX))
+        .map(std::path::PathBuf::from);
+    if let Some(target) = target {
+        if let Err(e) = rgit_fs::LockFile::acquire(&target, &rgit_fs::LockOptions::new(shared)) {
+            notes.extend(Diagnostic::permission_notes(&e));
+            notes.push(Diagnostic::error(msg::unable_to_lock_for_rollback(
+                old_ref,
+                &e.to_string(),
+            )));
+        }
+    }
+    diagnostics.extend(notes);
+    Error::fatal(failed).with_diagnostics(diagnostics)
 }
 
 /// The commit `spec` names, quietly (`None` if it names nothing).
@@ -394,7 +447,7 @@ pub fn create<O: ObjectInfo + ?Sized>(
         .map(|id| c.objects.peel_tag(&id).unwrap_or(id));
     let dwim = resolver
         .dwim_ref(&lookup)
-        .map_err(|e| Error::fatal(e.to_string()))?;
+        .map_err(|e| Error::from_source(&e))?;
     let plan = crate::tracking::plan(
         c.config,
         &c.setup.git_dir,
@@ -439,6 +492,7 @@ pub fn create<O: ObjectInfo + ?Sized>(
             c.config,
             &c.setup.git_dir,
             &c.config_path(),
+            c.shared,
             name,
             &options.auto,
         )?),
@@ -602,7 +656,7 @@ pub fn delete<O: ObjectInfo + ?Sized>(
     // As in git, no old value is expected: the hooks see the null id.
     run(RefUpdate::delete(refname.as_str(), hash, None).no_deref(true))?;
     if !remote {
-        remove_config(&c.config_path(), name);
+        remove_config(&c.config_path(), c.shared, name);
     }
     Ok(Deleted {
         id: Some(oid),
@@ -734,7 +788,7 @@ where
                 &mut hooks,
             )?;
         }
-        let problems = move_other_heads(&others, &new_ref, |_| {});
+        let problems = move_other_heads(&others, c.shared, &new_ref, |_| {});
         if !problems.is_empty() {
             return Err(Error::fatal(msg::renamed_head_not_updated(new))
                 .with_diagnostics(problems)
@@ -798,23 +852,25 @@ where
             if is_copy {
                 if old != new {
                     logs.copy(&old_ref, &new_ref)
-                        .map_err(|e| Error::fatal(e.to_string()))?;
+                        .map_err(|e| Error::from_source(&e))?;
                 }
             } else {
                 logs.rename(&old_ref, &new_ref)
-                    .map_err(|e| Error::fatal(e.to_string()))?;
+                    .map_err(|e| Error::from_source(&e))?;
             }
         }
         if !is_copy && old != new {
             // Deleting the old branch notes the change in HEAD's log when
             // HEAD is on it.
             let mut h = (c.hooks)();
-            c.run_tx(
+            if let Err(first) = c.run_tx(
                 RefUpdate::delete(old_ref.as_str(), hash, Some(oid))
                     .no_deref(true)
                     .message(message.as_str()),
                 &mut h,
-            )?;
+            ) {
+                return Err(rename_rollback(c.shared, &old_ref, first, failed()).into());
+            }
             // Its log was moved above; the delete must not take it along.
         }
         if old != new {
@@ -850,7 +906,7 @@ where
 
     if !is_copy && old != new {
         // Other worktrees on the renamed branch follow it.
-        let problems = move_other_heads(&others, &new_ref, |w| {
+        let problems = move_other_heads(&others, c.shared, &new_ref, |w| {
             let head = match &w.id {
                 Some(id) => format!("worktrees/{id}/HEAD"),
                 None => "main-worktree/HEAD".to_owned(),
@@ -871,21 +927,21 @@ where
         let r = if is_copy {
             config_write::copy_section_in_file(
                 &path,
-                &Default::default(),
+                &LockOptions::new(c.shared),
                 &old_section,
                 &new_section,
             )
         } else {
             config_write::rename_section_in_file(
                 &path,
-                &Default::default(),
+                &LockOptions::new(c.shared),
                 &old_section,
                 Some(&new_section),
             )
         };
         if let Err(e) = r {
             if !matches!(e.edit_error(), Some(EditError::NoSuchSection(_))) {
-                return Err(Error::fatal(e.to_string()).into());
+                return Err(Error::from_source(&e).into());
             }
         }
     }
@@ -897,6 +953,7 @@ where
 /// that could not be updated (empty when all moved).
 fn move_other_heads(
     others: &[Worktree],
+    shared: SharedRepository,
     new_ref: &str,
     mut done: impl FnMut(&Worktree),
 ) -> Vec<Diagnostic> {
@@ -907,7 +964,7 @@ fn move_other_heads(
         let written = match in_stack {
             Ok(true) => Ok(()),
             Err(e) => Err(e),
-            Ok(false) => rgit_fs::LockFile::acquire(&head, &rgit_fs::LockOptions::new())
+            Ok(false) => rgit_fs::LockFile::acquire(&head, &rgit_fs::LockOptions::new(shared))
                 .map_err(|e| rgit_refs::messages::cannot_lock("HEAD", e))
                 .and_then(|mut lock| {
                     lock.file_mut()

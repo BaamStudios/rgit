@@ -127,6 +127,7 @@ fn walk_untracked(
         pathspec,
         scan_excluded: ignored != IgnoredMode::No,
         ignore_case,
+        typed_folds: true,
         trace: false,
     }
     .walk();
@@ -408,7 +409,7 @@ const F_SHORT: i32 = 2;
 const F_PORCELAIN: i32 = 3;
 
 fn config_bool(repo: &Repo, key: &str) -> Result<Option<bool>, Die> {
-    repo.config.bool(key).map_err(|e| Die::Fatal(e.to_string()))
+    repo.config.bool(key).map_err(|e| Die::from_error(&e))
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -498,6 +499,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Some(v) => return Err(Die::Fatal(msg::unsupported_porcelain(v))),
     };
 
+    crate::memstat::mark("status: start");
     let mut repo = Repo::open(ctx, Mode::RequiredQuiet)?;
     repo.read_grafts();
     let advisor = ctx.advisor(&repo.config)?;
@@ -585,15 +587,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         },
     };
 
+    crate::memstat::mark("status: config done");
     let work_tree = repo.work_tree()?;
     let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    crate::memstat::mark("status: revs ready");
     let info = branch_info(&mut repo, &revs, count)?;
+    crate::memstat::mark("status: branch info");
     let mut base_tree = ObjectId::empty_tree(repo.hash);
     if let Some(h) = info.head {
         base_tree = repo
             .peel_to(h, ObjectKind::Tree)
             .ok_or_else(|| Die::Fatal(crate::messages::ls_tree::NOT_A_TREE.to_string()))?;
     }
+    crate::memstat::mark("status: base tree");
     let root = work_tree.as_os_str().as_encoded_bytes().to_vec();
     let opts = ParseOptions {
         prefix: repo.prefix(),
@@ -602,7 +608,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         implicit_base: rgit_pathspec::ImplicitBase::Top,
         ..Default::default()
     };
-    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::from_error(&e))?;
     let pathspec = crate::diff::without_index_gitlink_slashes(&repo, pathspec);
     let attr_tree = crate::attributes::PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
     let stash_count = if show_stash { stash_entries(&mut repo) } else { 0 };
@@ -618,6 +624,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         None
     };
+    crate::memstat::mark("status: before index");
     let (mut index, index_mtime) = repo.read_index_sparse()?;
     // Sparse directory entries stay when they hold what HEAD has there:
     // nothing below them is staged, and their files are not in the work
@@ -627,6 +634,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         crate::sparse_index::expand_unless_same(&repo, &mut index, Some(base_tree))?;
     }
+    crate::memstat::mark("status: index read");
     let checker = repo.checker(index_mtime)?;
     let ignored_mode = match ignored.borrow().as_deref() {
         None | Some("no") => Ok(IgnoredMode::No),
@@ -646,6 +654,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None => None,
     };
     // The untracked cache serves the plain listing in the configured mode.
+    crate::memstat::mark("status: excludes ready");
     let original_uc = index.untracked_cache().cloned();
     let mut cache = None;
     if walk_mode == Some(IgnoredMode::No)
@@ -673,18 +682,22 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let walk_pathspec = (!pathspec.is_empty() && attr_tree.is_none()).then_some(&pathspec);
     // On an unborn branch everything in the index is new.
     let unborn = info.head.is_none();
+    crate::memstat::mark("status: before walk");
     let (metas, statuses, heads, walked) = std::thread::scope(|s| {
         let index = &index;
         let work_tree = &work_tree;
+        let fold_names = repo.ignore_case();
         let walker = walk_mode.zip(excludes).map(|(ignored, mut excludes)| {
             let cache = cache.take();
             s.spawn(move || {
                 let started = std::time::Instant::now();
                 let (lists, cache) = match cache {
                     Some((mut uc, files)) => {
+                        let names = fold_names.then(|| rgit_index::NameHash::new(index));
                         let mut w = crate::untracked_cache::CachedWalk {
                             root: work_tree,
                             index,
+                            names: names.as_ref(),
                             excludes: &mut excludes,
                             all: mode == Untracked::All,
                             stats: Default::default(),
@@ -730,6 +743,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         });
         (metas, statuses, heads, walked)
     });
+    crate::memstat::mark("status: walked");
     // Like git, status refreshes the stat data of the index and writes it
     // back when that changed something or when entries are racily clean.
     let (walked, cached) = match walked {
@@ -795,6 +809,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let _ = crate::switch_branch::write_index(&repo, &index, lock);
         }
     }
+    crate::memstat::mark("status: index written");
     let index = index;
     let mut heads = heads?;
     heads.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -1202,7 +1217,7 @@ fn worktree_renames(
             }
         };
         let oid = rgit_hash::hash_object(repo.hash, "blob", &data)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(Some((oid, data)))
     };
     rgit_porcelain::status::renames::worktree(changes, core, |id| blob_data(repo, id), read)
@@ -1456,7 +1471,7 @@ fn conflict_label(code: &str) -> &'static str {
 /// `core.sparseCheckout`: the line about the sparse checkout, with 100
 /// minus the share of skip-worktree entries (rounded down), or without a
 /// number for a sparse index.
-fn sparse_percent(repo: &Repo, index: &rgit_index::Index) -> Option<String> {
+pub(crate) fn sparse_percent(repo: &Repo, index: &rgit_index::Index) -> Option<String> {
     if !crate::sparse::enabled(&repo.config) || index.is_empty() {
         return None;
     }
@@ -1885,7 +1900,7 @@ fn check_worktree_with(
                 c.sub = Some(st);
             }
             None => {
-                if repository::submodule_head(&dir, repo.hash).is_some_and(|h| h != e.id) {
+                if repository::submodule_head_or_other(&dir, repo.hash).is_some_and(|h| h != e.id) {
                     c.wt = b'M';
                 }
             }

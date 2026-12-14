@@ -103,7 +103,7 @@ pub fn pathspec(ctx: &Context, repo: &Repo, args: &[String]) -> Result<Pathspec,
         implicit_base: rgit_pathspec::ImplicitBase::Top,
         ..Default::default()
     };
-    let ps = Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let ps = Pathspec::parse(args, &opts).map_err(|e| Die::from_error(&e))?;
     Ok(without_index_gitlink_slashes(repo, ps))
 }
 
@@ -254,7 +254,7 @@ pub fn attr_split(
         None => Ok((pathspec, None)),
         Some(tree) => {
             let all = Pathspec::parse(Vec::<String>::new(), &ParseOptions::default())
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             Ok((all, Some(AttrFilter { pathspec, tree })))
         }
     }

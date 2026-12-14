@@ -38,10 +38,17 @@ sockets, file modes) are compiled with `#[cfg(unix)]` and do not exist on
 Windows.
 
 The conformance suite (git's own test scripts, `rgit-conformance`) runs on
-Linux only so far. The file-system scripts (`t0050`, `t6419`, `t7062`) need a
-case-insensitive file system; on Linux they can be run on a `casefold` tmpfs
-(see below). Running the suite on macOS and Windows runners with a recorded
-baseline is issue #684.
+Linux, macOS and Windows: the workflow `.github/workflows/conformance.yml` has
+the jobs `conformance-macos` and `conformance-windows` next to the Linux ones
+(#684). Each platform has its own baseline in rgit-conformance
+(`baseline-macos.txt`, `baseline-windows.txt`; README there, "Platform
+baselines"). Until a platform's baseline file exists the job only records one
+(artifact `conformance-results-<platform>`: the baseline and a `STATUS-<platform>.md`),
+without gating; once the file is committed, a case that passed and fails
+again fails the job. The file-system scripts (`t0050`, `t6419`, `t7062`,
+`t3910`) see their prerequisites (`CASE_INSENSITIVE_FS`, `UTF8_NFD_TO_NFC`,
+`MINGW`) true on those runners. On Linux they can be run on a `casefold`
+tmpfs (see below).
 
 ## File-system differences and the settings that describe them
 
@@ -51,7 +58,7 @@ rgit reads the same `core.*` settings as git (git-config(1)). `git init` and
 | Setting | Meaning | Default / probe | State in rgit |
 |---|---|---|---|
 | `core.ignoreCase` | names that differ only in case are one file | probed at `init` (`true` on APFS/HFS+, NTFS, FAT) | probe; case-insensitive index lookups in `add`, `status`, `ls-files -o`, `clean`, `mv`, checkout/merge/reset (untracked-file checks), collision warning of `clone` |
-| `core.precomposeUnicode` | macOS only: file names read from disk and from the command line are converted from decomposed (NFD) to precomposed (NFC) form | probed at `init` on macOS | probe; work tree walks (`add`, `status`, `ls-files -o`, `grep`, checkout checks), command-line arguments and the repository's own directories. Ignored on other platforms, as in git |
+| `core.precomposeUnicode` | macOS only: file names read from disk and from the command line are converted from decomposed (NFD) to precomposed (NFC) form | probed at `init` on macOS | probe; work tree walks (`add`, `status`, `ls-files -o`/`-k`, `clean`, `grep`, `sparse-checkout`, `diff --no-index`, checkout checks), command-line arguments and the repository's own directories (`rev-parse --show-prefix`/`--show-toplevel`). Ref and worktree names are not read back converted: rgit writes them from precomposed arguments, and APFS keeps the form it was given. Ignored on other platforms, as in git |
 | `core.protectNTFS` | refuse paths NTFS treats as `.git` (`git~1`, `.git.`, `.git ` , `.git::$INDEX_ALLOCATION`, backslash-separated) and symbolic links it treats as `.gitmodules` | `true` on every platform | every index writer (`add`, `update-index`, `mv`, `reset`, `apply`, ...), checkout paths and tree checks (`fsck`) |
 | `core.protectHFS` | refuse `.git` with code points HFS+ ignores (zero-width joiners, direction marks, ...) | `true` on macOS | as `core.protectNTFS` |
 | `core.symlinks` | `false`: symbolic links are checked out as small text files | probed at `init` (`false` on Windows without the privilege) | probe and checkout |
@@ -91,9 +98,9 @@ done have their own issues:
 | Issue | Area |
 |---|---|
 | #679 | the test targets that fail on the Windows runner (`ci/platform/windows.txt`) |
-| #681 | path handling: drive letters, UNC paths, backslashes on the command line, `\\?\` prefixes, reserved device names |
+| #681 | path handling (done: drive letters, UNC paths, backslashes, `\\?\` prefixes, reserved device names, `core.longpaths`; the differential tests are `windows_paths.rs`, `windows_longpaths.rs`, `protect_paths.rs`) |
 | #682 | process handling (done, see below) |
-| #683 | file modes, symbolic links without the privilege to create them, stat data and time stamp resolution |
+| #683 | file modes, symbolic links, stat data (done; the symbolic link and hard link cases of the differential tests run on Windows when the process may create links, `rgit_difftest::symlinks_supported`) |
 | #684 | the conformance suite on macOS and Windows runners |
 
 Process handling on Windows follows Git for Windows:
@@ -140,7 +147,10 @@ the slashes into backslashes. Its messages are pkt-line headers and payloads
 sent as separate pipe messages (message-mode pipe). macOS has no daemon yet.
 
 macOS: #680 lists the test targets that fail on the macOS runner
-(`ci/platform/macos.txt`). Remaining `core.ignoreCase` cases are in #685.
+(`ci/platform/macos.txt`). The `core.ignoreCase` cases of #685 (refs, literal pathspec prefixes, grep,
+untracked cache, collisions, sparse patterns, merge) are covered by
+`crates/rgit-cli/tests/ignorecase.rs`; run it on the casefold tmpfs above to
+see the cases that need a folding file system.
 
 ## Starting programs: one place for the platform rules
 

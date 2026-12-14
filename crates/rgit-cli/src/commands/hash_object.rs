@@ -103,7 +103,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         } else {
             rgit_convert::Options::QUIET
         };
-        c.to_git(at.as_bytes(), data, opts)
+        c.to_git(&crate::argv::bytes(at), data, opts)
     };
 
     // Regular files above core.bigFileThreshold without a conversion are
@@ -115,16 +115,16 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if kind != ObjectKind::Blob {
             return Ok(None);
         }
-        let Ok(meta) = std::fs::metadata(file) else {
+        let Ok(meta) = std::fs::metadata(&*crate::argv::path(file)) else {
             return Ok(None);
         };
         if !meta.is_file() || meta.len() <= threshold {
             return Ok(None);
         }
-        if conv.as_ref().is_some_and(|c| c.converts(at.as_bytes())) {
+        if conv.as_ref().is_some_and(|c| c.converts(&crate::argv::bytes(at))) {
             return Ok(None);
         }
-        let path = std::path::Path::new(file);
+        let path = &*crate::argv::path(file);
         let result = match (&repo, write.get()) {
             (Some(r), true) => crate::large::blob_from_file(&r.odb, r.hash, path, meta.len(), true),
             _ => crate::large::blob_from_file_unstored(hasher.hash, path, meta.len()),
@@ -144,8 +144,67 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     };
 
+    // Standard input that is a regular file above the threshold is
+    // streamed like a file argument.
+    let stdin_streamed = || -> Result<Option<rgit_hash::ObjectId>, Die> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            if kind != ObjectKind::Blob {
+                return Ok(None);
+            }
+            if let Some(at) = path.as_deref() {
+                if conv.as_ref().is_some_and(|c| c.converts(at.as_bytes())) {
+                    return Ok(None);
+                }
+            }
+            let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else {
+                return Ok(None);
+            };
+            let mut file = std::fs::File::from(fd);
+            let Ok(meta) = file.metadata() else {
+                return Ok(None);
+            };
+            // The size is the whole file, wherever standard input stands
+            // in it (a short read is then an error, as in git).
+            let size = meta.len();
+            if !meta.is_file() || size <= threshold {
+                return Ok(None);
+            }
+            let hash = repo.as_ref().map_or(HashKind::Sha1, |r| r.hash);
+            let result = match (&repo, write.get()) {
+                (Some(r), true) => {
+                    crate::large::blob_from_reader(&r.odb, hash, &mut file, size, true)
+                }
+                _ => crate::large::blob_from_reader_unstored(hash, &mut file, size),
+            };
+            match result {
+                Ok(id) => Ok(Some(id)),
+                Err(crate::large::FileError::Read(e))
+                    if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    Err(Die::Fatal(msg::unable_to_hash("(null)")))
+                }
+                Err(crate::large::FileError::Read(e)) => Err(Die::Fatal(
+                    msg::could_not_read_from_stdin(&crate::global::strerror(&e)),
+                )),
+                Err(crate::large::FileError::Odb(e)) => {
+                    for line in e.git_lines() {
+                        eprintln!("error: {line}");
+                    }
+                    Err(Die::Fatal(msg::unable_to_add_to_database(None)))
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        Ok(None)
+    };
+
     let mut out = rgit_fs::stdio::stdout().lock();
     if stdin.get() > 0 {
+        if let Some(oid) = stdin_streamed()? {
+            let _ = writeln!(out, "{oid}");
+        } else {
         let mut data = Vec::new();
         std::io::stdin()
             .lock()
@@ -154,6 +213,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let data = filter(path.as_deref(), data)?;
         let oid = hasher.hash(&data, path.as_deref())?;
         let _ = writeln!(out, "{oid}");
+        }
     }
     for a in &args {
         let file = prefixed(&prefix, a);
@@ -181,7 +241,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 line
             };
             // git does not apply the prefix to these paths.
-            let file = String::from_utf8_lossy(&name).into_owned();
+            let file = rgit_bstr::from_vec(name);
             if let Some(oid) = streamed(&file, &file)? {
                 let _ = writeln!(out, "{oid}");
                 let _ = out.flush();
@@ -200,7 +260,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// A path given on the command line, relative to where the command was
 /// started.
 fn prefixed(prefix: &str, path: &str) -> String {
-    if prefix.is_empty() || rgit_fs::path::is_absolute(std::path::Path::new(path)) {
+    if prefix.is_empty() || rgit_fs::path::is_absolute(crate::argv::path(path)) {
         path.to_string()
     } else {
         format!("{prefix}{path}")
@@ -211,7 +271,8 @@ fn read_file(path: &str) -> Result<Vec<u8>, Die> {
     if rgit_fs::path::is_null_device(path) {
         return Ok(Vec::new());
     }
-    let meta = std::fs::metadata(path).map_err(|e| {
+    let os_path = crate::argv::path(path);
+    let meta = std::fs::metadata(&os_path).map_err(|e| {
         Die::Fatal(msg::could_not_open_for_reading(
             path,
             &crate::global::strerror(&e),
@@ -221,7 +282,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, Die> {
     if meta.is_dir() {
         return Err(Die::Fatal(msg::unable_to_hash(path)));
     }
-    std::fs::read(path).map_err(|e| {
+    std::fs::read(&os_path).map_err(|e| {
         Die::Fatal(msg::could_not_open_for_reading(
             path,
             &crate::global::strerror(&e),
@@ -252,7 +313,7 @@ impl Hasher<'_> {
                 Die::Fatal(msg::unable_to_add_to_database(source))
             }),
             _ => rgit_hash::hash_object(self.hash, self.kind.name(), data)
-                .map_err(|e| Die::Fatal(e.to_string())),
+                .map_err(|e| Die::from_error(&e)),
         }
     }
 }
@@ -263,7 +324,7 @@ impl Hasher<'_> {
 fn passes_fsck(kind: ObjectKind, hash: HashKind, data: &[u8]) -> bool {
     let mut failed = false;
     let mut extra_header = None;
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     fsck::check_object(kind, hash, data, &fsck::Options::default(), &mut |f| {
         let ignored = f.id.default_severity() == Severity::Ignore;
         if f.id == MsgId::ExtraHeaderEntry {

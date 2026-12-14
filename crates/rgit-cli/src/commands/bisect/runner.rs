@@ -18,7 +18,7 @@ fn run_shell(b: &Bisect<'_>, command: &str) -> Result<i32, Die> {
         .envs(b.ctx.child_env())
         .current_dir(b.work_dir())
         .status()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(status.code().unwrap_or(-1))
 }
 

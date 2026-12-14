@@ -65,7 +65,7 @@ pub fn suggest(
             let d = if is_common(c) && c.starts_with(typed) {
                 0
             } else {
-                distance(typed.as_bytes(), c.as_bytes()) + 1
+                distance(&rgit_bstr::to_bytes(typed), c.as_bytes()) + 1
             };
             (d, c)
         })
@@ -115,7 +115,7 @@ pub fn mode(config: &rgit_config::ConfigSet) -> Result<Mode, Die> {
     }
     let n = entry
         .int(rgit_config::IntWidth::I32)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     Ok(match n {
         0 => Mode::Show,
         n if n == 1 || n < 0 => Mode::Immediate,
@@ -155,7 +155,7 @@ pub fn unknown(
     let found = suggest(typed, &candidates(ctx, early), cmdlist::is_common);
     if found.len() == 1 && mode != Mode::Show {
         let assumed = &found[0];
-        let mut err = std::io::stderr();
+        let mut err = crate::argv::stderr();
         match mode {
             Mode::Prompt => {
                 if !(std::io::stdin().is_terminal() && err.is_terminal()) {

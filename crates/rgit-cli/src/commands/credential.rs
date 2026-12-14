@@ -63,11 +63,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 }
 
 fn fatal(e: rgit_transport::Error) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 fn io_die(e: io::Error) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// The full configuration (system, global, repository if there is one,
@@ -108,7 +108,7 @@ fn load_config(ctx: &Context, env: &SystemEnv) -> Result<ConfigSet, Die> {
         &mut set,
     );
     if let Err(e) = result {
-        let mut err = io::stderr();
+        let mut err = crate::argv::stderr();
         for (level, msg) in e.report() {
             let _ = writeln!(err, "{} {msg}", level.prefix());
         }

@@ -535,8 +535,8 @@ fn empty_pack() {
     assert!(index_in(target.path(), HashKind::Sha1, &pack, "empty").is_empty());
 }
 
-/// The pack order: commits newest first with their tags, then trees, then
-/// blobs.
+/// The pack order: commits newest first (the tagged one and the tags after
+/// the leading run), then the trees and blobs in list order.
 #[test]
 fn order_groups_types() {
     if !have_git() {
@@ -556,18 +556,29 @@ fn order_groups_types() {
     let ordered = pack_order(&listed, &tag_targets(&source, &listed));
     let kinds: Vec<&str> = ordered.iter().map(|o| o.kind.name()).collect();
     let first_tree = kinds.iter().position(|k| *k == "tree").unwrap();
-    let first_blob = kinds.iter().position(|k| *k == "blob").unwrap();
     assert!(
         kinds[..first_tree]
             .iter()
             .all(|k| *k == "commit" || *k == "tag")
     );
-    assert!(kinds[first_tree..first_blob].iter().all(|k| *k == "tree"));
-    assert!(kinds[first_blob..].iter().all(|k| *k == "blob"));
-    // v1 points at main~2: the commit comes first, then both tags.
+    // The trees and blobs follow in list order; the write order (see
+    // `write_order`) puts the trees first.
+    assert!(
+        kinds[first_tree..]
+            .iter()
+            .all(|k| *k == "tree" || *k == "blob")
+    );
+    // v1 points at main~2: the commits up to it come first (the leading
+    // run), then the tagged commit, then each tag with the tags it points to.
+    let at = |name: &str| {
+        ordered
+            .iter()
+            .position(|o| o.id == repo.resolve(name))
+            .unwrap()
+    };
+    assert!(at("main~2") < at("v1"));
+    assert!(at("v1-again") < at("v1"));
     assert_eq!(ordered[0].id, repo.resolve("main~2"));
-    assert_eq!(ordered[1].id, repo.resolve("v1"));
-    assert_eq!(ordered[2].id, repo.resolve("v1-again"));
 }
 
 /// The aggressive edge (`--objects-edge-aggressive`) holds the tree of an

@@ -359,7 +359,7 @@ impl FilesReflog {
             return self.reftable(|l| l.write_entries(name, entries));
         }
         let path = self.path(name);
-        let opts = rgit_fs::LockOptions::default().shared(self.shared);
+        let opts = rgit_fs::LockOptions::new(self.shared);
         let mut lock = rgit_fs::LockFile::acquire(&path, &opts).map_err(io::Error::other)?;
         let mut content = Vec::new();
         for e in entries {

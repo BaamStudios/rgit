@@ -433,6 +433,10 @@ impl engine::TodoSteps for RebaseRun<'_> {
         // was about to apply in REBASE_HEAD.
         let path = self.dir.join("git-rebase-todo");
         engine::write_state_text(&path, &todo.text()).map_err(|e| Error::io(&path, e))?;
+        self.repo
+            .shared()
+            .apply(&path)
+            .map_err(|e| Error::io(&path, e))?;
         if let Some(item) = todo.peek()
             && let Some(c) = item.commit
             && (item.cmd.picks() || item.cmd == Cmd::Merge)
@@ -448,6 +452,10 @@ impl engine::TodoSteps for RebaseRun<'_> {
                 let path = self.dir.join("author-script");
                 std::fs::write(&path, rgit_porcelain::sequencer::author_script(&a))
                     .map_err(|e| Error::io(&path, e))?;
+                self.repo
+                    .shared()
+                    .apply(&path)
+                    .map_err(|e| Error::io(&path, e))?;
             }
         }
         Err(self.refused.take().unwrap_or_else(|| {
@@ -462,6 +470,10 @@ impl engine::TodoSteps for RebaseRun<'_> {
 
 impl StepHost for RebaseRun<'_> {
     type Error = Error;
+
+    fn shared(&self) -> rgit_fs::SharedRepository {
+        self.repo.shared()
+    }
 
     fn prepare_message(&mut self, message: Vec<u8>, comment: &str) -> Result<Vec<u8>> {
         let Some(mut hooks) = self.hooks()? else {

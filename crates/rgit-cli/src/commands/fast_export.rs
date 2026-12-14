@@ -95,11 +95,14 @@ impl Anonymizer {
 
     fn refname(&mut self, name: &str) -> String {
         let b = name.as_bytes();
-        // `refs/<kind>/` stays as it is.
+        // `refs/heads/`, `refs/tags/` and `refs/remotes/` stay as they
+        // are; for any other `refs/` only that part does.
         let (keep, rest) = match b.strip_prefix(b"refs/") {
             Some(r) => match r.iter().position(|&c| c == b'/') {
-                Some(i) => (&b[..5 + i + 1], &r[i + 1..]),
-                None => (&b[..0], b),
+                Some(i) if matches!(&r[..i], b"heads" | b"tags" | b"remotes") => {
+                    (&b[..5 + i + 1], &r[i + 1..])
+                }
+                _ => (&b[..5], r),
             },
             None => (&b[..0], b),
         };
@@ -404,7 +407,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut specs = Vec::new();
     for s in refspecs.borrow().iter() {
         let spec = rgit_remote::refspec::Refspec::parse_with_hash(
-            s.as_bytes(),
+            crate::argv::bytes(s),
             rgit_remote::refspec::Direction::Push,
             hash,
         )
@@ -479,7 +482,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
 impl Exporter {
     fn import_marks(&mut self, file: &str, if_exists: bool) -> Result<(), Die> {
-        let text = match std::fs::read(file) {
+        let text = match std::fs::read(&*crate::argv::path(file)) {
             Ok(t) => t,
             Err(e) if if_exists && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => {
@@ -554,7 +557,7 @@ impl Exporter {
         for (m, o) in list {
             out.extend_from_slice(format!(":{m} {o}\n").as_bytes());
         }
-        std::fs::write(file, out)
+        std::fs::write(&*crate::argv::path(file), out)
             .map_err(|e| Die::Fatal(msg::unable_to_write(file, &crate::global::strerror(&e))))
     }
 
@@ -1101,7 +1104,11 @@ impl Exporter {
                 None => oid.to_hex(),
             }
         } else if self.no_data {
-            oid.to_hex()
+            // The ids of blobs and gitlinks are numbered in one sequence.
+            match &mut self.anon {
+                Some(a) => a.gitlink(oid).to_hex(),
+                None => oid.to_hex(),
+            }
         } else {
             match self.marks.get(oid) {
                 Some(m) => format!(":{m}"),

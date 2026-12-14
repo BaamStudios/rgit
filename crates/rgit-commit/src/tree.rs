@@ -244,11 +244,15 @@ fn prefetch(odb: &ObjectDatabase, items: &[Item<'_>], wanted: &[usize]) -> Vec<b
     // Below this many lookups threads do not pay off.
     const PER_THREAD: usize = 1024;
     let mut present = vec![false; items.len()];
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(8)
-        .min(wanted.len() / PER_THREAD)
-        .max(1);
+    // (Asking for the number of CPUs reads files: only when it matters.)
+    let wanted_threads = 8.min(wanted.len() / PER_THREAD);
+    let threads = if wanted_threads > 1 {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(wanted_threads)
+    } else {
+        1
+    };
     if threads == 1 {
         for &p in wanted {
             present[p] = odb.contains(&items[p].2);

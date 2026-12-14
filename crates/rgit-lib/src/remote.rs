@@ -1070,7 +1070,7 @@ impl Repository {
         let editor = self.config_mut(ConfigScope::Local)?;
         rgit_config::write::rename_section_in_file(
             editor.file(),
-            &rgit_fs::LockOptions::default(),
+            &rgit_fs::LockOptions::new(self.repo.shared()),
             format!("remote.{old}").as_bytes(),
             Some(format!("remote.{new}").as_bytes()),
         )
@@ -1326,8 +1326,12 @@ impl Repository {
             message: e,
         };
         let parse = |s: &str| {
-            rgit_remote::Refspec::parse_with_hash(s.as_bytes(), rgit_remote::Direction::Push, hash)
-                .map_err(|e| invalid_spec(s, e.to_string()))
+            rgit_remote::Refspec::parse_with_hash(
+                rgit_bstr::to_bytes(s),
+                rgit_remote::Direction::Push,
+                hash,
+            )
+            .map_err(|e| invalid_spec(s, e.to_string()))
         };
         let mut specs = RefspecSet::default();
         for s in &options.refspecs {

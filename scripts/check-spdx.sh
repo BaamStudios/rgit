@@ -4,7 +4,8 @@
 # License guard (issue #84): every tracked source file states its license.
 #
 #   - every *.rs file under crates/ starts with `// SPDX-License-Identifier: MIT`
-#   - every file under scripts/ carries `# SPDX-License-Identifier: MIT` on its
+#   - every file under scripts/ carries `# SPDX-License-Identifier: MIT` (Rust
+#     files: `// SPDX-License-Identifier: MIT`) on its
 #     first line, or on its second line after a `#!` shebang
 #   - no tracked file declares a GPL SPDX identifier (GPL-derived material lives
 #     only in the separate rgit-conformance repository)
@@ -30,6 +31,10 @@ while IFS= read -r -d '' f; do
     first=$(sed -n 1p -- "$f" | tr -d '\r')
     second=$(sed -n 2p -- "$f" | tr -d '\r')
     if [[ "$first" == "$sh_header" ]]; then
+        continue
+    fi
+    # Rust helpers under scripts/ use the Rust comment form.
+    if [[ "$f" == *.rs && "$first" == "$rs_header" ]]; then
         continue
     fi
     if [[ "$first" == '#!'* && "$second" == "$sh_header" ]]; then

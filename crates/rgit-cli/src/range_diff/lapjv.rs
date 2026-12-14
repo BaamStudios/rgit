@@ -1,226 +1,231 @@
 // SPDX-License-Identifier: MIT
-//! Minimum-cost assignment for `range-diff`: the shortest augmenting path
-//! algorithm of R. Jonker and A. Volgenant, "A shortest augmenting path
+//! Minimum-cost assignment for `range-diff`, after the shortest augmenting
+//! path method of R. Jonker and A. Volgenant, "A shortest augmenting path
 //! algorithm for dense and sparse linear assignment problems", Computing
 //! 38 (1987), 325-340, <https://doi.org/10.1007/BF02278710>, written from
-//! the description and pseudocode in the paper. A permissively licensed
-//! (BSD-2-Clause) implementation of the same published method is
-//! `lap` (<https://github.com/gatagat/lap>); no code was taken from it or
-//! from anywhere else.
+//! the description in the paper. A permissively licensed (BSD-2-Clause)
+//! implementation of the same published method is `lap`
+//! (<https://github.com/gatagat/lap>); no code was taken from it or from
+//! anywhere else.
 //!
-//! The method works in four phases:
+//! The solver keeps one dual price per column and works in four steps:
 //!
-//! 1. Column reduction: every column's dual value `v[j]` becomes the cost
-//!    of its cheapest row, and the column is assigned to that row if the
-//!    row is still free.
-//! 2. Reduction transfer: a row that got exactly one column lowers that
-//!    column's dual value by the reduced cost of its second best column.
-//! 3. Augmenting row reduction (two rounds): a free row takes its best
-//!    column, evicting the previous owner, and lowers that column's dual
-//!    value by the gap between its best and second best reduced cost.
-//! 4. Augmentation: each remaining free row is assigned along a shortest
-//!    alternating path (a Dijkstra-like search on reduced costs), and the
-//!    dual values are updated so the reduced costs stay non-negative.
+//! 1. every column is priced at its cheapest entry and given to the first
+//!    row holding that entry, scanning the columns from the last to the
+//!    first;
+//! 2. a row that got exactly one column lowers that column's price by its
+//!    slack to the second best column;
+//! 3. free rows take their best column in two rounds, evicting the
+//!    previous owner and lowering the price by the gap to the second best;
+//! 4. each row still free gets a shortest alternating path, searched like
+//!    Dijkstra on the reduced costs, and the prices of the columns left
+//!    behind are adjusted.
 //!
-//! The phases and their scan orders (column reduction from the last
-//! column to the first, rows and columns in index order elsewhere) are
-//! kept exactly as published, because the order in which they look at
-//! rows and columns decides which of several equally cheap assignments
-//! is found, and `range-diff` must pair commits with tied costs the same
-//! way git does. Following the published phase structure is also why
-//! parts of this file resemble other implementations of the algorithm.
+//! Several assignments can be equally cheap and `range-diff` has to pick
+//! the one git picks. What decides it is, besides the order in which the
+//! steps scan rows and columns, that in step 3 the later of two equally
+//! good columns is the best one, and that the search of step 4 takes the
+//! lowest column index among the nearest columns, preferring a free
+//! column. Both were fixed by observing git (see the generated-series
+//! test), together with the caller handing over the transposed matrix.
 
-/// Solves the square assignment problem for `cost` (`n * n` entries, row
-/// `i` at `cost[i * n..]`). Returns the column of every row.
-///
-/// The scans over `col[up..]` keep the bounds they started with while
-/// `up` grows, as in the paper; rows and columns are indices into
-/// several arrays at once.
-#[allow(clippy::mut_range_bound, clippy::needless_range_loop)]
-pub fn assign(n: usize, cost: &[i64]) -> Vec<usize> {
-    assert_eq!(cost.len(), n * n);
-    if n == 0 {
-        return Vec::new();
-    }
-    if n == 1 {
-        return vec![0];
-    }
-    let c = |i: usize, j: usize| cost[i * n + j];
-    // `x[i]`: the column of row `i`; `y[j]`: the row of column `j`.
-    let mut x: Vec<Option<usize>> = vec![None; n];
-    let mut y: Vec<Option<usize>> = vec![None; n];
-    // Rows that got more than one column in the column reduction.
-    let mut taken_twice = vec![false; n];
-    let mut v = vec![0i64; n];
+/// A reduced cost no real entry reaches.
+const NONE: i64 = i64::MAX;
 
-    // Column reduction, last column first: every column goes to its
-    // cheapest row (the first one on ties) unless that row has one.
-    for j in (0..n).rev() {
-        let mut imin = 0;
-        let mut min = c(0, j);
-        for i in 1..n {
-            if c(i, j) < min {
-                min = c(i, j);
-                imin = i;
-            }
-        }
-        v[j] = min;
-        if x[imin].is_none() {
-            x[imin] = Some(j);
-            y[j] = Some(imin);
-        } else {
-            taken_twice[imin] = true;
-            y[j] = None;
-        }
-    }
+/// The best and second best reduced cost of one row, with their columns.
+struct BestTwo {
+    first: (i64, usize),
+    second: (i64, usize),
+}
 
-    // Reduction transfer: rows with exactly one column pass the slack to
-    // their second best column on to the price of their column.
-    let mut free: Vec<usize> = Vec::with_capacity(n);
-    for i in 0..n {
-        match x[i] {
-            None => free.push(i),
-            Some(_) if taken_twice[i] => taken_twice[i] = false,
-            Some(j1) => {
-                let mut min = i64::MAX;
-                for j in 0..n {
-                    if j != j1 && c(i, j) - v[j] < min {
-                        min = c(i, j) - v[j];
-                    }
-                }
-                v[j1] -= min;
-            }
-        }
-    }
-
-    // Augmenting row reduction, two rounds.
-    for _ in 0..2 {
-        let pending = std::mem::take(&mut free);
-        let mut queue = pending;
-        let mut k = 0;
-        while k < queue.len() {
-            let i = queue[k];
-            k += 1;
-            let mut u1 = c(i, 0) - v[0];
-            let mut j1 = 0;
-            let mut u2 = i64::MAX;
-            let mut j2 = 0;
-            for j in 1..n {
-                let h = c(i, j) - v[j];
-                if h < u2 {
-                    if h >= u1 {
-                        u2 = h;
-                        j2 = j;
-                    } else {
-                        u2 = u1;
-                        u1 = h;
-                        j2 = j1;
-                        j1 = j;
-                    }
-                }
-            }
-            let mut i0 = y[j1];
-            if u1 < u2 {
-                v[j1] -= u2 - u1;
-            } else if i0.is_some() {
-                j1 = j2;
-                i0 = y[j1];
-            }
-            x[i] = Some(j1);
-            y[j1] = Some(i);
-            if let Some(i0) = i0 {
-                x[i0] = None;
-                if u1 < u2 {
-                    // The displaced row is reduced right away.
-                    k -= 1;
-                    queue[k] = i0;
+impl BestTwo {
+    /// Scans the reduced costs; of equal costs the later column is better.
+    fn of(reduced: impl Iterator<Item = i64>) -> BestTwo {
+        let mut best = BestTwo {
+            first: (NONE, 0),
+            second: (NONE, 0),
+        };
+        for (col, cost) in reduced.enumerate() {
+            if col == 0 {
+                best.first = (cost, 0);
+            } else if cost < best.second.0 {
+                if cost > best.first.0 {
+                    best.second = (cost, col);
                 } else {
-                    free.push(i0);
+                    best.second = best.first;
+                    best.first = (cost, col);
                 }
             }
         }
+        best
     }
 
-    // Augmentation: a shortest path from every free row to a free column.
-    let mut d = vec![0i64; n];
-    let mut pred = vec![0usize; n];
-    let mut col: Vec<usize> = (0..n).collect();
-    for &free_row in &free {
-        for j in 0..n {
-            d[j] = c(free_row, j) - v[j];
-            pred[j] = free_row;
-            col[j] = j;
+    fn gap(&self) -> i64 {
+        self.second.0 - self.first.0
+    }
+}
+
+struct Solver<'a> {
+    n: usize,
+    cost: &'a [i64],
+    /// Price of every column.
+    price: Vec<i64>,
+    /// The column of every row.
+    col_of: Vec<Option<usize>>,
+    /// The row of every column.
+    row_of: Vec<Option<usize>>,
+}
+
+impl Solver<'_> {
+    fn cost(&self, row: usize, col: usize) -> i64 {
+        self.cost[row * self.n + col]
+    }
+
+    fn reduced(&self, row: usize, col: usize) -> i64 {
+        self.cost(row, col) - self.price[col]
+    }
+
+    fn give(&mut self, row: usize, col: usize) {
+        self.col_of[row] = Some(col);
+        self.row_of[col] = Some(row);
+    }
+
+    /// Step 1 and 2. Returns the rows without a column.
+    fn reduce_columns(&mut self) -> Vec<usize> {
+        let n = self.n;
+        let mut shared = vec![false; n];
+        for col in (0..n).rev() {
+            let (row, cheapest) = (0..n)
+                .map(|row| (row, self.cost(row, col)))
+                .fold((0, NONE), |best, e| if e.1 < best.1 { e } else { best });
+            self.price[col] = cheapest;
+            if self.col_of[row].is_none() {
+                self.give(row, col);
+            } else {
+                shared[row] = true;
+            }
         }
-        // `col[..low]`: done; `col[low..up]`: at the current minimum,
-        // still to scan; `col[up..]`: the others.
-        let mut low = 0;
-        let mut up = 0;
-        let mut last = 0;
-        let mut min = 0i64;
-        let end = 'search: loop {
-            if up == low {
-                last = low;
-                min = d[col[up]];
-                up += 1;
-                for k in up..n {
-                    let j = col[k];
-                    let h = d[j];
-                    if h <= min {
-                        if h < min {
-                            up = low;
-                            min = h;
-                        }
-                        col[k] = col[up];
-                        col[up] = j;
-                        up += 1;
-                    }
-                }
-                for &j in &col[low..up] {
-                    if y[j].is_none() {
-                        break 'search j;
-                    }
+        let mut free = Vec::new();
+        for (row, &twice) in shared.iter().enumerate() {
+            match self.col_of[row] {
+                None => free.push(row),
+                Some(_) if twice => {}
+                Some(own) => {
+                    let slack = (0..n)
+                        .filter(|&col| col != own)
+                        .map(|col| self.reduced(row, col))
+                        .min()
+                        .unwrap_or(NONE);
+                    self.price[own] -= slack;
                 }
             }
-            let j1 = col[low];
-            low += 1;
-            let i = y[j1].expect("scanned columns are assigned");
-            let u1 = c(i, j1) - v[j1] - min;
-            for k in up..n {
-                let j = col[k];
-                let h = c(i, j) - v[j] - u1;
-                if h < d[j] {
-                    d[j] = h;
-                    pred[j] = i;
-                    if h == min {
-                        if y[j].is_none() {
-                            break 'search j;
-                        }
-                        col[k] = col[up];
-                        col[up] = j;
-                        up += 1;
-                    }
+        }
+        free
+    }
+
+    /// Step 3, one round. Returns the rows that are still free.
+    fn reduce_rows(&mut self, free: Vec<usize>) -> Vec<usize> {
+        let mut queue: std::collections::VecDeque<usize> = free.into();
+        let mut left = Vec::new();
+        while let Some(row) = queue.pop_front() {
+            let best = BestTwo::of((0..self.n).map(|col| self.reduced(row, col)));
+            let mut col = best.first.1;
+            let mut owner = self.row_of[col];
+            let strict = best.first.0 < best.second.0;
+            if strict {
+                self.price[col] -= best.gap();
+            } else if owner.is_some() {
+                col = best.second.1;
+                owner = self.row_of[col];
+            }
+            self.give(row, col);
+            if let Some(owner) = owner {
+                self.col_of[owner] = None;
+                if strict {
+                    queue.push_front(owner);
+                } else {
+                    left.push(owner);
+                }
+            }
+        }
+        left
+    }
+
+    /// Step 4 for one row: a shortest path to a free column, then the
+    /// assignment is flipped along it.
+    fn augment(&mut self, start: usize) {
+        let n = self.n;
+        let mut dist: Vec<i64> = (0..n).map(|col| self.reduced(start, col)).collect();
+        let mut via = vec![start; n];
+        let mut open: Vec<usize> = (0..n).collect();
+        let mut closed: Vec<usize> = Vec::new();
+        let (end, reach) = loop {
+            let reach = open
+                .iter()
+                .map(|&col| dist[col])
+                .min()
+                .expect("open columns");
+            let nearest = open.iter().copied().filter(|&col| dist[col] == reach);
+            let pick = nearest
+                .clone()
+                .find(|&col| self.row_of[col].is_none())
+                .or_else(|| nearest.min());
+            let col = pick.expect("a nearest column");
+            open.retain(|&other| other != col);
+            closed.push(col);
+            let Some(row) = self.row_of[col] else {
+                break (col, reach);
+            };
+            let slack = self.reduced(row, col) - reach;
+            for &other in &open {
+                let through = self.reduced(row, other) - slack;
+                if through < dist[other] {
+                    dist[other] = through;
+                    via[other] = row;
                 }
             }
         };
-        // Update the prices of the finished columns.
-        for &j in &col[..last] {
-            v[j] += d[j] - min;
+        for &col in &closed[..closed.len() - 1] {
+            self.price[col] += dist[col] - reach;
         }
-        // Flip the path.
-        let mut j = end;
+        let mut col = end;
         loop {
-            let i = pred[j];
-            y[j] = Some(i);
-            let next = x[i];
-            x[i] = Some(j);
-            if i == free_row {
+            let row = via[col];
+            let previous = self.col_of[row];
+            self.give(row, col);
+            if row == start {
                 break;
             }
-            j = next.expect("rows on the path are assigned");
+            col = previous.expect("rows on the path are assigned");
         }
     }
-    x.into_iter()
-        .map(|j| j.expect("every row is assigned"))
+}
+
+/// Solves the square assignment problem for `cost` (`n * n` entries, row
+/// `i` at `cost[i * n..]`). Returns the column of every row.
+pub fn assign(n: usize, cost: &[i64]) -> Vec<usize> {
+    assert_eq!(cost.len(), n * n);
+    if n <= 1 {
+        return vec![0; n];
+    }
+    let mut solver = Solver {
+        n,
+        cost,
+        price: vec![0; n],
+        col_of: vec![None; n],
+        row_of: vec![None; n],
+    };
+    let mut free = solver.reduce_columns();
+    for _ in 0..2 {
+        free = solver.reduce_rows(free);
+    }
+    for row in free {
+        solver.augment(row);
+    }
+    solver
+        .col_of
+        .into_iter()
+        .map(|col| col.expect("every row is assigned"))
         .collect()
 }
 

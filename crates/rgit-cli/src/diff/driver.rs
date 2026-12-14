@@ -13,7 +13,7 @@ pub use shared::{DiffAttr, Driver};
 use crate::Die;
 
 fn die(e: rgit_porcelain::diff::DiffError) -> Die {
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// Read the settings of driver `name`.

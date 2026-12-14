@@ -277,7 +277,6 @@ fn work_tree_file_kinds() {
         .remove("sub/.gitattributes")
         .write("real", "* test=link\n");
     same(&mut fx, "", &["test", "sub/x"]);
-    #[cfg(unix)]
     {
         let mut fx2 = fx.symlink("../real", "sub/.gitattributes");
         same(&mut fx2, "", &["test", "sub/x"]);
@@ -325,7 +324,6 @@ fn object_mode() {
         .git(["-C", "sub", "add", "x"])
         .git(["-C", "sub", "commit", "-q", "-m", "x"])
         .write(".gitattributes", "* builtin_objectmode=1 test\n");
-    #[cfg(unix)]
     let fx = fx.symlink("normal", "link");
     let mut fx = fx;
     same(
@@ -343,7 +341,6 @@ fn object_mode() {
             "unborn",
         ],
     );
-    #[cfg(unix)]
     same(&mut fx, "", &["builtin_objectmode", "link"]);
     same(&mut fx, "", &["builtin_objectmode", "missing"]);
     same(&mut fx, "", &["builtin_objectmode", "./missing"]);

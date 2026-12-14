@@ -579,7 +579,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         // Refspecs one per line after those on the command line.
         let mut lines = Vec::new();
         for line in std::io::stdin().lock().lines() {
-            let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+            let line = line.map_err(|e| Die::from_error(&e))?;
             if !line.is_empty() {
                 lines.push(line);
             }
@@ -635,7 +635,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         for name in &configured {
             let r = remotes
                 .get(name.as_bytes(), None)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             if !r.skip_fetch_all {
                 list.push(name.clone());
             }
@@ -673,7 +673,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         }
     }
 
-    let mut repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
     let hooks = crate::hooks::for_repo(ctx, &setup, &repo.config)?;
     repo.transaction_hook = Some(Box::new(move |state, updates| {
         let mut input = Vec::new();
@@ -722,7 +722,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     };
     let remote = remotes
         .get(&name, Some(&repo.git_dir))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     if defaulted && !remote.is_configured() {
         // No remote to fall back to: like git, there is nothing to fetch
         // (`FETCH_HEAD` ends up empty, which `pull` relies on).
@@ -741,8 +741,8 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         return Err(Die::Fatal(msg::REFMAP_WITHOUT_REFSPECS.into()));
     }
 
-    let reflog_action = match std::env::var("GIT_REFLOG_ACTION") {
-        Ok(a) if !a.is_empty() => a,
+    let reflog_action = match crate::argv::env_string("GIT_REFLOG_ACTION") {
+        Some(a) if !a.is_empty() => a,
         _ if action.is_some() => action.unwrap_or_default().to_owned(),
         _ => {
             let mut a = String::from("fetch");
@@ -864,7 +864,17 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     // A store with the configured reftable settings (`reftable.blockSize`
     // and the like), held for the whole fetch: the stack keeps them only
     // while a store pins it, and the fetch writes its tables through it.
-    let settings_store = crate::refs_support::ref_store(&setup, &repo.config);
+    // The fetch's own store names its directories absolutely (as git does
+    // in lock messages) and stacks are shared by path: use the same paths.
+    let settings_store = {
+        let mut abs = setup.clone();
+        let full = |p: &std::path::Path| {
+            std::path::absolute(setup.cwd.join(p)).unwrap_or_else(|_| p.to_path_buf())
+        };
+        abs.common_dir = full(&setup.common_dir);
+        abs.git_dir = full(&setup.git_dir);
+        crate::refs_support::ref_store(&abs, &repo.config)
+    };
     // The refs as they were (unpeeled: only peeled when a fetched tip is
     // new, see `fetch_submodules::fetch`).
     let old_tips: Vec<rgit_hash::ObjectId> = if recursing {
@@ -881,11 +891,27 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     } else {
         Vec::new()
     };
+    // With submodule recursion on, git reads `.gitmodules` (from `HEAD`
+    // when there is no such file in the work tree) before it fetches: in
+    // a partial clone that brings the root tree of `HEAD` (and what the
+    // lazy fetch sends with it).
+    let effective = args
+        .recurse
+        .or_else(|| crate::fetch_submodules::configured(&repo.config))
+        .or(args.recurse_default)
+        .unwrap_or(FetchRecurse::OnDemand);
+    if effective != FetchRecurse::No {
+        let lazy = crate::promisor::lazy().set_enabled(true);
+        if let Ok(early) = crate::repository::Repo::from_setup(ctx, setup.clone()) {
+            let _ = rgit_porcelain::submodule::read_gitmodules(&early, None);
+        }
+        crate::promisor::lazy().set_enabled(lazy);
+    }
     if !args.dry_run {
         fetch_bundle_uri_once(&repo, &connect)?;
     }
     let mut result =
-        rgit_fetch::fetch(&repo, &remote, &opts, &connect, &mut crate::callbacks::remote_progress()).map_err(|e| Die::Fatal(e.to_string()))?;
+        rgit_fetch::fetch(&repo, &remote, &opts, &connect, &mut crate::callbacks::remote_progress()).map_err(|e| Die::from_error(&e))?;
     let new_tips: Vec<rgit_hash::ObjectId> = result
         .lines
         .iter()
@@ -903,7 +929,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
             .advise(Advice::FetchRemoteHeadWarn, &msg::remote_head_hint(&w.remote, &w.branch))
             .map_err(Die::Fatal)?;
     }
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for w in &result.warnings {
         let _ = writeln!(err, "warning: {w}");
     }
@@ -954,6 +980,9 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     if failed && remote.is_configured() {
         let _ = writeln!(err, "error: {}", msg::prune_advice(&remote.name.to_str_lossy()));
     }
+    for late in &result.late_errors {
+        let _ = writeln!(err, "error: {late}");
+    }
     let mut code = result.exit_code();
     drop(err);
     if let (Some(w), false) = (&result.head_warning, quiet_mode) {
@@ -968,7 +997,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         // are visible to it.
         code = code.max(crate::fetch_submodules::fetch(&cli_repo, &sub_opts, &old_tips, &new_tips));
     }
-    if code == 0 && args.auto_maintenance {
+    if (code == 0 || !result.late_errors.is_empty()) && args.auto_maintenance {
         // The automatic maintenance after fetching (a `maintenance run
         // --auto` child process), with the configuration as read after
         // the fetch.
@@ -1117,7 +1146,7 @@ fn negotiate_only(
         cancel: None,
         credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
-    let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
+    let fatal = |e: rgit_fetch::Error| Die::from_error(&e);
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;
     let mut session = rgit_fetch::Session::connect(&url, &connect, "fetch").map_err(fatal)?;
     let server_options: Vec<String> = if args.server_options.is_empty() {
@@ -1262,7 +1291,7 @@ fn set_upstream(
     let path = rgit_fs::path::join(&repo.common_dir, "config");
     for (key, value) in [("remote", remote_name.as_str()), ("merge", merge.as_str())] {
         let key = crate::tracking::branch_key(short, key);
-        config_set(&path, &key, &rgit_bstr::to_bytes(value))?;
+        config_set(&path, repo.shared(), &key, &rgit_bstr::to_bytes(value))?;
     }
     Ok(0)
 }
@@ -1297,6 +1326,7 @@ fn fetch_bundle_uri_once(repo: &LocalRepo, connect: &ConnectSettings<'_>) -> Res
     if let Some(t) = o.token.filter(|t| *t > stored) {
         config_set(
             &rgit_fs::path::join(&repo.common_dir, "config"),
+            repo.shared(),
             b"fetch.bundleCreationToken",
             t.to_string().as_bytes(),
         )?;
@@ -1304,7 +1334,12 @@ fn fetch_bundle_uri_once(repo: &LocalRepo, connect: &ConnectSettings<'_>) -> Res
     Ok(())
 }
 
-fn config_set(path: &std::path::Path, key: &[u8], value: &[u8]) -> Result<(), Die> {
+fn config_set(
+    path: &std::path::Path,
+    shared: rgit_fs::SharedRepository,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(), Die> {
     use rgit_config::edit::{SetRequest, ValuePattern};
     let req = SetRequest {
         key,
@@ -1313,7 +1348,7 @@ fn config_set(path: &std::path::Path, key: &[u8], value: &[u8]) -> Result<(), Di
         all: false,
         comment: None,
     };
-    rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::default(), &req)
+    rgit_config::write::set_in_file(path, &rgit_fs::LockOptions::new(shared), &req)
         .map(|_| ())
-        .map_err(|e| Die::Fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }

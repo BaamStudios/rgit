@@ -500,7 +500,7 @@ impl Walk<'_> {
         self.repo
             .odb()
             .write(ObjectKind::Commit, &commit.serialize())
-            .map_err(|e| Die::Fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 }
 

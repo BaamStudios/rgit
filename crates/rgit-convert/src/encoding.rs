@@ -35,7 +35,7 @@ enum Endian {
     Big,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     Utf8,
     /// UTF-16 (`width` 2) or UTF-32 (`width` 4). `endian` `None`: a BOM is
@@ -59,6 +59,7 @@ enum Kind {
 pub struct Encoding {
     name: String,
     kind: Kind,
+    diff: Option<&'static crate::iconv_tables::Diff>,
 }
 
 /// Why content could not be converted.
@@ -124,9 +125,15 @@ impl Encoding {
     /// The encoding named `name` (an unknown name fails on use).
     #[must_use]
     pub fn new(name: &str) -> Encoding {
+        let kind = kind(name);
+        let diff = match kind {
+            Kind::Other(_) => crate::iconv::diff_for(&name.to_ascii_uppercase()),
+            _ => None,
+        };
         Encoding {
             name: name.to_string(),
-            kind: kind(name),
+            kind,
+            diff,
         }
     }
 
@@ -199,6 +206,9 @@ impl Encoding {
             Kind::Sjis => crate::jis::sjis_to_utf8(data)?,
             Kind::Iso2022Jp => crate::jis::iso2022jp_to_utf8(data)?,
             Kind::Other(enc) if enc == encoding_rs::EUC_JP => decode_euc_jp(data)?,
+            Kind::Other(enc) if self.diff.is_some() => {
+                crate::iconv::decode(enc, self.diff?, data)?.into_bytes()
+            }
             Kind::Other(enc) => {
                 let (s, had_errors) = enc.decode_without_bom_handling(data);
                 if had_errors {
@@ -278,6 +288,9 @@ impl Encoding {
             }
             Kind::Sjis => crate::jis::sjis_from_utf8(data),
             Kind::Iso2022Jp => crate::jis::iso2022jp_from_utf8(data),
+            Kind::Other(enc) if self.diff.is_some() => {
+                crate::iconv::encode(enc, self.diff?, std::str::from_utf8(data).ok()?)
+            }
             Kind::Other(enc) => {
                 let s = std::str::from_utf8(data).ok()?;
                 let (out, _, had_errors) = enc.output_encoding().encode(s);
@@ -420,7 +433,14 @@ fn jis_x_0212() -> &'static std::collections::HashMap<char, [u8; 3]> {
 #[must_use]
 pub fn transcode(data: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
     let utf8 = Encoding::new(from).to_utf8(data)?;
-    Encoding::new(to).from_utf8(&utf8)
+    let to = Encoding::new(to);
+    let mut out = to.from_utf8(&utf8)?;
+    // git does not flush the shift state: the text ends where the last
+    // character does, without the switch back to ASCII.
+    if to.kind == Kind::Iso2022Jp && out.ends_with(b"\x1b(B") {
+        out.truncate(out.len() - 3);
+    }
+    Some(out)
 }
 
 /// Whether `a` and `b` name the same encoding (`utf8` and `UTF-8`).

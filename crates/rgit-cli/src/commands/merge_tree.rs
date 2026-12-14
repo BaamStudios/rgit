@@ -235,6 +235,7 @@ fn merge_one(
                 objects: repo.odb(),
                 shallow,
                 label: Box::new(|id| repo.abbrev(id, len).into_bytes()),
+                graph: repo.merge_graph(),
             };
             rgit_merge::merge_commits(objects, &commits, &ours, &theirs, &opts)
         }
@@ -247,7 +248,7 @@ pub(crate) fn merge_failed(e: rgit_merge::Error) -> Die {
     for line in e.collect_errors().into_iter().flatten() {
         eprintln!("error: {line}");
     }
-    Die::Fatal(e.to_string())
+    Die::from_error(&e)
 }
 
 /// Objects read from the repository, written only to memory (`--quiet`).
@@ -296,7 +297,7 @@ fn merge_stdin(
     let mut lock = stdin.lock();
     loop {
         line.clear();
-        if lock.read_until(b'\n', &mut line).map_err(|e| Die::Fatal(e.to_string()))? == 0 {
+        if lock.read_until(b'\n', &mut line).map_err(|e| Die::from_error(&e))? == 0 {
             break;
         }
         let text = String::from_utf8_lossy(&line);

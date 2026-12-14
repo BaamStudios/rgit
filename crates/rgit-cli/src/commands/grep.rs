@@ -80,7 +80,7 @@ fn pattern_file(file: &str) -> Result<Vec<String>, CallbackError> {
             .map_err(|e| CallbackError::Fatal(msg::cannot_open(file, &rgit_messages::strerror(&e))))?;
         d
     } else {
-        std::fs::read(file)
+        std::fs::read(&*crate::argv::path(file))
             .map_err(|e| CallbackError::Fatal(msg::cannot_open(file, &rgit_messages::strerror(&e))))?
     };
     Ok(data
@@ -642,6 +642,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         args.tokens.push(Token::Pattern(p));
     }
     args.dashdash = args.rest.iter().position(|a| a == "--");
+    // An option after the first non-option argument is an error.
+    let before_dashdash = args.dashdash.unwrap_or(args.rest.len());
+    if let Some(o) = args.rest[..before_dashdash]
+        .iter()
+        .find(|a| a.len() > 1 && a.starts_with('-'))
+    {
+        return Err(Die::Fatal(crate::messages::option_after_path(o)));
+    }
     if let Some(i) = args.dashdash {
         args.rest.remove(i);
     }
@@ -854,7 +862,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         paths
     };
-    let pathspec = Pathspec::parse(&spec_args, &popts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&spec_args, &popts).map_err(|e| Die::from_error(&e))?;
 
     let target = if !revs.is_empty() {
         Target::Revs(revs)
@@ -873,7 +881,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         crate::pager::setup_for(ctx, &config, "grep", true)?;
     }
 
-    let (index, _) = repo.read_index()?;
+    let (index, _) = repo.read_index_sparse()?;
     let tree_source = crate::attributes::tree_source(ctx, &mut repo, None)?;
     let spec_tree = crate::attributes::PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
     let replace = repo.replacement_lookup();
@@ -918,6 +926,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         (threads > 1 && !recurse_submodules && !args.textconv && !g.printer.opts.files_without_match)
             .then_some(Parallel {
                 threads,
+                counts_only: {
+                    let o = &g.printer.opts;
+                    (o.count || o.files_with_matches || o.quiet) && !o.skip_binary
+                },
                 max_count: g.printer.opts.search_limit(),
                 after: g.printer.opts.after,
             })
@@ -1029,10 +1041,11 @@ fn grep_untracked(
     Ok(())
 }
 
-/// The default number of threads at most: on the git.git and gitea work
-/// trees more save at most a few milliseconds, and every thread costs
-/// memory (its own regex caches and buffers).
-const MAX_GREP_THREADS: usize = 4;
+/// The default number of threads at most (git's 8): on a tree the size of
+/// linux.git's `kernel` and `lib` directories four threads were a few
+/// milliseconds slower than git; the workers hold no line tables, so a
+/// thread costs little memory.
+const MAX_GREP_THREADS: usize = 8;
 
 /// The same for `-P` patterns, whose matching costs enough to use more
 /// (git uses up to 8).
@@ -1041,6 +1054,9 @@ const MAX_PCRE_THREADS: usize = 8;
 /// What the threads of [`grep_parallel`] need.
 struct Parallel {
     threads: usize,
+    /// Only counts and names are put out (and binary files are not
+    /// skipped): the threads need not hand over the file contents.
+    counts_only: bool,
     max_count: Option<usize>,
     after: usize,
 }
@@ -1109,9 +1125,10 @@ fn grep_parallel(
                     // A failed search is left to the printing thread
                     // (it dies there).
                     let done: Done = load(i).and_then(|data| {
-                        let r = rgit_porcelain::grep::search(&m, &data, p.max_count, p.after);
-                        let wanted = r.count > 0 || r.error.is_some();
-                        let found = r.into_found();
+                        let found =
+                            rgit_porcelain::grep::search_found(&m, &data, p.max_count, p.after);
+                        let wanted = found.count > 0 || found.error.is_some();
+                        let data = if p.counts_only { Vec::new() } else { data };
                         wanted.then_some((data, found))
                     });
                     *found[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
@@ -1176,7 +1193,7 @@ fn grep_worktree_parallel(
 ) -> Result<(), Die> {
     let mut items = Vec::new();
     let mut walk = IndexWalk::new(true);
-    while let Some(item) = walk.next(index.entries(), |p| g.wanted(p)) {
+    while let Some(item) = walk.next(index.entries(), |p| g.wanted(p), |_| false) {
         if let IndexItem::File {
             entry,
             from_worktree,
@@ -1263,10 +1280,21 @@ fn grep_index(
                 g.wanted(&[base, p].concat())
             }
         };
-        let Some(item) = walk.next(index.entries(), wanted) else {
+        let dir_wanted = |d: &[u8]| {
+            let d = d.strip_suffix(b"/").unwrap_or(d);
+            let d = if base.is_empty() { d.to_vec() } else { [base, d].concat() };
+            g.pathspec.dir_interest(&d) != DirInterest::None
+        };
+        let Some(item) = walk.next(index.entries(), wanted, dir_wanted) else {
             break;
         };
         let (e, from_worktree) = match item {
+            // A sparse directory: its tree is searched as the index has it.
+            IndexItem::SparseDir(e) => {
+                let path = [base, e.path()].concat();
+                grep_tree(g, repo, replace, &e.id, &path, 0, b"")?;
+                continue;
+            }
             IndexItem::Submodule(e) => {
                 let Some(ctx) = g.submodules else { continue };
                 let path = [base, e.path()].concat();
@@ -1496,7 +1524,7 @@ fn run_no_index(
         }
         specs.push(arg.clone());
     }
-    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
+    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::from_error(&e))?;
     let popts = ParseOptions {
         prefix: Vec::new(),
         root: Some(cwd.as_os_str().as_encoded_bytes().to_vec()),
@@ -1506,7 +1534,7 @@ fn run_no_index(
     if specs.is_empty() {
         specs.push(".".into());
     }
-    let pathspec = Pathspec::parse(&specs, &popts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = Pathspec::parse(&specs, &popts).map_err(|e| Die::from_error(&e))?;
     if !opts.quiet && open_pager.is_none() {
         crate::pager::setup_for(ctx, config, "grep", true)?;
     }
@@ -1527,7 +1555,18 @@ fn run_no_index(
         None
     };
     let mut files = Vec::new();
-    walk_dir(&cwd, b"", &mut ex, &pathspec, &mut files);
+    // With `core.ignoreCase` git starts at the literal directory of the
+    // pathspec as it was typed, whatever case the file system spells it in.
+    let start = if config.bool("core.ignorecase").ok().flatten().unwrap_or(false) {
+        let prefix = pathspec.common_prefix();
+        prefix
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or_else(Vec::new, |i| prefix[..=i].to_vec())
+    } else {
+        Vec::new()
+    };
+    walk_dir(&cwd, &start, &mut ex, &pathspec, &mut files);
     opts.with_filename = args.with_filename;
     let mut printer = Printer::new(opts, colors);
     if open_pager.is_some() {
@@ -1591,7 +1630,12 @@ fn open_files(
         cmd.current_dir(d);
     }
     let _ = rgit_fs::stdio::stdout().flush();
-    cmd.status()
-        .map_err(|e| Die::Fatal(crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))))?;
+    cmd.status().map_err(|e| {
+        eprintln!(
+            "error: {}",
+            crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))
+        );
+        Die::Exit(255)
+    })?;
     Ok(())
 }

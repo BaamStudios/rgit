@@ -615,6 +615,11 @@ impl Repository {
         )
     }
 
+    /// `core.sharedRepository` of this repository, read once on first use.
+    pub(crate) fn shared(&self) -> rgit_fs::SharedRepository {
+        self.repo.shared()
+    }
+
     /// The git directory (`.git`, or the repository itself when it is
     /// bare; the private directory of a linked work tree). Absolute.
     #[must_use]

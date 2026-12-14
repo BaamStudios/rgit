@@ -348,6 +348,7 @@ impl Repository {
     /// The stash reflog of the repository.
     fn stash_reflog(&self) -> FilesReflog {
         FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format())
+            .with_shared(self.shared())
     }
 
     /// Save the local changes as a new stash entry (`stash@{0}`) and

@@ -468,7 +468,7 @@ fn file_io() {
     index
         .write_file(
             &path,
-            &rgit_fs::LockOptions::new(),
+            &rgit_fs::LockOptions::outside_repository(),
             &WriteOptions::default(),
         )
         .unwrap();
@@ -477,11 +477,12 @@ fn file_io() {
     assert_eq!(back.entries(), index.entries());
 
     // A held lock makes the write fail with git's message.
-    let lock = rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::new()).unwrap();
+    let lock =
+        rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::outside_repository()).unwrap();
     let err = index
         .write_file(
             &path,
-            &rgit_fs::LockOptions::new(),
+            &rgit_fs::LockOptions::outside_repository(),
             &WriteOptions::default(),
         )
         .unwrap_err();
@@ -585,4 +586,46 @@ fn offset_table_layout() {
             assert!(!b.windows(4).any(|w| w == b"IEOT"));
         }
     }
+}
+
+/// A large index written to a file in parts is the file `to_bytes` builds,
+/// in every version, with the offset table and the end of entries marker.
+#[test]
+fn a_large_index_streamed_to_a_file_equals_its_bytes() {
+    let dir = std::env::temp_dir().join(format!("rgit-index-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for kind in [HashKind::Sha1, HashKind::Sha256] {
+        let mut index = Index::new(kind);
+        for i in 0..30_000 {
+            let e = entry(
+                kind,
+                &format!("dir{}/sub{}/file-with-a-long-name-{i:06}", i % 50, i % 7),
+                0,
+            );
+            index.add(e, AddOptions::default()).unwrap();
+        }
+        for version in [2, 4] {
+            for skip_hash in [false, true] {
+                let opts = WriteOptions {
+                    default_version: version,
+                    skip_hash,
+                    end_of_entries: true,
+                    offset_table: OffsetTable::Threads(4),
+                    ..WriteOptions::default()
+                };
+                let path = dir.join("index");
+                index
+                    .write_file(&path, &rgit_fs::LockOptions::outside_repository(), &opts)
+                    .unwrap();
+                let file = std::fs::read(&path).unwrap();
+                assert!(file.len() > 1 << 20);
+                assert_eq!(
+                    file,
+                    index.to_bytes(&opts),
+                    "{kind:?} v{version} {skip_hash}"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -44,7 +44,7 @@ pub(crate) struct Call<'a> {
 
 impl Git {
     pub(crate) fn new(ctx: &Context, repo: &Repo) -> Result<Git, Die> {
-        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
         let mut env = ctx.child_env();
         // A git directory given on the command line may be relative to the
         // directory the command started in; children run at the top.
@@ -136,7 +136,7 @@ impl Call<'_> {
         let mut child = self
             .command()
             .spawn()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if let Some(data) = &self.stdin {
             if let Some(mut input) = child.stdin.take() {
                 let _ = input.write_all(data);
@@ -144,7 +144,7 @@ impl Call<'_> {
         }
         let out = child
             .wait_with_output()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok((out.status.code().unwrap_or(128), out.stdout, out.stderr))
     }
 

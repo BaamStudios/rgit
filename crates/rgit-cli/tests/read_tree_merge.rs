@@ -175,7 +175,6 @@ fn untracked_files() {
     run(fixture().write("e", "st\n").git(["add", "e"]), TWO_WAY_U);
 }
 
-#[cfg(unix)]
 #[test]
 fn symlink_in_the_way() {
     run(

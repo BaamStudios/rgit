@@ -317,10 +317,10 @@ pub fn config(ctx: &Context) -> ConfigSet {
     let repo = (|| {
         let mut opts = SetupOptions::from_process().ok()?;
         if let Some(d) = &ctx.git_dir {
-            opts.git_dir = Some(d.into());
+            opts.git_dir = Some(crate::argv::path(d).into_owned());
         }
         if let Some(w) = &ctx.work_tree {
-            opts.work_tree = Some(w.into());
+            opts.work_tree = Some(crate::argv::path(w).into_owned());
         }
         let mut protected = StandardProtectedConfig::new(&env, crate::repo::command_line(ctx));
         let setup = rgit_repo::discover(&opts, &mut protected).ok()?.ok()?;

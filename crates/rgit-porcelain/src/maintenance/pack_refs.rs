@@ -49,7 +49,13 @@ pub enum PackRefsError {
     Compact(String),
     /// `packed-refs` could not be written; the text is git's fatal
     /// message.
-    Pack(String),
+    Pack {
+        /// The text.
+        message: String,
+        /// The lock files whose permission bits could not be fixed
+        /// (`core.sharedRepository`).
+        notes: Vec<std::path::PathBuf>,
+    },
 }
 
 /// Pack the references of `store` (the common directory is
@@ -90,7 +96,10 @@ pub fn pack_refs(
     };
     store
         .pack_refs(&filter, options.prune, peel)
-        .map_err(|e| PackRefsError::Pack(e.to_string()))
+        .map_err(|e| PackRefsError::Pack {
+            message: e.to_string(),
+            notes: rgit_fs::permission_failures(&e),
+        })
 }
 
 /// `--auto` for the files backend: pack only when there are at least 16

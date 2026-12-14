@@ -55,7 +55,7 @@ pub fn upstream(
         (Some(u), Some(h)) if u == h => Tracking::Counts(0, 0),
         (Some(_), Some(_)) if !count => Tracking::Different,
         (Some(u), Some(h)) => {
-            let fatal = |e: rgit_revwalk::revision::Error| Error::fatal(e.to_string());
+            let fatal = |e: rgit_revwalk::revision::Error| Error::from_source(&e);
             let u = r.peel_to_commit(&u).map_err(fatal)?;
             let h = r.peel_to_commit(&h).map_err(fatal)?;
             let (ahead, behind) = r.ahead_behind(&h, &u).map_err(fatal)?;

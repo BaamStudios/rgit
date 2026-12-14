@@ -219,15 +219,27 @@ pub struct Next {
 /// was matched against the `git` binary on many generated histories:
 /// `m * p / 32768` in integers, then times `sqrt(p / 32768)`.
 pub fn skip_index(m: usize) -> usize {
-    if m <= 1 {
-        return 0;
+    fn sqrti(v: i32) -> i32 {
+        if v == 0 {
+            return 0;
+        }
+        let v = v as f32;
+        let mut x = v;
+        loop {
+            let y = (x + v / x) / 2.0;
+            let d = (y - x).abs();
+            x = y;
+            if d < 0.5 {
+                break;
+            }
+        }
+        x as i32
     }
-    let seed = m as u32;
-    let x = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-    let p = (x / 65_536) % 32_768;
-    let scaled = m * p as usize / 32_768;
-    let i = (scaled as f64 * (f64::from(p) / 32_768.0).sqrt()) as usize;
-    i.min(m - 1)
+    let count = m as u32;
+    let prn = ((count.wrapping_mul(1_103_515_245).wrapping_add(12_345)) / 65_536) % 32_768;
+    let (c, p) = (count as i32, prn as i32);
+    let idx = (c.wrapping_mul(p) / 32_768).wrapping_mul(sqrti(p)) / sqrti(32_768);
+    idx.max(0) as usize
 }
 
 /// The revisions of `git bisect visualize`
@@ -287,12 +299,13 @@ impl<'a> State<'a> {
     /// # Errors
     /// git's message when it cannot be written.
     pub fn write(&self, name: &str, text: &str) -> Result<(), Error> {
-        rgit_refs::write_root_ref_file(&self.git_dir, name, text.as_bytes()).map_err(|e| {
-            Error::Write(msg::could_not_write(
-                &self.path(name).display().to_string(),
-                &e.to_string(),
-            ))
-        })
+        rgit_refs::write_root_ref_file(&self.git_dir, name, text.as_bytes(), self.store.shared())
+            .map_err(|e| {
+                Error::Write(msg::could_not_write(
+                    &self.path(name).display().to_string(),
+                    &e.to_string(),
+                ))
+            })
     }
 
     /// Removes the state file `name`.
@@ -538,6 +551,14 @@ impl<'a> State<'a> {
         history: &mut H,
     ) -> Result<(), H::Error> {
         let mut log = String::new();
+        if word == "skip"
+            && let Some(expected) = self.read("BISECT_EXPECTED_REV")
+            && !ids.iter().any(|i| i.to_hex() == expected.trim_end())
+        {
+            // Skipping a commit other than the one asked for drops the
+            // expectation (a bad merge base is then not reported as such).
+            self.remove("BISECT_EXPECTED_REV");
+        }
         for (i, id) in ids.iter().enumerate() {
             let hex = id.to_hex();
             let shown = names.map_or(hex.as_str(), |n| n[i].as_str());
@@ -630,8 +651,8 @@ impl<'a> State<'a> {
             return done(warnings, Step::NoTestable);
         }
         let skipped = |i: usize| skips.contains(&cands[i].id);
-        let (chosen, weight, order) = if (0..cands.len()).any(|i| !cands[i].treesame && skipped(i))
-        {
+        let any_skipped = (0..cands.len()).any(|i| !cands[i].treesame && skipped(i));
+        let (chosen, weight, order) = if !skips.is_empty() {
             // Sorted by distance; the best unless it is skipped, then one
             // of the others, biased towards the better ones.
             let full = bisect::find(&cands, true);
@@ -645,7 +666,14 @@ impl<'a> State<'a> {
                     let step = self.only_skipped(terms, sorted, &ids, history)?;
                     return done(warnings, step);
                 }
-                filtered[skip_index(filtered.len())]
+                {
+                    let i = skip_index(filtered.len());
+                    match filtered.get(i) {
+                        Some(&c) if cands[c].id != bad => c,
+                        Some(_) if i > 0 => filtered[i - 1],
+                        _ => filtered[0],
+                    }
+                }
             } else {
                 top
             };
@@ -659,7 +687,7 @@ impl<'a> State<'a> {
         };
         let id = cands[chosen].id;
         if id == bad {
-            return match order {
+            return match order.filter(|_| any_skipped) {
                 Some(order) => {
                     let sorted: Vec<ObjectId> = order.iter().map(|&i| cands[i].id).collect();
                     let step = self.only_skipped(terms, sorted, &ids, history)?;
@@ -669,7 +697,7 @@ impl<'a> State<'a> {
             };
         }
         self.write_pseudo_ref("BISECT_EXPECTED_REV", &id)?;
-        let remaining = all as i64 - weight as i64 - 1;
+        let remaining = all as i64 - weight - 1;
         done(
             warnings,
             Step::Test {
@@ -727,6 +755,15 @@ impl<'a> State<'a> {
             return Ok(Some(Step::MergeBase(mb)));
         }
         self.write("BISECT_ANCESTORS_OK", "")?;
+        // git leaves this marker private to the user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                self.path("BISECT_ANCESTORS_OK"),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
         Ok(None)
     }
 

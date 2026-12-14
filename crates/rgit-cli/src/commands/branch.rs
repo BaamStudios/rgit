@@ -62,6 +62,7 @@ impl Ctx<'_> {
         tracking::Repo {
             setup: self.setup,
             config: self.config,
+            shared: self.config.shared_repository(),
             store: &self.store,
             revs: &self.revs,
         }
@@ -127,6 +128,7 @@ impl Ctx<'_> {
         let pc = rgit_porcelain::branch::Context {
             setup: self.setup,
             config: self.config,
+            shared: self.config.shared_repository(),
             store: &self.store,
             objects: self.objects,
             current: self.current.as_deref(),
@@ -158,10 +160,14 @@ impl Ctx<'_> {
             all: true,
             comment: None,
         };
-        match config_write::set_in_file(&self.config_path(), &Default::default(), &req) {
+        match config_write::set_in_file(
+            &self.config_path(),
+            &rgit_fs::LockOptions::new(self.config.shared_repository()),
+            &req,
+        ) {
             Ok(()) => Ok(()),
             Err(e) if value.is_none() && e.exit_code() == 5 => Ok(()),
-            Err(e) => Err(Die::Fatal(e.to_string())),
+            Err(e) => Err(Die::from_error(&e)),
         }
     }
 }
@@ -510,7 +516,7 @@ fn interpret_name(c: &Ctx<'_>, arg: &str, remote: bool) -> Result<String, Die> {
     let d = c
         .revs
         .with_resolver(|r| r.dwim_ref(arg))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let prefix = if remote { "refs/remotes/" } else { "refs/heads/" };
     let full = if d.count == 1 {
         Some(d.full_name)
@@ -657,7 +663,7 @@ fn edit_branch_description(ctx: &Context, c: &Ctx<'_>, args: &[String]) -> CmdRe
         text.push(b'\n');
     }
     let path = c.setup.git_dir.join("EDIT_DESCRIPTION");
-    std::fs::write(&path, &text).map_err(|e| Die::Fatal(e.to_string()))?;
+    std::fs::write(&path, &text).map_err(|e| Die::from_error(&e))?;
     let env = rgit_config::SystemEnv::default();
     let editor = rgit_ident::editor::editor(c.config, &env).map_err(|p| {
         eprint!("{}", p.stderr_text());
@@ -675,7 +681,7 @@ fn edit_branch_description(ctx: &Context, c: &Ctx<'_>, args: &[String]) -> CmdRe
         eprint!("{}", e.stderr_text());
         return Err(Die::Exit(1));
     }
-    let edited = std::fs::read(&path).map_err(|e| Die::Fatal(e.to_string()))?;
+    let edited = std::fs::read(&path).map_err(|e| Die::from_error(&e))?;
     let cleaned = rgit_commit::message::stripspace(&edited, Some(comment.as_bytes()));
     if cleaned.is_empty() {
         c.config_set(&key, None)?;
@@ -703,6 +709,19 @@ fn delete_branches(c: &Ctx<'_>, args: &[String], force: bool, remote: bool) -> C
                 c.advisor
                     .advise(Advice::ForceDeleteBranch, &msg::hint_force_delete(name))
                     .map_err(Die::Fatal)?;
+                code = 1;
+                continue;
+            }
+            Err(DeleteError::Failed(e)) => {
+                let full = if remote {
+                    format!("refs/remotes/{name}")
+                } else {
+                    format!("refs/heads/{name}")
+                };
+                crate::argv::errln(&crate::argv::noted(
+                    &e,
+                    format!("error: could not delete reference {full}: {e}"),
+                ));
                 code = 1;
                 continue;
             }
@@ -805,7 +824,7 @@ fn push_updates_upstream(c: &Ctx<'_>, name: &str, upstream: &str) -> Result<bool
         return Ok(false);
     };
     let push_default =
-        rgit_remote::PushDefault::from_config(c.config).map_err(|e| Die::Fatal(e.to_string()))?;
+        rgit_remote::PushDefault::from_config(c.config).map_err(|e| Die::from_error(&e))?;
     if remote == "." {
         // Pushing to the repository itself updates the local branch of
         // the same name (or the upstream with `push.default=upstream`).
@@ -836,7 +855,7 @@ fn delete_merged_branches(
     let items = c
         .store
         .iter(&IterOptions::prefix("refs/heads/"))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     // Every local branch with its tip and upstream.
     let mut branches: Vec<(String, ObjectId, Option<String>)> = Vec::new();
     for item in items {
@@ -871,7 +890,7 @@ fn delete_merged_branches(
         let keep = c
             .config
             .bool(crate::tracking::branch_key(name, "deleteMerged"))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         if keep == Some(false) {
             if !c.quiet {
                 crate::argv::errln(&msg::skipping_delete_merged(name));
@@ -1222,7 +1241,7 @@ impl List {
             None => lines,
         };
         for l in lines {
-            writeln!(out, "{l}").map_err(|e| Die::Fatal(e.to_string()))?;
+            writeln!(out, "{l}").map_err(|e| Die::from_error(&e))?;
         }
         Ok(())
     }
@@ -1447,7 +1466,7 @@ fn list_branches(c: &Ctx<'_>, patterns: &[String], head: &Option<Target>, list: 
         let items = c
             .store
             .iter(&IterOptions::prefix(prefix))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         for item in items {
             let r = match item {
                 IterItem::Ref(r) => r,

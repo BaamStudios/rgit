@@ -1214,7 +1214,7 @@ fn unmerged_paths(repo: &Repo, opts: &Options) -> Result<Vec<String>, Die> {
     }
     let index =
         crate::sparse_index::read_file(&path, repo.hash, &rgit_index::ReadOptions::default())
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
     let mut out: Vec<String> = Vec::new();
     for e in index.entries() {
         if e.stage().is_conflict() {
@@ -1251,16 +1251,14 @@ fn run_filter(filter: &str, input: &[u8]) -> Result<Vec<u8>, Die> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Die::from_error(&e))?;
     let mut stdin = child.stdin.take().expect("stdin");
     let data = input.to_vec();
     // Write from another thread: a large diff fills the pipes.
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(&data);
     });
-    let out = child
-        .wait_with_output()
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+    let out = child.wait_with_output().map_err(|e| Die::from_error(&e))?;
     let _ = writer.join();
     Ok(out.stdout)
 }

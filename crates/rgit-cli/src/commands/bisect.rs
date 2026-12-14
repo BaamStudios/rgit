@@ -87,7 +87,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
 /// `fatal: <msg>`, an empty line and the usage, exit 129.
 fn usage_error(m: &str) -> CmdResult {
-    let mut e = std::io::stderr().lock();
+    let mut e = crate::argv::stderr();
     let _ = writeln!(e, "fatal: {m}\n");
     let _ = e.write_all(msg::USAGE.as_bytes());
     Err(Die::Exit(rgit_options::EXIT_USAGE))
@@ -139,6 +139,8 @@ pub(crate) struct Bisect<'c> {
     /// Standard output of the current step (printed, and kept for
     /// `BISECT_RUN`).
     pub out: String,
+    /// Bottoms of the `skip <A>..<B>` ranges of this command.
+    pub carry: Vec<ObjectId>,
 }
 
 impl<'c> Bisect<'c> {
@@ -160,6 +162,7 @@ impl<'c> Bisect<'c> {
             store,
             refs,
             out: String::new(),
+            carry: Vec::new(),
         })
     }
 
@@ -186,7 +189,7 @@ impl<'c> Bisect<'c> {
 
     /// `You need to start by "git bisect start"`, exit 1.
     fn need_start(&self) -> CmdResult {
-        let mut e = std::io::stderr().lock();
+        let mut e = crate::argv::stderr();
         let _ = writeln!(e, "{}", msg::NEED_START);
         Err(Die::Exit(1))
     }
@@ -232,7 +235,7 @@ impl<'c> Bisect<'c> {
     /// Print what was buffered.
     pub fn flush(&mut self) {
         let text = std::mem::take(&mut self.out);
-        let mut o = rgit_fs::stdio::stdout().lock();
+        let mut o = crate::argv::stdout();
         let _ = o.write_all(text.as_bytes());
         let _ = o.flush();
     }
@@ -300,7 +303,7 @@ impl<'c> Bisect<'c> {
         let status = self
             .child(&args)
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -326,7 +329,7 @@ impl<'c> Bisect<'c> {
     fn log_cmd(&mut self) -> CmdResult {
         match std::fs::read(self.path("BISECT_LOG")) {
             Ok(data) if self.is_bisecting() || !data.is_empty() => {
-                let mut o = rgit_fs::stdio::stdout().lock();
+                let mut o = crate::argv::stdout();
                 let _ = o.write_all(&data);
                 Ok(0)
             }
@@ -383,7 +386,7 @@ impl<'c> Bisect<'c> {
         let status = self
             .child(&refs)
             .status()
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         Ok(status.code().unwrap_or(128))
     }
 
@@ -537,7 +540,27 @@ impl<'c> Bisect<'c> {
             return Err(Die::Error(msg::only_one_argument(word), 1));
         }
         let mut ids: Vec<ObjectId> = Vec::new();
-        if args.is_empty() {
+        for a in args {
+            if word == "skip" && a.contains("..") {
+                let list = crate::history::walk_commits(self.ctx, std::slice::from_ref(a))
+                    .map_err(|_| Die::Fatal(crate::messages::rev_list::ambiguous_argument(a)))?;
+                if list.is_empty()
+                    && let Some((bottom, _)) = a.split_once("..")
+                    && !bottom.is_empty()
+                    && let Some(id) = self.commit(bottom)
+                {
+                    self.carry.push(id);
+                }
+                ids.extend(list);
+                continue;
+            }
+            match self.commit(a) {
+                Some(id) => ids.push(id),
+                None => return Err(Die::Error(msg::bad_rev_input(a), 1)),
+            }
+        }
+        // Nothing named (also ranges without commits): the current one.
+        if ids.is_empty() {
             let head = if self.no_checkout() {
                 "BISECT_HEAD"
             } else {
@@ -548,23 +571,13 @@ impl<'c> Bisect<'c> {
                 None => return Err(Die::Error(msg::bad_rev_input(head), 1)),
             }
         }
-        for a in args {
-            if word == "skip" && a.contains("..") {
-                let list = crate::history::walk_commits(self.ctx, std::slice::from_ref(a))
-                    .map_err(|_| Die::Fatal(crate::messages::rev_list::ambiguous_argument(a)))?;
-                ids.extend(list);
-                continue;
-            }
-            match self.commit(a) {
-                Some(id) => ids.push(id),
-                None => return Err(Die::Error(msg::bad_rev_input(a), 1)),
-            }
-        }
         {
             let state = self.state();
             state.mark(terms, word, &ids, None, &mut next::Hist(self))?;
         }
-        self.auto_next(terms)
+        let outcome = self.auto_next(terms);
+        self.carry.clear();
+        outcome
     }
 
     /// `git bisect replay <logfile>`.

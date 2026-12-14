@@ -61,7 +61,7 @@ use std::path::{Path, PathBuf};
 
 use rgit_commit::message::Cleanup;
 use rgit_config::SystemEnv;
-use rgit_fs::{LockFile, LockOptions};
+use rgit_fs::LockFile;
 use rgit_hash::ObjectId;
 use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
@@ -423,7 +423,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
 
     // A merge or cherry-pick in progress, or conflicts in the index.
-    let (index, _) = repo.read_index()?;
+    let (index, _) = repo.read_index_sparse()?;
     if index.has_conflicts() {
         eprintln!("error: {}", msg::UNMERGED);
         ctx.advisor(&repo.config)?
@@ -508,6 +508,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         autostash,
         verify_signatures: args.verify_signatures == 1,
         into_name: args.into_name.clone(),
+        message_given: !args.messages.is_empty(),
     };
     let mut s = Session {
         ctx,
@@ -607,10 +608,10 @@ impl Session<'_> {
         }
         let config = &self.repo.config;
         let b = rgit_remote::BranchConfig::from_config(config, &rgit_bstr::to_bytes(&branch))
-            .map_err(|e| fatal(e.to_string()))?;
-        let remotes = rgit_remote::Remotes::from_config(config).map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
+        let remotes = rgit_remote::Remotes::from_config(config).map_err(|e| Die::from_error(&e))?;
         let full = rgit_remote::upstream_ref(&remotes, Some(&self.repo.setup.git_dir), Some(&b))
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let full = rgit_bstr::from_vec(full.into());
         let short = ["refs/heads/", "refs/tags/", "refs/remotes/"]
             .iter()
@@ -718,14 +719,14 @@ impl Session<'_> {
         };
         let config = &self.repo.config;
         let b = rgit_remote::BranchConfig::from_config(config, &rgit_bstr::to_bytes(branch))
-            .map_err(|e| fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         let Some(remote) = &b.remote else {
             return Err(fatal(msg::NO_REMOTE));
         };
         let Some(merge) = b.merge.first() else {
             return Err(fatal(msg::NO_DEFAULT_UPSTREAM));
         };
-        let remotes = rgit_remote::Remotes::from_config(config).map_err(|e| fatal(e.to_string()))?;
+        let remotes = rgit_remote::Remotes::from_config(config).map_err(|e| Die::from_error(&e))?;
         match rgit_remote::upstream_ref(&remotes, Some(&self.repo.setup.git_dir), Some(&b)) {
             Ok(r) => Ok(rgit_bstr::from_vec(r.into())),
             Err(_) => Err(fatal(msg::no_remote_tracking_branch(
@@ -738,7 +739,7 @@ impl Session<'_> {
     fn merge(&mut self) -> CmdResult {
         let heads = self.heads()?;
         self.opts.action =
-            std::env::var("GIT_REFLOG_ACTION").unwrap_or_else(|_| session::action(&heads));
+            crate::argv::env_string("GIT_REFLOG_ACTION").unwrap_or_else(|| session::action(&heads));
         self.opts.head = self
             .repo
             .resolve("HEAD")
@@ -760,8 +761,8 @@ impl Session<'_> {
         let repo = &self.repo;
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
-        let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-        let (mut index, mtime) = repo.read_index()?;
+        let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
+        let (mut index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         crate::switch_branch::refresh_stat(&mut index, &checker);
         let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
@@ -776,11 +777,14 @@ impl Session<'_> {
             .map(|r| r.conflicts.iter().map(|c| c.path.clone()).collect())
             .unwrap_or_default();
         visible.sort();
+        let sparse_dirs = crate::sparse_index::sparse_dirs();
         let mut opts = rgit_unpack::Options {
             sparse: sparse_patterns.as_ref(),
+            sparse_dirs: &sparse_dirs,
             visible: &visible,
             update: true,
             show_all_errors: true,
+            keep_folded_directory_entries: true,
             paths: path_options(repo),
             excludes: self.args.overwrite_ignore.then_some(&mut excludes),
             ..rgit_unpack::Options::default()
@@ -792,7 +796,9 @@ impl Session<'_> {
                 for m in r.porcelain_messages(Porcelain::Merge) {
                     eprintln!("error: {m}");
                 }
-                eprintln!("{}", rgit_unpack::messages::ABORTING);
+                if r.aborts() {
+                    eprintln!("{}", rgit_unpack::messages::ABORTING);
+                }
                 return Err(Die::Exit(1));
             }
             Err(e) => return Err(unpack_failed(e)),
@@ -853,6 +859,18 @@ impl session::Host for Session<'_> {
 
     fn fatal(&mut self, message: String) -> Die {
         Die::Fatal(message)
+    }
+
+    fn fatal_noted(&mut self, message: String, notes: Vec<std::path::PathBuf>) -> Die {
+        let d = Die::Fatal(message);
+        if notes.is_empty() {
+            d
+        } else {
+            Die::Noted {
+                notes,
+                inner: Box::new(d),
+            }
+        }
     }
 
     fn unpack_error(&mut self, error: rgit_unpack::Error) -> Die {
@@ -967,8 +985,8 @@ impl session::Host for Session<'_> {
         let repo = &self.repo;
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
-        let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-        let (index, mtime) = repo.read_index()?;
+        let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
+        let (index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
         let wt = Worktree {
@@ -977,8 +995,10 @@ impl session::Host for Session<'_> {
             sink: &crate::callbacks::stderr_sink(),
         };
         let sparse_patterns = crate::sparse::load(repo);
+        let sparse_dirs = crate::sparse_index::sparse_dirs();
         let mut opts = rgit_unpack::Options {
             sparse: sparse_patterns.as_ref(),
+            sparse_dirs: &sparse_dirs,
             update: true,
             paths: path_options(repo),
             excludes: Some(&mut excludes),
@@ -1033,8 +1053,8 @@ impl session::Host for Session<'_> {
         let repo = &self.repo;
         let work_tree = repo.work_tree()?;
         let index_path = repo.setup.cwd.join(repo.index_path());
-        let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-        let (index, mtime) = repo.read_index()?;
+        let lock = LockFile::acquire(&index_path, &repo.index_lock_options()).map_err(lock_failed)?;
+        let (index, mtime) = repo.read_index_sparse()?;
         let checker = repo.checker(mtime)?;
         let wt = Worktree {
             root: &work_tree,
@@ -1042,8 +1062,10 @@ impl session::Host for Session<'_> {
             sink: &crate::callbacks::stderr_sink(),
         };
         let sparse_patterns = crate::sparse::load(repo);
+        let sparse_dirs = crate::sparse_index::sparse_dirs();
         let mut opts = rgit_unpack::Options {
             sparse: sparse_patterns.as_ref(),
+            sparse_dirs: &sparse_dirs,
             update: true,
             reset: true,
             paths: path_options(repo),
@@ -1136,8 +1158,13 @@ impl session::Host for Session<'_> {
         if dirty.is_empty() && tree == head_tree {
             return Ok(());
         }
-        rgit_refs::write_root_ref_file(&self.git_dir, "AUTO_MERGE", format!("{}\n", tree.to_hex()).as_bytes())
-            .map_err(|e| fatal(e.to_string()))?;
+        rgit_refs::write_root_ref_file(
+            &self.git_dir,
+            "AUTO_MERGE",
+            format!("{}\n", tree.to_hex()).as_bytes(),
+            repo.shared(),
+        )
+            .map_err(|e| Die::from_error(&e))?;
         if dirty.is_empty() {
             return Ok(());
         }
@@ -1149,7 +1176,7 @@ impl session::Host for Session<'_> {
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, &index)?;
         crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
-            .map_err(|e| fatal(e.to_string()))
+            .map_err(|e| Die::from_error(&e))
     }
 
     fn conflict_style(&mut self) -> Result<rgit_diff::merge::ConflictStyle, Die> {
@@ -1252,7 +1279,7 @@ impl session::Host for Session<'_> {
             use std::io::Read as _;
             std::io::stdin()
                 .read_to_end(&mut m)
-                .map_err(|e| fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
         } else {
             let path = Path::new(f);
             let path = if rgit_fs::path::is_absolute(path) {
@@ -1466,5 +1493,5 @@ fn check_strategies(ctx: &Context, names: &[String]) -> Result<(), Die> {
 /// Replaces the result's conflicted paths in `index` by their stages.
 pub(crate) fn add_conflicts(index: &mut Index, result: &MergeResult) -> Result<(), Die> {
     rgit_porcelain::merge::add_conflicts(index, result, crate::index_config::path_options())
-        .map_err(|e| fatal(e.to_string()))
+        .map_err(|e| Die::from_error(&e))
 }

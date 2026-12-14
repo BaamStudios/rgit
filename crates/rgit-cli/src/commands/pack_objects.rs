@@ -362,7 +362,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let specs = filters.borrow();
         let mut parsed = Vec::new();
         for spec in specs.iter() {
-            parsed.push(pw::ObjectFilter::parse(spec).map_err(|e| Die::Fatal(e.to_string()))?);
+            parsed.push(pw::ObjectFilter::parse(spec).map_err(|e| Die::from_error(&e))?);
         }
         match parsed.len() {
             0 => None,
@@ -428,8 +428,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     opts.reuse_object = reuse_object.get();
     opts.reuse_delta = reuse_delta.get() && reuse_object.get();
+    opts.release_memory = Some(release_memory);
 
     let odb = repo::odb_with_config(&setup, &config)?;
+    let cache_limit = odb.delta_base_cache_limit();
     let missing_action = match missing.borrow().as_deref() {
         // `--exclude-promisor-objects-best-effort` implies `allow-any`.
         None if best_effort.get() => Missing::AllowAny,
@@ -461,11 +463,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The objects come from a walk of revisions (where `--path-walk`
     // applies).
     let mut from_revs = false;
+    let mut included_packs: Vec<std::sync::Arc<rgit_pack::Pack>> = Vec::new();
     // The `delta` attribute matters when deltas are searched; git applies
     // it to the objects of a walk of revisions only, not to an object list.
     let search_wanted = opts.window > 0 && opts.max_depth > 0;
     // The excluded tips of the walk (what the reader has).
     let mut haves: Vec<ObjectId> = Vec::new();
+    let mut wants: Vec<ObjectId> = Vec::new();
+    let mut has_shallow = false;
     let (listed, mut bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
         let packs = crate::housekeeping::store::local_packs(&odb, &[]);
         let discarded = crate::housekeeping::cruft::read_pack_list(&mut input, &packs)?;
@@ -497,13 +502,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         cruft_mtimes = Some(selection.mtimes);
         (selection.objects, Vec::new())
     } else if let Some(follow) = stdin_packs.get() {
-        let objects = crate::housekeeping::stdin_packs::select(
+        let (objects, included) = crate::housekeeping::stdin_packs::select(
             &odb,
             &mut input,
             follow,
             unpacked.get(),
             exclude_promisor.get(),
         )?;
+        included_packs = included;
         (objects, Vec::new())
     } else if revs.get() || omit_promisor {
         from_revs = true;
@@ -517,8 +523,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if reflog.get() {
             extra.extend(crate::housekeeping::reach::all_reflog_objects(&crate::housekeeping::sources(&setup)));
         }
+        let mut index_names = std::collections::HashMap::new();
         if indexed_objects.get() {
-            extra.extend(crate::housekeeping::reach::all_index_objects(&crate::housekeeping::sources(&setup)));
+            let (ids, names) =
+                crate::housekeeping::reach::all_index_objects_named(&crate::housekeeping::sources(&setup));
+            extra.extend(ids);
+            index_names = names;
         }
         for id in extra {
             if odb.contains(&id) {
@@ -530,7 +540,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // Tips from `--all`, `--reflog` and `--indexed-objects`, as opposed
         // to the revisions read next.
         let from_sets: Vec<ObjectId> = tips.iter().map(|t| t.id).collect();
-        let mut tip_names = std::collections::HashMap::new();
+        let mut tip_names = index_names;
         read_revs(
             &mut input,
             &repo,
@@ -542,6 +552,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             -1 => config.bool("pack.usesparse").ok().flatten().unwrap_or(true),
             v => v > 0,
         };
+        has_shallow = !shallow_commits.is_empty();
         let source = pw::ShallowSource {
             inner: repo.source,
             shallow: shallow_commits,
@@ -581,10 +592,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 (true, false) => pw::LeaveOut::Objects(odb.promisor_objects()),
                 (true, true) => pw::LeaveOut::BestEffort(&in_promisor_packs),
             },
+            release: Some(release_memory),
         };
         haves = tips.iter().filter(|t| t.exclude).map(|t| t.id).collect();
+        // The walk reads many trees; a part of the usual cache serves it as
+        // well (set back to the whole when the walk is over).
+        odb.set_delta_base_cache_limit(cache_limit.min(WALK_CACHE));
+        wants = tips.iter().filter(|t| !t.exclude).map(|t| t.id).collect();
         let (mut listed, bases) = pw::enumerate_with(&source, hash, &tips, &walk)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Die::from_error(&e))?;
         // `--missing=allow-*`: the missing objects allowed are left out.
         if missing_action != Missing::Error {
             listed.retain(|o| odb.contains(&o.id) || !allow_missing(&o.id));
@@ -603,7 +619,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             inner: repo.source,
         };
         let mut listed =
-            pw::describe(&source, hash, &ids).map_err(|e| Die::Fatal(e.to_string()))?;
+            pw::describe(&source, hash, &ids).map_err(|e| Die::from_error(&e))?;
         for (o, (_, name_hash, _)) in listed.iter_mut().zip(&list) {
             o.name_hash = *name_hash;
         }
@@ -629,7 +645,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 .collect();
         extra.sort();
         listed.extend(
-            pw::describe(&repo.source, hash, &extra).map_err(|e| Die::Fatal(e.to_string()))?,
+            pw::describe(&repo.source, hash, &extra).map_err(|e| Die::from_error(&e))?,
         );
     }
     let skip = Skip {
@@ -696,8 +712,26 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         v => v > 0,
     };
+    // With a bitmap the objects of the walk are exactly those reachable
+    // from the wanted tips and not from the excluded ones (a plain walk
+    // also lists objects of older excluded commits that new commits
+    // happen to contain), in the order of the bitmap.
+    let mut bitmap_order: Option<Vec<ObjectId>> = None;
+    if use_bitmaps
+        && stdout.get()
+        && revs.get()
+        && !skip.any()
+        && !has_shallow
+        && filter.is_none()
+    {
+        if let Some(found) = crate::history::bitmap::walk(ctx, &setup, &wants, &haves) {
+            let have: std::collections::HashSet<ObjectId> = found.iter().copied().collect();
+            listed.retain(|o| have.contains(&o.id));
+            bitmap_order = Some(found);
+        }
+    }
     let reuse_mode = crate::bitmaps::PackReuse::from_config(&config);
-    let reused = if use_bitmaps && stdout.get() && revs.get() && !skip.any() {
+    let reused = if use_bitmaps && stdout.get() && revs.get() && !skip.any() && !has_shallow {
         crate::bitmaps::reusable(&odb, &listed, reuse_mode)
     } else {
         crate::bitmaps::Reused::default()
@@ -730,10 +764,44 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if show_progress {
         show_enumerated_reused(&listed, &bases, pack_reused);
     }
-    let mut ordered = pw::pack_order(&listed, &pw::tag_targets(repo.source, &listed));
+    let mut ordered = match &bitmap_order {
+        Some(order) => {
+            let mut by_id: std::collections::HashMap<ObjectId, ListedObject> =
+                listed.iter().map(|o| (o.id, *o)).collect();
+            let mut out: Vec<ListedObject> = order.iter().filter_map(|id| by_id.remove(id)).collect();
+            // Whatever the bitmap walk did not name keeps its place at the end.
+            out.extend(listed.iter().filter(|o| by_id.contains_key(&o.id)).copied());
+            out
+        }
+        None => {
+            let tag_map = pw::tag_targets(repo.source, &listed);
+            pw::pack_order_tagged(&listed, &tag_map, &tagged_objects(&repo))
+        }
+    };
     // The ordered copy is all the writing needs.
     drop(listed);
-    island_core_first(&mut ordered, opts.islands.as_deref());
+    // What the walk read of the trees is not needed again.
+    odb.set_delta_base_cache_limit(cache_limit);
+    // Pack reuse: the objects sent verbatim come first, in the order of
+    // the bitmapped pack, followed by the others in their usual order.
+    if !reused.order.is_empty() {
+        let mut by_id: std::collections::HashMap<ObjectId, ListedObject> = ordered
+            .iter()
+            .filter(|o| reused.ids.contains(&o.id))
+            .map(|o| (o.id, *o))
+            .collect();
+        let mut front: Vec<ListedObject> = Vec::with_capacity(by_id.len());
+        let mut uids: Vec<u64> = Vec::with_capacity(by_id.len());
+        for (id, uid) in &reused.order {
+            if let Some(o) = by_id.remove(id) {
+                front.push(o);
+                uids.push(*uid);
+            }
+        }
+        front.extend(ordered.iter().filter(|o| !reused.ids.contains(&o.id)).copied());
+        ordered = front;
+        opts.verbatim = Some(std::sync::Arc::new(pw::Verbatim { packs: uids }));
+    }
     // `--uri-protocol`: blobs of `uploadpack.blobPackfileUri` with a URI
     // of these protocols are left out; the client fetches their packs.
     let uri_lines = if stdout.get() && !uri_protocols.borrow().is_empty() {
@@ -759,23 +827,27 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
+    if stdin_packs.get().is_some() {
+        // An object is taken from the first of the named packs that has it.
+        opts.source_packs = Some(included_packs.iter().map(|p| p.path().to_path_buf()).collect());
+    }
     let write_region = rgit_trace::trace2::region("pack-objects", "write-pack-file", true);
     let summaries = if stdout.get() {
         let mut out = BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
         for line in &uri_lines {
-            writeln!(out, "{line}").map_err(|e| Die::Fatal(e.to_string()))?;
+            writeln!(out, "{line}").map_err(|e| Die::from_error(&e))?;
         }
         let (summary, mut out) =
             pw::write_thin_pack(out, hash, &ordered, &bases, &repo.source, &packs, &opts)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-        out.flush().map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
+        out.flush().map_err(|e| Die::from_error(&e))?;
         vec![summary]
     } else {
         // At least 1 MiB, as git-pack-objects(1) says.
         let limit = match max_pack_size.get() {
             u64::MAX => config
                 .int64("pack.packsizelimit")
-                .map_err(|e| Die::Fatal(e.to_string()))?
+                .map_err(|e| Die::from_error(&e))?
                 .filter(|&v| v > 0)
                 .map(|v| v as u64),
             0 => None,
@@ -783,7 +855,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         .map(|v| v.max(1 << 20));
         let files = PackFiles {
-            base: PathBuf::from(&args[0]),
+            shared: config.shared_repository(),
+            base: crate::argv::path(&args[0]).into_owned(),
             hash,
             index_version: match idx_version {
                 Some(v) => v,
@@ -962,7 +1035,7 @@ pub(crate) fn path_groups<S: pw::ObjectSource + ?Sized>(
     }
     let _walk = trace2::region("path-walk", "path-walk", true);
     let groups =
-        pw::path_groups(source, hash, listed, bases).map_err(|e| Die::Fatal(e.to_string()))?;
+        pw::path_groups(source, hash, listed, bases).map_err(|e| Die::from_error(&e))?;
     trace2::data_int("path-walk", "paths", groups.paths as i64, true);
     Ok(std::sync::Arc::new(groups))
 }
@@ -1121,14 +1194,6 @@ pub(crate) fn delta_island_sets<S: pw::ObjectSource + ?Sized>(
     ))))
 }
 
-/// `pack.islandCore`: the objects of the core island go first, each part
-/// in its order.
-pub(crate) fn island_core_first(ordered: &mut [ListedObject], islands: Option<&pw::Islands>) {
-    if let Some(islands) = islands {
-        ordered.sort_by_key(|o| !islands.in_core(&o.id));
-    }
-}
-
 /// The pack settings from configuration: `pack.window`, `pack.depth`,
 /// `pack.windowMemory`, `pack.threads`, `pack.compression` (else
 /// `core.compression`) and `core.bigFileThreshold`. Also used by `push`.
@@ -1185,6 +1250,8 @@ struct PackFiles<'a> {
     max_pack_size: Option<u64>,
     /// For a cruft pack: the time of each object, written as `.mtimes`.
     mtimes: Option<&'a std::collections::HashMap<ObjectId, u32>>,
+    /// `core.sharedRepository`.
+    shared: rgit_fs::SharedRepository,
 }
 
 impl PackFiles<'_> {
@@ -1213,7 +1280,7 @@ impl PackFiles<'_> {
     ) -> Result<Vec<pw::PackSummary>, Die> {
         let dir = self.dir();
         let mut temps = TempFiles(Vec::new());
-        let fatal = |e: pw::WriteError| Die::Fatal(e.to_string());
+        let fatal = |e: pw::WriteError| Die::from_error(&e);
         let mut written: Vec<(pw::PackSummary, PathBuf)> = Vec::new();
         match self.max_pack_size {
             None => {
@@ -1260,7 +1327,7 @@ impl PackFiles<'_> {
             let indexed = summary.indexed(self.hash);
             let mut files = vec![(tmp_pack, "pack")];
             if self.rev {
-                let bytes = indexed.rev_bytes().map_err(|e| Die::Fatal(e.to_string()))?;
+                let bytes = indexed.rev_bytes().map_err(|e| Die::from_error(&e))?;
                 let tmp = dir.join(format!("tmp_rev_{}_{n}", std::process::id()));
                 temps.0.push((tmp.clone(), "rev"));
                 std::fs::write(&tmp, bytes).map_err(|e| write_error(&tmp, &e))?;
@@ -1281,13 +1348,13 @@ impl PackFiles<'_> {
             }
             let bytes = indexed
                 .index_bytes(self.index_version)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
+                .map_err(|e| Die::from_error(&e))?;
             let tmp = dir.join(format!("tmp_idx_{}_{n}", std::process::id()));
             temps.0.push((tmp.clone(), "idx"));
             std::fs::write(&tmp, bytes).map_err(|e| write_error(&tmp, &e))?;
             files.push((tmp, "idx"));
             for (tmp, ext) in &files {
-                set_read_only(tmp);
+                let _ = rgit_fs::make_read_only(tmp, self.shared);
                 let dest = self.final_name(&summary.checksum, ext);
                 rgit_fs::rename(tmp, &dest).map_err(|e| write_error(&dest, &e))?;
                 temps.0.retain(|(p, _)| p != tmp);
@@ -1313,21 +1380,6 @@ impl Drop for TempFiles {
     }
 }
 
-#[cfg(unix)]
-fn set_read_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444));
-}
-
-#[cfg(not(unix))]
-fn set_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut p = meta.permissions();
-        p.set_readonly(true);
-        let _ = std::fs::set_permissions(path, p);
-    }
-}
-
 /// `pack.compression`, else `core.compression`; `-1` is zlib's default.
 fn check_level(level: i64) -> Result<Option<u32>, Die> {
     rgit_porcelain::push::compression_level(level).map_err(Die::Fatal)
@@ -1338,7 +1390,7 @@ fn read_line(input: &mut dyn BufRead) -> Result<Option<String>, Die> {
     match input.read_until(b'\n', &mut buf) {
         Ok(0) => Ok(None),
         Ok(_) => Ok(Some(String::from_utf8_lossy(&buf).into_owned())),
-        Err(e) => Err(Die::Fatal(e.to_string())),
+        Err(e) => Err(Die::from_error(&e)),
     }
 }
 
@@ -1421,7 +1473,7 @@ struct Repo<'a> {
 fn shallow_file_commits(ctx: &Context, setup: &rgit_repo::Setup) -> Vec<ObjectId> {
     let file = match ctx.shallow_file.as_deref() {
         Some("") => return Vec::new(),
-        Some(f) => PathBuf::from(f),
+        Some(f) => crate::argv::path(f).into_owned(),
         None => rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default()),
     };
     rgit_fetch::shallow::read(&file, setup.format.object_format)
@@ -1686,8 +1738,121 @@ impl Skip {
     }
 }
 
+/// Bytes of the delta base cache the walk of `--revs` keeps: it reads each
+/// tree once or twice, and more only holds memory (the full cache is set
+/// again for the writing).
+const WALK_CACHE: usize = 32 << 20;
+
 /// `--include-tag`: annotated tags under `refs/tags/` whose target
 /// (through any further tags) is packed, with the tags in between.
+/// What the references under `refs/tags/` point to, and what that peels to: the
+/// objects git writes ahead of the others.
+/// Give the allocator's free pages back: the walk and the search leave
+/// much freed memory behind that the next phase would otherwise keep
+/// next to its own.
+pub(crate) fn release_memory() {
+    tune_allocator();
+    #[cfg(feature = "mimalloc")]
+    // SAFETY: `mi_collect` may be called at any time.
+    unsafe {
+        libmimalloc_sys::mi_collect(true);
+    }
+    drop_code_pages();
+}
+
+/// Let go of the pages of the program's code that are mapped but not in
+/// use: the kernel maps the pages around each one it faults in, so a run
+/// of a second or two ends up with several MB of code resident that it
+/// does not use (git has about 2 MB). The pages in use are faulted in
+/// again from the page cache at once.
+#[cfg(target_os = "linux")]
+fn drop_code_pages() {
+    static RANGES: std::sync::OnceLock<Vec<(usize, usize)>> = std::sync::OnceLock::new();
+    let ranges = RANGES.get_or_init(|| {
+        let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else {
+            return Vec::new();
+        };
+        // The read-only mappings of files (the program, libc, ...) that
+        // hold no written page (`Anonymous: 0`; a relocated table does).
+        let mut out = Vec::new();
+        let mut current: Option<(usize, usize)> = None;
+        for line in smaps.lines() {
+            let mut f = line.split_whitespace();
+            let first = f.next().unwrap_or("");
+            if first.contains('-') && !first.ends_with(':') {
+                current = None;
+                let perms = f.next().unwrap_or("");
+                let path = f.nth(3);
+                if (perms.starts_with("r-x") || perms.starts_with("r--"))
+                    && perms.ends_with('p')
+                    && path.is_some_and(|p| p.starts_with('/'))
+                    && let Some((a, b)) = first.split_once('-')
+                    && let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16))
+                {
+                    current = Some((a, b));
+                }
+            } else if first == "Anonymous:" {
+                if let (Some(range), Some("0")) = (current.take(), f.next()) {
+                    out.push(range);
+                }
+            }
+        }
+        out
+    });
+    for &(a, b) in ranges {
+        // SAFETY: the range is a read-only mapping of the executable's
+        // own file; dropped pages are read from the file again.
+        unsafe {
+            libc::madvise(a as *mut libc::c_void, b - a, libc::MADV_DONTNEED);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn drop_code_pages() {}
+
+/// mimalloc purges the pages it no longer uses after a delay, but with
+/// its option unset (as `main` leaves it) the large blocks of the delta
+/// search stay around. Purging at once (the delay 0) kept the peak of
+/// `git.git` and `gitea.git` with all threads about 80 MB lower than the
+/// delay 10 did, without a change in time.
+pub(crate) fn tune_allocator() {
+    #[cfg(feature = "mimalloc")]
+    // SAFETY: option 15 is `purge_delay` in mimalloc 2.x and 3.x.
+    unsafe {
+        const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+        if libmimalloc_sys::mi_version() / 10000 >= 2 {
+            libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
+        }
+    }
+}
+
+fn tagged_objects(repo: &Repo<'_>) -> rgit_hash::OidSet {
+    let mut out = rgit_hash::OidSet::default();
+    let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {
+        return out;
+    };
+    for item in items {
+        let IterItem::Ref(r) = item else { continue };
+        let Some(mut id) = r.oid else { continue };
+        out.insert(id);
+        for _ in 0..64 {
+            let Ok(Some(o)) = pw::ObjectSource::read(&repo.source, &id) else {
+                break;
+            };
+            if o.kind != ObjectKind::Tag {
+                break;
+            }
+            match rgit_object::Tag::parse(repo.hash, &o.data).and_then(|t| t.object()) {
+                Ok(next) => id = next,
+                Err(_) => break,
+            }
+        }
+        out.insert(id);
+    }
+    out
+}
+
 fn add_tags(repo: &Repo<'_>, listed: &mut Vec<ListedObject>) {
     let mut have: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
     let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {

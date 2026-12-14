@@ -1,4 +1,4 @@
 # Version of the conformance suite this rgit revision is tested against.
 # Repository: https://github.com/BaamStudios/rgit-conformance (GPL-2.0, separate work)
 repo = "https://github.com/BaamStudios/rgit-conformance.git"
-commit = "e4e61f55028e681229314639e6a18e6f7e15be63"
+commit = "ae1e1d7ce884c1cf1dbbb2787772aa1be83d2508"

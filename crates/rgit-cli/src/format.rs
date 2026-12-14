@@ -27,8 +27,10 @@ pub fn parse<F>(
     let mut i = 0;
     while i < b.len() {
         if b[i] != b'%' {
-            lit.push(b[i]);
-            i += 1;
+            // Names and arguments that are not UTF-8 are escaped in `fmt`.
+            let end = fmt[i..].find('%').map_or(b.len(), |p| i + p);
+            lit.extend_from_slice(&rgit_bstr::to_bytes(&fmt[i..end]));
+            i = end;
             continue;
         }
         let rest = &fmt[i + 1..];

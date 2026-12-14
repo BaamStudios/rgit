@@ -94,7 +94,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let args = parse(argv)?;
     let config = repo::config(ctx, &setup);
-    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
     let env = SystemEnv::default();
     let settings = Settings {
         env: &env,
@@ -104,7 +104,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         sink: crate::callbacks::stderr_sink(),
         credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
-    let http = DumbHttp::connect(&args.url, &settings).map_err(|e| Die::Fatal(e.to_string()))?;
+    let http = DumbHttp::connect(&args.url, &settings).map_err(|e| Die::from_error(&e))?;
     if let Some(name) = &args.packfile {
         return fetch_single_pack(ctx, &repo, http, &args, name);
     }
@@ -113,7 +113,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut targets: Vec<(String, Option<String>)> = Vec::new();
     if args.stdin {
         for line in std::io::stdin().lock().lines() {
-            let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
+            let line = line.map_err(|e| Die::from_error(&e))?;
             if line.is_empty() {
                 continue;
             }
@@ -146,14 +146,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if let Some(r) = r {
             let mut u = RefUpdate::update(format!("refs/{r}"), *oid, None);
             u.message = "fetch from http".into();
-            tx.push(u).map_err(|e| Die::Fatal(e.to_string()))?;
+            tx.push(u).map_err(|e| Die::from_error(&e))?;
         }
     }
     let committed = tx.commit(&mut NoHooks);
     for k in &walked.keeps {
         let _ = std::fs::remove_file(k);
     }
-    committed.map_err(|e| Die::Fatal(e.to_string()))?;
+    committed.map_err(|e| Die::from_error(&e))?;
     Ok(0)
 }
 
@@ -167,10 +167,10 @@ fn resolve(
     if let Ok(oid) = ObjectId::from_hex(repo.hash, name.as_bytes()) {
         return Ok(oid);
     }
-    let base = Url::parse(url).map_err(|e| Die::Fatal(e.to_string()))?;
+    let base = Url::parse(url).map_err(|e| Die::from_error(&e))?;
     let text = remote
         .get_file(&base.join(&format!("refs/{name}")))
-        .map_err(|e| Die::Fatal(e.to_string()))?
+        .map_err(|e| Die::from_error(&e))?
         .ok_or_else(|| Die::Fatal(format!("couldn't find {name}")))?;
     ObjectId::from_hex(repo.hash, text.trim_ascii())
         .map_err(|_| Die::Fatal(format!("couldn't find {name}")))
@@ -185,9 +185,9 @@ fn fetch_single_pack(
     args: &Args,
     name: &str,
 ) -> CmdResult {
-    let url = Url::parse(&args.url).map_err(|e| Die::Fatal(e.to_string()))?;
+    let url = Url::parse(&args.url).map_err(|e| Die::from_error(&e))?;
     let dir = repo.objects_dir().join("pack");
-    std::fs::create_dir_all(&dir).map_err(|e| Die::Fatal(e.to_string()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| Die::from_error(&e))?;
     let tmp: PathBuf = dir.join(format!("pack-{name}.pack.temp"));
     let fail = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
     // The download goes to `pack-<name>.pack.temp`. When that exists (an
