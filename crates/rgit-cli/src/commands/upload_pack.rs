@@ -6,8 +6,9 @@
 //! This file finds the repository and connects standard input and output
 //! to the service in `rgit_server::upload_pack`, which speaks protocol
 //! v0, v1 and v2 (`GIT_PROTOCOL` says which one the client asks for).
-//! The pack is made by `rgit pack-objects`, started as a child process
-//! (or by `uploadpack.packObjectsHook`).
+//! The pack is made in this process (`rgit_server::pack_gen`, the code
+//! `rgit pack-objects` uses); `rgit pack-objects` is started as a child
+//! only for `uploadpack.packObjectsHook` and `sparse:oid=` filters.
 //!
 //! `<directory>` may be the repository's work tree or git directory; like
 //! git, `<directory>/.git`, `<directory>`, `<directory>.git/.git` and
@@ -209,7 +210,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         shallow,
     };
 
-    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
+    // The pack is made in this process (`pack-objects` as a child only for
+    // `uploadpack.packObjectsHook` and `sparse:oid=` filters), which like
+    // that child must not fetch missing objects from a promisor remote of
+    // the served repository (git-upload-pack(1), GIT_NO_LAZY_FETCH).
+    crate::promisor::refuse_fetching();
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut opts = service::Options::new(vec![exe.into_os_string()]);
     opts.protocol = protocol;
     opts.stateless_rpc = stateless_rpc.get();

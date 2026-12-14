@@ -21,20 +21,16 @@ use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use rgit_config::{ConfigSet, LoadOptions, StaticRepoFacts, SystemEnv, sources};
-use rgit_fs::TempFile;
 use rgit_hash::{HashKind, ObjectId};
-use rgit_object::fsck::{self, Control, MsgId, Severity};
+use rgit_ingest::{Checks, FsckSettings, Level, Report};
 use rgit_pack::index_pack::{
     self as ip, IndexVersion, IndexedPack, Input, ObjectDb, ObjectHook, Options, Progress,
     messages as m,
 };
 use rgit_odb::LooseOptions;
-use rgit_pack::ObjectKind;
 
-use crate::commands::fsck::StrictSettings;
 use crate::prelude::*;
 
 /// What the command line asked for.
@@ -48,7 +44,7 @@ struct Args {
     /// `--fsck-objects` or `--strict`.
     fsck: bool,
     /// `<msg-id>=<severity>` overrides and skip lists.
-    settings: StrictSettings,
+    settings: FsckSettings,
     self_contained: bool,
     verify: bool,
     /// `--verify-stat` (`Some(false)`) / `--verify-stat-only` (`Some(true)`).
@@ -295,176 +291,21 @@ fn load_config(ctx: &Context, repo: Option<&Repo>) -> ConfigSet {
     set
 }
 
-/// `--strict` / `--fsck-objects` / `--check-self-contained-and-connected`.
-struct Checks<'a> {
-    hash: HashKind,
-    fsck: bool,
-    settings: &'a StrictSettings,
-    /// Collected links, when connectivity is checked.
-    links: Option<Mutex<Vec<ObjectId>>>,
-    /// `.gitmodules` / `.gitattributes` blobs named by trees, to check
-    /// after indexing (with `fsck`).
-    queued: Mutex<Vec<(ObjectId, fsck::SpecialFile)>>,
-    /// Shallow commits (`$GIT_SHALLOW_FILE` or `shallow`): their parents
-    /// are not links.
-    shallow: HashSet<ObjectId>,
-}
+/// Diagnostics of the checks go to standard error as they come.
+struct StderrReport;
 
-impl Checks<'_> {
-    fn severity(&self, id: MsgId) -> Severity {
-        self.settings.severity(id)
+impl Report for StderrReport {
+    fn line(&self, level: Level, text: &str) {
+        let mut err = crate::argv::stderr();
+        let _ = writeln!(err, "{}{text}", level.prefix());
     }
 
-    fn collect_links(
-        &self,
-        id: &ObjectId,
-        kind: ObjectKind,
-        data: &[u8],
-        out: &Mutex<Vec<ObjectId>>,
-    ) {
-        let mut found = Vec::new();
-        match kind {
-            ObjectKind::Tree => {
-                for e in rgit_object::TreeIter::new(self.hash, data) {
-                    let Ok(e) = e else { break };
-                    // Submodule commits live in another repository.
-                    if e.mode_bits & 0o170000 != 0o160000 {
-                        found.push(e.oid);
-                    }
-                }
-            }
-            ObjectKind::Commit => {
-                if let Ok(c) = rgit_object::Commit::parse(self.hash, data) {
-                    found.extend(c.tree());
-                    if let Ok(p) = c.parents() {
-                        if !self.shallow.contains(id) {
-                            found.extend(p);
-                        }
-                    }
-                }
-            }
-            ObjectKind::Tag => {
-                if let Ok(t) = rgit_object::Tag::parse(self.hash, data) {
-                    found.extend(t.object());
-                }
-            }
-            ObjectKind::Blob => {}
-        }
-        if !found.is_empty() {
-            out.lock().unwrap_or_else(|p| p.into_inner()).extend(found);
+    fn lines(&self, lines: &[(Level, String)]) {
+        let mut err = crate::argv::stderr();
+        for (level, text) in lines {
+            let _ = writeln!(err, "{}{text}", level.prefix());
         }
     }
-}
-
-impl ObjectHook for Checks<'_> {
-    fn object(&self, id: &ObjectId, kind: ObjectKind, data: &[u8]) -> Result<(), String> {
-        if let Some(links) = &self.links {
-            self.collect_links(id, kind, data, links);
-        }
-        if !self.fsck || self.settings.skip.contains(id) {
-            return Ok(());
-        }
-        if kind == ObjectKind::Tree {
-            let mut found = Vec::new();
-            for e in rgit_object::TreeIter::new(self.hash, data) {
-                let Ok(e) = e else { break };
-                if e.mode_bits & 0o170000 != 0o100000 {
-                    continue;
-                }
-                if let Some(f @ (fsck::SpecialFile::Gitmodules | fsck::SpecialFile::Gitattributes)) =
-                    fsck::special_file(e.name)
-                {
-                    found.push((e.oid, f));
-                }
-            }
-            if !found.is_empty() {
-                self.queued
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .extend(found);
-            }
-        }
-        let okind = match kind {
-            ObjectKind::Commit => rgit_object::ObjectKind::Commit,
-            ObjectKind::Tree => rgit_object::ObjectKind::Tree,
-            ObjectKind::Blob => rgit_object::ObjectKind::Blob,
-            ObjectKind::Tag => rgit_object::ObjectKind::Tag,
-        };
-        let mut failed = false;
-        let mut lines = Vec::new();
-        fsck::check_object(
-            okind,
-            self.hash,
-            data,
-            &fsck::Options::default(),
-            &mut |f| {
-                match self.severity(f.id) {
-                    Severity::Ignore => {}
-                    Severity::Warn | Severity::Info => {
-                        lines.push(format!("warning: {}", m::fsck_finding(id, &f)));
-                    }
-                    Severity::Error | Severity::Fatal => {
-                        if let Some(c) = &f.cause {
-                            lines.push(format!("error: {c}"));
-                        }
-                        lines.push(format!("error: {}", m::fsck_finding(id, &f)));
-                        failed = true;
-                        return Control::Stop;
-                    }
-                }
-                Control::Continue
-            },
-        );
-        if !lines.is_empty() {
-            let mut err = crate::argv::stderr();
-            for l in lines {
-                let _ = writeln!(err, "{l}");
-            }
-        }
-        if failed {
-            Err(m::FSCK_ERROR.to_string())
-        } else {
-            Ok(())
-        }
-    }
-}
-
-/// `.gitmodules` blobs of the pack (`--strict` / `--fsck-objects`).
-fn check_gitmodules(
-    checks: &Checks<'_>,
-    pack_file: &Path,
-    hash: HashKind,
-    indexed: &IndexedPack,
-    ids: &[ObjectId],
-) -> Result<(), Die> {
-    let idx = indexed.index_bytes(IndexVersion::default()).map_err(fail)?;
-    let data = std::fs::read(pack_file).map_err(|e| Die::Fatal(m::cannot_create(pack_file, &e)))?;
-    let pack = rgit_pack::Pack::from_bytes(idx, data, pack_file, hash).map_err(|e| Die::from_error(&e))?;
-    let mut cache = rgit_pack::DeltaBaseCache::default();
-    let mut failed = false;
-    for id in ids.iter().filter(|id| !checks.settings.skip.contains(id)) {
-        let Ok(Some(obj)) = pack.read(id, &mut cache) else {
-            continue;
-        };
-        if obj.kind != ObjectKind::Blob {
-            continue;
-        }
-        for (msg_id, text) in crate::commands::fsck::gitmodules::check(&obj.data) {
-            let finding = format!("{}: {text}", msg_id.name());
-            match checks.severity(msg_id) {
-                Severity::Ignore => {}
-                Severity::Warn | Severity::Info => eprintln!("warning: {}", m::fsck_finding(id, &finding)),
-                Severity::Error | Severity::Fatal => {
-                    eprintln!("error: {}", m::fsck_finding(id, &finding));
-                    failed = true;
-                }
-            }
-        }
-    }
-    if failed {
-        return Err(Die::Fatal(m::FSCK_ERROR.into()));
-    }
-    Ok(())
 }
 
 /// Removes a file on drop unless disarmed.
@@ -490,67 +331,41 @@ fn sibling(name: &str, ext: &str) -> Option<String> {
     name.strip_suffix(".pack").map(|b| format!("{b}.{ext}"))
 }
 
-/// The `.rev` name for an index name.
 fn rev_name(idx: &str) -> String {
-    match idx.strip_suffix(".idx") {
-        Some(b) => format!("{b}.rev"),
-        None => format!("{idx}.rev"),
-    }
+    rgit_ingest::rev_name(idx)
 }
 
-/// Write `data` to `dest` through a temporary file in its directory.
 fn write_file(
     dest: &Path,
     prefix: &str,
     shared: rgit_fs::SharedRepository,
     data: &[u8],
 ) -> Result<(), Die> {
-    let dir = match dest.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let mut tmp = TempFile::with_mode(&dir, prefix, 0o444, shared)
-        .map_err(|e| Die::Fatal(m::cannot_create(&dir.join(format!("{prefix}XXXXXX")), &e)))?;
-    tmp.write_all(data)
-        .map_err(|e| Die::Fatal(m::cannot_create(tmp.path(), &e)))?;
-    tmp.persist(dest)
-        .map_err(|e| Die::Fatal(m::cannot_rename(dest, &e)))
+    rgit_ingest::write_file(dest, prefix, shared, data).map_err(die)
 }
 
-/// Create the `.keep` file; `Ok(false)` if it already exists.
 fn write_keep(path: &Path, msg: &str) -> Result<bool, Die> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    match opts.open(path) {
-        Ok(mut f) => {
-            if !msg.is_empty() {
-                f.write_all(format!("{msg}\n").as_bytes())
-                    .map_err(|e| Die::Fatal(m::cannot_write_keep(path, &e)))?;
-            }
-            Ok(true)
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(Die::Fatal(m::cannot_write_keep(path, &e))),
-    }
+    rgit_ingest::write_keep(path, msg).map_err(die)
 }
 
-fn config_bool(cfg: &ConfigSet, key: &str) -> Option<bool> {
-    cfg.bool(key).ok().flatten()
+/// The command's error for a failure of the library.
+fn die(e: rgit_ingest::Error) -> Die {
+    match e {
+        rgit_ingest::Error::Pack(e) => fail(e),
+        other => Die::from_error(&other),
+    }
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut args = parse_args(argv)?;
     let repo = discover(ctx)?;
-    args.settings.resolve(
-        args.object_format
-            .or(repo.as_ref().map(|r| r.hash))
-            .unwrap_or(HashKind::Sha1),
-    )?;
+    args.settings
+        .resolve(
+            args.object_format
+                .or(repo.as_ref().map(|r| r.hash))
+                .unwrap_or(HashKind::Sha1),
+        )
+        .map_err(Die::Fatal)?;
     let cfg = load_config(ctx, repo.as_ref());
     // Outside a repository nothing is shared.
     let shared = if repo.is_some() {
@@ -590,33 +405,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None => None,
     };
 
-    let mut version = args.index_version.unwrap_or_else(|| {
-        let v = cfg.int("pack.indexversion").ok().flatten().unwrap_or(2);
-        IndexVersion {
-            version: if v == 1 { 1 } else { 2 },
-            ..IndexVersion::default()
-        }
-    });
+    let pack_settings = rgit_ingest::PackSettings::from_config(&cfg).map_err(|e| Die::from_error(&e))?;
+    let mut version = args.index_version.unwrap_or(pack_settings.index_version);
     let write_rev = args.rev_index.unwrap_or_else(|| {
         match std::env::var("GIT_TEST_WRITE_REV_INDEX") {
             Ok(v) if !v.is_empty() => rgit_config::value::parse_bool(Some(v.as_bytes())).unwrap_or(true),
-            _ => config_bool(&cfg, "pack.writereverseindex").unwrap_or(true),
+            _ => pack_settings.write_rev,
         }
     });
-    let threads = args.threads.unwrap_or_else(|| {
-        cfg.int("pack.threads")
-            .ok()
-            .flatten()
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0)
-    });
+    let threads = args.threads.unwrap_or(pack_settings.threads);
     // Objects appended by --fix-thin are compressed like loose objects.
-    let compression = cfg
-        .int("core.loosecompression")
-        .ok()
-        .flatten()
-        .or_else(|| cfg.int("core.compression").ok().flatten())
-        .unwrap_or(1) as i32;
+    let compression = pack_settings.compression_level;
 
     // --verify: the index to compare with.
     let existing_index = if args.verify {
@@ -647,23 +446,25 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let odb = repo
         .as_ref()
         .map(|r| crate::odb_env::open_with_packs(r.objects_dir(), hash, LooseOptions::default()));
-    let checks = Checks {
-        hash,
-        fsck: args.fsck,
-        settings: &args.settings,
-        links: (args.strict || args.self_contained).then(|| Mutex::new(Vec::new())),
-        queued: Mutex::new(Vec::new()),
-        shallow: repo
-            .as_ref()
-            .map(|r| {
-                rgit_fetch::shallow::read(&rgit_fetch::shallow::file_for(&r.common_dir, &rgit_config::SystemEnv::default()), hash)
-                    .into_iter()
-                    .collect()
-            })
-            .unwrap_or_default(),
+    let links = args.strict || args.self_contained;
+    let shallow: HashSet<ObjectId> = match (&repo, links) {
+        (Some(r), true) => rgit_fetch::shallow::read(
+            &rgit_fetch::shallow::file_for(&r.common_dir, &rgit_config::SystemEnv::default()),
+            hash,
+        )
+        .into_iter()
+        .collect(),
+        _ => HashSet::new(),
     };
-    let hook: Option<&dyn ObjectHook> =
-        (args.fsck || args.self_contained).then_some(&checks as &dyn ObjectHook);
+    let checks = Checks::new(
+        hash,
+        args.fsck,
+        links,
+        &args.settings,
+        shallow,
+        &StderrReport,
+    );
+    let hook: Option<&dyn ObjectHook> = checks.is_active().then_some(&checks as &dyn ObjectHook);
 
     let mut opts = Options::new(hash);
     opts.threads = threads;
@@ -672,10 +473,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.reject_duplicates = args.strict || args.verify;
     opts.pack_header = args.pack_header;
     opts.compression_level = compression;
-    opts.big_file_threshold = cfg
-        .ulong("core.bigfilethreshold")
-        .map_err(|e| Die::from_error(&e))?
-        .unwrap_or(rgit_odb::DEFAULT_BIG_FILE_THRESHOLD);
+    opts.big_file_threshold = pack_settings.big_file_threshold;
     // Data after the pack on a pipe belongs to the caller and is passed
     // on to stdout; in a regular file it is junk.
     opts.allow_trailing_data = args.stdin && !stdin_is_file();
@@ -689,40 +487,56 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         args.verbose.then_some(&mut meter as &mut (dyn Progress + 'static));
     let db: Option<&dyn ObjectDb> = odb.as_ref().map(|o| o as &dyn ObjectDb);
 
+    // A pack from standard input without a name is stored in the object
+    // directory by the library.
+    if args.stdin && args.pack.is_none() {
+        let repo = repo.as_ref().expect("checked");
+        let objects_dir = repo.objects_dir();
+        let params = rgit_ingest::StoreParams {
+            objects_dir: &objects_dir,
+            odb: odb.as_ref().expect("a repository has an object database"),
+            options: opts,
+            checks: Some(&checks),
+            self_contained: args.self_contained,
+            index_version: version,
+            write_rev,
+            keep: args.keep.as_deref(),
+            promisor: args.promisor.as_deref(),
+            index_path: index_name.as_deref().map(Path::new),
+            shared,
+        };
+        let stdin = io::stdin();
+        let mut lock = stdin.lock();
+        let stored = rgit_ingest::store_pack(&mut lock, &params, progress, None).map_err(die)?;
+        let mut out = rgit_fs::stdio::stdout().lock();
+        let hex = stored.checksum.to_hex();
+        let _ = out.write_all(
+            format!("{}\t{hex}\n", if stored.kept { "keep" } else { "pack" }).as_bytes(),
+        );
+        for id in &stored.missing_gitmodules {
+            let _ = writeln!(out, "{id}");
+        }
+        let _ = out.write_all(stored.indexed.trailing_data());
+        let _ = out.flush();
+        return Ok(0);
+    }
+
     // Read the pack.
-    let mut pack_tmp: Option<TempFile> = None;
     let mut pack_guard = RemoveOnDrop(None);
     let indexed: IndexedPack = if args.stdin {
-        let (mut file, path) = match &args.pack {
-            Some(p) => {
-                let mut o = OpenOptions::new();
-                o.read(true).write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    o.mode(0o444);
-                }
-                let f = o
-                    .open(p)
-                    .map_err(|e| Die::Fatal(m::cannot_create(Path::new(p), &e)))?;
-                pack_guard.0 = Some(PathBuf::from(p));
-                (f, PathBuf::from(p))
-            }
-            None => {
-                let dir = repo.as_ref().expect("checked").objects_dir().join("pack");
-                let _ = rgit_fs::create_dir_all_shared(&dir, cfg.shared_repository());
-                let mut t = TempFile::with_mode(&dir, rgit_fs::PACK_PREFIX, 0o444, cfg.shared_repository()).map_err(|e| {
-                    Die::Fatal(m::cannot_create(&dir.join("tmp_pack_XXXXXX"), &e))
-                })?;
-                let f = t
-                    .file_mut()
-                    .try_clone()
-                    .map_err(|e| Die::Fatal(m::cannot_create(t.path(), &e)))?;
-                let p = t.path().to_path_buf();
-                pack_tmp = Some(t);
-                (f, p)
-            }
-        };
+        let p = args.pack.as_deref().expect("a named pack");
+        let mut o = OpenOptions::new();
+        o.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o444);
+        }
+        let mut file = o
+            .open(p)
+            .map_err(|e| Die::Fatal(m::cannot_create(Path::new(p), &e)))?;
+        pack_guard.0 = Some(PathBuf::from(p));
+        let path = PathBuf::from(p);
         let stdin = io::stdin();
         let mut lock = stdin.lock();
         ip::index_pack(
@@ -745,49 +559,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Special blobs named by trees but not in the pack: they must be
     // looked up locally. A missing `.gitmodules` blob is reported to the
     // caller after the pack name.
-    let mut missing_gitmodules = Vec::new();
-    {
-        let queued = std::mem::take(&mut *checks.queued.lock().unwrap_or_else(|p| p.into_inner()));
-        let in_pack: HashSet<ObjectId> = indexed.objects().iter().map(|o| o.id).collect();
-        let mut gitmodules_in_pack = Vec::new();
-        for (id, f) in queued {
-            if in_pack.contains(&id) {
-                if f == fsck::SpecialFile::Gitmodules && !gitmodules_in_pack.contains(&id) {
-                    gitmodules_in_pack.push(id);
-                }
-                continue;
-            }
-            let Some(db) = &odb else {
-                return Err(Die::Fatal(m::QUEUED_OUTSIDE_REPO.into()));
-            };
-            if f == fsck::SpecialFile::Gitmodules && !db.contains(&id) && !missing_gitmodules.contains(&id) {
-                missing_gitmodules.push(id);
-            }
-        }
-        if !gitmodules_in_pack.is_empty() {
-            let pack_file = match (&pack_tmp, &args.pack) {
-                (Some(t), _) => t.path().to_path_buf(),
-                (None, Some(p)) => PathBuf::from(p),
-                (None, None) => unreachable!("a pack was read"),
-            };
-            check_gitmodules(&checks, &pack_file, hash, &indexed, &gitmodules_in_pack)?;
-        }
-    }
-
-    // Connectivity.
-    if let Some(links) = &checks.links {
-        let links = std::mem::take(&mut *links.lock().unwrap_or_else(|p| p.into_inner()));
-        let have: HashSet<ObjectId> = indexed.objects().iter().map(|o| o.id).collect();
-        for l in links {
-            if have.contains(&l) {
-                continue;
-            }
-            let local = !args.self_contained && odb.as_ref().is_some_and(|o| o.contains(&l));
-            if !local {
-                return Err(Die::Fatal(m::missing_link(&l)));
-            }
-        }
-    }
+    let pack_file = PathBuf::from(args.pack.as_deref().expect("a named pack"));
+    let missing_gitmodules = checks
+        .check_special(&indexed, &pack_file, odb.as_ref())
+        .map_err(|e| Die::from_error(&e))?;
+    checks
+        .check_links(&indexed, odb.as_ref(), args.self_contained)
+        .map_err(|e| Die::from_error(&e))?;
 
     let index = indexed.index_bytes(version).map_err(fail)?;
     if let Some(old) = existing_index {
@@ -819,48 +597,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None
     };
     let mut kept = false;
-    match pack_tmp {
-        Some(tmp) => {
-            let dir = tmp.path().parent().expect("in objects/pack").to_path_buf();
-            let base = dir.join(format!("pack-{hex}"));
-            let with = |ext: &str| base.with_extension(ext);
-            if let Some(msg) = &args.keep {
-                kept = write_keep(&with("keep"), msg)?;
-            }
-            if let Some(msg) = &args.promisor {
-                let text = if msg.is_empty() {
-                    String::new()
-                } else {
-                    format!("{msg}\n")
-                };
-                write_file(&with("promisor"), "tmp_promisor_", shared, text.as_bytes())?;
-            }
-            tmp.persist(with("pack"))
-                .map_err(|e| Die::Fatal(m::cannot_rename(&with("pack"), &e)))?;
-            let idx = match &index_name {
-                Some(i) => PathBuf::from(i),
-                None => with("idx"),
-            };
-            if let Some(rev) = &rev {
-                let rev_path = match &index_name {
-                    Some(i) => PathBuf::from(rev_name(i)),
-                    None => with("rev"),
-                };
-                write_file(&rev_path, "tmp_rev_", shared, rev)?;
-            }
-            write_file(&idx, "tmp_idx_", shared, &index)?;
-        }
-        None => {
-            let idx = index_name.expect("named pack");
-            if let (Some(msg), Some(k)) = (&args.keep, &keep_name) {
-                kept = write_keep(Path::new(k), msg)?;
-            }
-            if let Some(rev) = &rev {
-                write_file(Path::new(&rev_name(&idx)), "tmp_rev_", shared, rev)?;
-            }
-            write_file(Path::new(&idx), "tmp_idx_", shared, &index)?;
-        }
+    let idx = index_name.expect("named pack");
+    if let (Some(msg), Some(k)) = (&args.keep, &keep_name) {
+        kept = write_keep(Path::new(k), msg)?;
     }
+    if let Some(rev) = &rev {
+        write_file(Path::new(&rev_name(&idx)), "tmp_rev_", shared, rev)?;
+    }
+    write_file(Path::new(&idx), "tmp_idx_", shared, &index)?;
     pack_guard.0 = None;
 
     let mut out = rgit_fs::stdio::stdout().lock();

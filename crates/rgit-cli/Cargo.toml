@@ -49,6 +49,7 @@ rgit-diff = { path = "../rgit-diff" }
 rgit-fetch = { path = "../rgit-fetch" }
 rgit-fs = { path = "../rgit-fs" }
 rgit-hash = { path = "../rgit-hash" }
+rgit-ingest = { path = "../rgit-ingest" }
 rgit-hook = { path = "../rgit-hook" }
 rgit-index = { path = "../rgit-index" }
 rgit-mail = { path = "../rgit-mail" }

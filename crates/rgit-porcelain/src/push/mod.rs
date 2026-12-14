@@ -473,11 +473,7 @@ pub fn tracking_update(
 ///
 /// Any other value, with git's message.
 pub fn compression_level(level: i64) -> Result<Option<u32>, String> {
-    match level {
-        -1 => Ok(None),
-        0..=9 => Ok(Some(level as u32)),
-        _ => Err(messages::bad_compression(level)),
-    }
+    rgit_server::pack_gen::compression_level(level)
 }
 
 /// The pack settings from configuration: `pack.window`, `pack.depth`,
@@ -488,44 +484,7 @@ pub fn compression_level(level: i64) -> Result<Option<u32>, String> {
 ///
 /// A value that is not valid, with git's message.
 pub fn pack_options(config: &ConfigSet) -> Result<WriteOptions, String> {
-    let mut compression = None;
-    for key in ["pack.compression", "core.compression"] {
-        if let Ok(Some(v)) = config.int(key) {
-            compression = compression_level(v)?;
-            break;
-        }
-    }
-    let mut opts = WriteOptions {
-        compression,
-        ..WriteOptions::default()
-    };
-    let int = |key: &str, wide: bool| -> Result<Option<i64>, String> {
-        let v = if wide {
-            config.int64(key)
-        } else {
-            config.int(key)
-        };
-        v.map_err(|e| e.to_string())
-    };
-    if let Some(v) = int("pack.window", false)? {
-        opts.window = v.max(0) as usize;
-    }
-    if let Some(v) = int("pack.depth", false)? {
-        opts.max_depth = v.max(0) as u32;
-    }
-    if let Some(v) = int("pack.windowmemory", true)? {
-        opts.window_memory = v.max(0) as u64;
-    }
-    if let Some(v) = int("pack.threads", false)? {
-        opts.threads = v.max(0) as usize;
-    }
-    if let Some(v) = config
-        .ulong("core.bigfilethreshold")
-        .map_err(|e| e.to_string())?
-    {
-        opts.big_file_threshold = v;
-    }
-    Ok(opts)
+    rgit_server::pack_gen::pack_options(config)
 }
 
 /// The refspec `push.default` stands for when nothing else says what to

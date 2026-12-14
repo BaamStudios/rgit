@@ -56,6 +56,9 @@ pub enum WriteError {
     Collision,
     /// The object filter cannot be applied.
     Filter(super::FilterError),
+    /// The [`Cancel`](rgit_progress::callback::Cancel) token of the
+    /// [`WriteOptions`](super::WriteOptions) was cancelled.
+    Cancelled,
 }
 
 impl WriteError {
@@ -89,6 +92,7 @@ impl fmt::Display for WriteError {
             WriteError::TooManyObjects => m::too_many_objects(f),
             WriteError::Collision => m::trailer_collision(f),
             WriteError::Filter(e) => fmt::Display::fmt(e, f),
+            WriteError::Cancelled => f.write_str(rgit_progress::messages::CANCELLED),
         }
     }
 }

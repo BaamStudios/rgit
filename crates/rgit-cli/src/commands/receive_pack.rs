@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 
 use rgit_config::ConfigSet;
 use rgit_hash::{HashKind, ObjectId};
-use rgit_refs::{RefUpdate, Transaction, TransactionError};
+use rgit_ingest::Quarantine;
 use rgit_repo::Setup;
 use rgit_server::receive_pack::{
     self as rp, Backend, HookCall, IngestOptions, ProcReceive, RefChange, RefFailure, Settings,
@@ -239,6 +239,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         opts.push_cert_nonce = Some(nonce(seed, &abs_git_dir, stamp));
     }
     let hooks = crate::hooks::for_repo(ctx, &setup, &config)?;
+    // How the objects of the push are written: the repository's settings
+    // (`core.sharedRepository`, `core.looseCompression`, `core.fsync`).
+    let mut warnings = Vec::new();
+    let loose = rgit_odb::LooseOptions::from_config(&config, &mut warnings)
+        .map_err(|e| Die::from_error(&e))?;
+    {
+        let mut err = crate::argv::stderr();
+        for w in warnings {
+            let _ = writeln!(err, "warning: {w}");
+        }
+    }
     let mut backend = CliBackend {
         ctx: ctx.clone(),
         hash: setup.format.object_format,
@@ -254,8 +265,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         hooks,
         git_dir: abs_git_dir,
         exe: rgit_fs::spawn::self_exe().unwrap_or_else(|_| PathBuf::from("rgit")),
+        loose,
         quarantine: None,
         keep_file: None,
+        keep_name: None,
+        shallow_roots: Vec::new(),
         objects: None,
         reject_thin,
         nonce_seed: settings.cert_nonce_seed.clone(),
@@ -320,9 +334,17 @@ struct CliBackend {
     /// The absolute git directory (also the current directory).
     git_dir: PathBuf,
     exe: PathBuf,
-    quarantine: Option<PathBuf>,
-    /// The `.keep` file `index-pack` wrote (removed after the push).
+    /// How loose objects are written.
+    loose: rgit_odb::LooseOptions,
+    quarantine: Option<Quarantine>,
+    /// The `.keep` file the pack got (removed after the push), by name
+    /// below `objects/pack`.
     keep_file: Option<PathBuf>,
+    /// The name of the `.keep` file in the quarantine, until the objects
+    /// are migrated.
+    keep_name: Option<String>,
+    /// The client's shallow commits that are new to us.
+    shallow_roots: Vec<ObjectId>,
     objects: Option<Objects>,
     reject_thin: bool,
     nonce_seed: Option<String>,
@@ -419,17 +441,6 @@ fn relay_stderr<T>(sink: &dyn Sink, f: impl FnOnce() -> T) -> T {
     }
 }
 
-/// Copies a child's standard error to `sink` until it ends.
-fn copy_to_sink(mut from: impl Read, sink: &dyn Sink) {
-    let mut buf = [0u8; 4096];
-    loop {
-        match from.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => sink.write(&buf[..n]),
-        }
-    }
-}
-
 impl CliBackend {
     fn objects_dir(&self) -> PathBuf {
         rgit_fs::path::join(&self.git_dir, "objects")
@@ -447,33 +458,33 @@ impl CliBackend {
         let Some(q) = &self.quarantine else {
             return Vec::new();
         };
-        // A path with the separator in it is C-quoted.
-        let own = self.objects_dir().to_string_lossy().into_owned();
-        let own = if own.contains(':') || own.starts_with('"') {
-            let mut q = String::from("\"");
-            for ch in own.chars() {
-                if ch == '"' || ch == '\\' {
-                    q.push('\\');
-                }
-                q.push(ch);
-            }
-            q.push('"');
-            q
-        } else {
-            own
-        };
-        let mut alternates = OsString::from(own);
-        if let Some(old) = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES") {
-            if !old.is_empty() {
-                alternates.push(":");
-                alternates.push(old);
-            }
-        }
+        let path = q.path().as_os_str().to_os_string();
+        let alternates = q.alternates_value(std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES"));
         vec![
-            ("GIT_OBJECT_DIRECTORY".into(), q.clone().into_os_string()),
+            ("GIT_OBJECT_DIRECTORY".into(), path.clone()),
             ("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), alternates),
-            ("GIT_QUARANTINE_PATH".into(), q.clone().into_os_string()),
+            ("GIT_QUARANTINE_PATH".into(), path),
         ]
+    }
+
+    /// The objects as the push sees them: the quarantine and the
+    /// repository while there is a quarantine.
+    fn push_odb(&self) -> rgit_odb::ObjectDatabase {
+        match &self.quarantine {
+            Some(q) => q.open_with(std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES")),
+            None => crate::odb_env::open_with_packs(
+                self.objects_dir(),
+                self.hash,
+                self.loose.clone(),
+            ),
+        }
+    }
+
+    /// The repository's shallow commits and the client's.
+    fn all_shallow(&mut self) -> std::collections::HashSet<ObjectId> {
+        let mut all: std::collections::HashSet<ObjectId> = self.shallow().into_iter().collect();
+        all.extend(self.shallow_roots.iter().copied());
+        all
     }
 
     /// A child running this binary with `args`.
@@ -491,24 +502,15 @@ impl CliBackend {
         c
     }
 
-    fn create_quarantine(&mut self) -> Result<PathBuf, String> {
-        if let Some(q) = &self.quarantine {
-            return Ok(q.clone());
+    fn create_quarantine(&mut self) -> Result<(), String> {
+        if self.quarantine.is_none() {
+            self.quarantine = Some(Quarantine::create(
+                &self.objects_dir(),
+                self.hash,
+                self.loose.clone(),
+            )?);
         }
-        let base = self.objects_dir();
-        for i in 0..100u32 {
-            let name = format!(
-                "tmp_objdir-incoming-{:06x}",
-                (std::process::id() ^ (now() as u32).wrapping_mul(2654435761) ^ i) & 0xffffff
-            );
-            let dir = base.join(name);
-            if std::fs::create_dir(&dir).is_ok() {
-                let _ = std::fs::create_dir(dir.join("pack"));
-                self.quarantine = Some(dir.clone());
-                return Ok(dir);
-            }
-        }
-        Err(m::CANNOT_CREATE_QUARANTINE.to_string())
+        Ok(())
     }
 
     fn remove_keep(&mut self) {
@@ -527,39 +529,23 @@ impl CliBackend {
             .is_ok_and(|s| s.success())
     }
 
-    fn update_one(&mut self, changes: &[RefChange]) -> Result<(), TransactionError> {
+    /// Applies reference changes (see [`rp::refs::update_refs`]) with the
+    /// hooks of the command line: object checks, reflogs and the
+    /// `reference-transaction` hook.
+    fn apply(&self, changes: &[RefChange], atomic: bool) -> Result<Vec<Result<(), RefFailure>>, String> {
         let store = refs_support::ref_store(&self.setup, &self.config);
-        let hooks_dir = crate::hooks::for_repo(&self.ctx, &self.setup, &self.config).ok();
         let objects = Objects::open(&self.setup);
-        let mut hooks = UpdateHooks::new(&self.setup, &self.config, &objects);
-        if let Some(h) = hooks_dir {
-            hooks = hooks.with_transaction_hook(h);
-        }
-        let mut tx = Transaction::new(&store);
-        for c in changes {
-            let u = if c.new.is_null() {
-                RefUpdate::delete(c.name.clone(), self.hash, c.old)
-            } else {
-                match c.old {
-                    Some(o) if o.is_null() => RefUpdate::create(c.name.clone(), c.new),
-                    old => RefUpdate::update(c.name.clone(), c.new, old),
-                }
-            };
-            tx.push(u.message("push"))?;
-        }
-        tx.commit(&mut hooks)
+        let mut make = || -> Box<dyn rgit_refs::RefHooks + '_> {
+            let mut hooks = UpdateHooks::new(&self.setup, &self.config, &objects);
+            if let Ok(h) = crate::hooks::for_repo(&self.ctx, &self.setup, &self.config) {
+                hooks = hooks.with_transaction_hook(h);
+            }
+            Box::new(hooks)
+        };
+        rp::refs::update_refs(&store, self.hash, &mut make, changes, atomic)
     }
 }
 
-/// The target of the symbolic `HEAD` in the git directory `dir` (the file,
-/// or in a reftable repository the value in the stack).
-fn symbolic_head(dir: &Path) -> Option<String> {
-    let head = rgit_refs::read_head_text(dir).ok()?;
-    head.strip_prefix("ref: ").map(|t| t.trim_end().to_string())
-}
-
-/// Verifies the signature of a push certificate: signer, key and the
-/// `%G?` letter.
 fn verify_cert(config: &ConfigSet, cert: &[u8]) -> (Option<String>, Option<String>, String) {
     let (payload, sig) = rgit_object::split_signature(cert);
     let Some(sig) = sig else {
@@ -574,69 +560,6 @@ fn verify_cert(config: &ConfigSet, cert: &[u8]) -> (Option<String>, Option<Strin
         check.key.clone(),
         (check.result as char).to_string(),
     )
-}
-
-/// The `ng` reason for a failed reference update.
-fn failure_reason(e: &TransactionError) -> &'static str {
-    use rgit_refs::LockReason as L;
-    match e {
-        TransactionError::CannotLock { reason, .. } => match reason {
-            L::Unresolvable(_) | L::MissingButExpected(_) => m::REASON_REF_NOT_EXIST,
-            L::IsAt { .. } => m::REASON_REF_OLD_VALUE,
-            L::AlreadyExists | L::DanglingSymrefExists => m::REASON_REF_EXISTS,
-            L::BlockingDirectory { .. } | L::NameConflict { .. } | L::CannotProcessBoth { .. } => {
-                m::REASON_REF_CONFLICT
-            }
-            L::ExpectedSymref(_) => m::REASON_REF_EXPECTED_SYMREF,
-            _ => m::REASON_FAILED_REF,
-        },
-        TransactionError::NameConflict { .. } | TransactionError::CannotProcessBoth { .. } => {
-            m::REASON_REF_CONFLICT
-        }
-        // The object checks of the update (missing object, non-commit on
-        // a branch).
-        TransactionError::Rejected(msg) if msg.starts_with("trying to write ") => {
-            m::REASON_REF_NEW_VALUE
-        }
-        _ => m::REASON_FAILED_REF,
-    }
-}
-
-/// Moves everything below `from` into `to`, packs' `.idx` files last;
-/// existing files are kept.
-fn migrate(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
-    fn walk(
-        from: &Path,
-        to: &Path,
-        files: &mut Vec<(PathBuf, PathBuf)>,
-    ) -> std::io::Result<()> {
-        for e in std::fs::read_dir(from)? {
-            let e = e?;
-            let src = e.path();
-            let dst = to.join(e.file_name());
-            if e.file_type()?.is_dir() {
-                if !dst.is_dir() {
-                    std::fs::create_dir_all(&dst)?;
-                }
-                walk(&src, &dst, files)?;
-            } else {
-                files.push((src, dst));
-            }
-        }
-        Ok(())
-    }
-    walk(from, to, &mut files)?;
-    files.sort_by_key(|(s, _)| s.extension().is_some_and(|e| e == "idx"));
-    for (src, dst) in files {
-        if dst.exists() {
-            continue;
-        }
-        if std::fs::hard_link(&src, &dst).is_err() {
-            std::fs::rename(&src, &dst)?;
-        }
-    }
-    Ok(())
 }
 
 impl Backend for CliBackend {
@@ -710,6 +633,7 @@ impl Backend for CliBackend {
     }
 
     fn set_shallow_roots(&mut self, roots: &[ObjectId]) {
+        self.shallow_roots = roots.to_vec();
         let mut all: std::collections::BTreeSet<ObjectId> = self.shallow().into_iter().collect();
         all.extend(roots.iter().copied());
         let path = self
@@ -758,18 +682,8 @@ impl Backend for CliBackend {
     }
 
     fn checked_out(&mut self, name: &str) -> Option<String> {
-        if !self.bare && self.head_branch().as_deref() == Some(name) {
-            return Some(String::new());
-        }
-        let dir = self.git_dir.join("worktrees");
-        let mut ids: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .ok()?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
-        ids.sort();
-        ids.into_iter()
-            .find(|wt| symbolic_head(wt).as_deref() == Some(name))
-            .map(|wt| wt.to_string_lossy().into_owned())
+        let head = self.head_branch();
+        rp::refs::checked_out(&self.git_dir, self.bare, head.as_deref(), name)
     }
 
     fn has_object(&mut self, oid: &ObjectId) -> bool {
@@ -782,111 +696,52 @@ impl Backend for CliBackend {
 
     fn ingest(
         &mut self,
-        _input: &mut dyn Read,
+        input: &mut dyn Read,
         opts: &IngestOptions,
         sink: &dyn Sink,
     ) -> Result<(), String> {
         self.create_quarantine()?;
-        let header = format!("--pack_header={},{}", opts.version, opts.objects);
-        let mut strict = String::from("--strict");
-        if !opts.fsck_msgs.is_empty() {
-            let list: Vec<String> = opts
-                .fsck_msgs
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
-            strict = format!("--strict={}", list.join(","));
-        }
-        let program = if opts.keep_pack {
-            "index-pack"
-        } else {
-            "unpack-objects"
+        let odb = self.push_odb();
+        let mut pack = rgit_ingest::PackSettings::from_config(&self.config).unwrap_or_default();
+        super::pack_objects::tune_allocator();
+        pack.release_memory = Some(super::pack_objects::release_memory);
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_string())
+            .unwrap_or_else(|_| "localhost".to_string());
+        let label = format!("receive-pack {} on {host}", std::process::id());
+        let shallow = self.all_shallow();
+        let env = rp::ingest::IngestEnv {
+            quarantine: self.quarantine.as_ref().expect("created above"),
+            odb: &odb,
+            pack: &pack,
+            shallow,
+            fix_thin: !self.reject_thin,
+            keep_label: &label,
+            cancel: None,
         };
-        let mut args: Vec<String> = vec![program.to_string()];
-        if opts.keep_pack {
-            let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
-                .map(|h| h.trim().to_string())
-                .unwrap_or_else(|_| "localhost".to_string());
-            args.push("--stdin".into());
-            if !self.reject_thin {
-                args.push("--fix-thin".into());
-            }
-            args.push(format!(
-                "--keep=receive-pack {} on {host}",
-                std::process::id()
-            ));
-            args.push(header);
-            if opts.fsck {
-                args.push(strict);
-            }
-            if opts.max_input_size > 0 {
-                args.push(format!("--max-input-size={}", opts.max_input_size));
-            }
-        } else {
-            args.push(header);
-            if opts.quiet {
-                args.push("-q".into());
-            }
-            if opts.fsck {
-                args.push(strict);
-            }
-            if opts.max_input_size > 0 {
-                args.push(format!("--max-input-size={}", opts.max_input_size));
-            }
-        }
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut cmd = self.child(&argv);
-        // The child reads the pack straight from our standard input.
-        cmd.stdin(Stdio::inherit()).stdout(Stdio::piped());
-        if sink.is_sideband() {
-            cmd.stderr(Stdio::piped());
-        }
-        let mut child = cmd.spawn().map_err(|_| m::abnormal_exit(program))?;
-        let stderr = child.stderr.take();
-        let mut stdout = child.stdout.take();
-        let (status, out) = std::thread::scope(|scope| {
-            let relay = stderr.map(|e| scope.spawn(move || copy_to_sink(e, sink)));
-            let mut out = Vec::new();
-            if let Some(o) = stdout.as_mut() {
-                let _ = o.read_to_end(&mut out);
-            }
-            let status = child.wait();
-            if let Some(r) = relay {
-                let _ = r.join();
-            }
-            (status, out)
-        });
-        if !status.is_ok_and(|s| s.success()) {
-            return Err(m::abnormal_exit(program));
-        }
-        if opts.keep_pack {
-            let text = String::from_utf8_lossy(&out);
-            if let Some(hex) = text.strip_prefix("keep\t") {
-                self.keep_file = Some(
-                    self.objects_dir()
-                        .join("pack")
-                        .join(format!("pack-{}.keep", hex.trim())),
-                );
-            }
-        }
+        let keep = rp::ingest::ingest(input, opts, &env, sink)?;
+        self.keep_name = keep;
         Ok(())
     }
 
     fn is_connected(&mut self, tips: &[ObjectId], _sink: &dyn Sink) -> bool {
-        let mut cmd = self.child(&["rev-list", "--objects", "--stdin", "--not", "--all", "--quiet"]);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::null());
-        let Ok(mut child) = cmd.spawn() else {
-            return false;
-        };
-        if let Some(mut i) = child.stdin.take() {
-            let mut input = String::new();
-            for t in tips {
-                input.push_str(&t.to_hex());
-                input.push('\n');
+        let odb = self.push_odb();
+        let refs = crate::refs::Refs::new(&self.setup);
+        let mut known: Vec<ObjectId> = refs.list("refs/").into_iter().map(|(_, id)| id).collect();
+        known.extend(refs.resolve("HEAD"));
+        let shallow = self.all_shallow();
+        match rgit_ingest::check_connected(&odb, tips, &known, &shallow) {
+            Ok(()) => true,
+            Err(e) => {
+                // What `rev-list` says about a tip that is not there.
+                if let rgit_ingest::Disconnected::Missing(id) = e {
+                    if tips.contains(&id) {
+                        eprintln!("fatal: bad object {id}");
+                    }
+                }
+                false
             }
-            let _ = i.write_all(input.as_bytes());
         }
-        child.wait().is_ok_and(|s| s.success())
     }
 
     fn run_hook(&mut self, name: &str, call: &HookCall<'_>, sink: &dyn Sink) -> Option<i32> {
@@ -955,16 +810,17 @@ impl Backend for CliBackend {
         let Some(q) = self.quarantine.take() else {
             return Ok(());
         };
-        let result = migrate(&q, &self.objects_dir());
-        let _ = std::fs::remove_dir_all(&q);
         self.objects = None;
-        result.map_err(|_| m::CANNOT_MIGRATE.to_string())
+        q.migrate()?;
+        if let Some(name) = self.keep_name.take() {
+            self.keep_file = Some(self.objects_dir().join("pack").join(name));
+        }
+        Ok(())
     }
 
     fn discard_quarantine(&mut self) {
-        if let Some(q) = self.quarantine.take() {
-            let _ = std::fs::remove_dir_all(q);
-        }
+        self.quarantine = None;
+        self.keep_name = None;
         self.keep_file = None;
     }
 
@@ -974,71 +830,7 @@ impl Backend for CliBackend {
         atomic: bool,
     ) -> Result<Vec<Result<(), RefFailure>>, String> {
         self.objects = None;
-        if atomic {
-            return self
-                .update_one(changes)
-                .map(|()| changes.iter().map(|_| Ok(())).collect())
-                .map_err(|e| e.to_string());
-        }
-        // Like git's transaction that rejects single updates: the
-        // expected old values are checked first, the rest goes into one
-        // transaction. Should that fail (a conflict found while
-        // locking), each update is tried on its own.
-        let refs = crate::refs::Refs::new(&self.setup);
-        let mut results: Vec<Result<(), RefFailure>> = Vec::new();
-        let mut good = Vec::new();
-        for c in changes {
-            let current = refs.resolve(&c.name);
-            let reason = match (c.old, current) {
-                (Some(o), Some(_)) if o.is_null() && !c.new.is_null() => {
-                    Some(rgit_refs::LockReason::AlreadyExists)
-                }
-                (Some(o), None) if !o.is_null() => {
-                    Some(rgit_refs::LockReason::Unresolvable(c.name.clone()))
-                }
-                (Some(o), Some(cur)) if !o.is_null() && o != cur => {
-                    Some(rgit_refs::LockReason::IsAt {
-                        actual: cur.to_hex(),
-                        expected: o.to_hex(),
-                    })
-                }
-                _ => None,
-            };
-            match reason {
-                Some(reason) => {
-                    let e = TransactionError::CannotLock {
-                        name: c.name.clone(),
-                        reason,
-                    };
-                    results.push(Err(RefFailure {
-                        reason: failure_reason(&e).to_string(),
-                        message: e.to_string(),
-                    }));
-                }
-                None => {
-                    good.push(c.clone());
-                    results.push(Ok(()));
-                }
-            }
-        }
-        if good.is_empty() || self.update_one(&good).is_ok() {
-            return Ok(results);
-        }
-        let mut k = 0;
-        for (i, c) in changes.iter().enumerate() {
-            if results[i].is_err() {
-                continue;
-            }
-            debug_assert_eq!(&good[k], c);
-            k += 1;
-            results[i] = self
-                .update_one(std::slice::from_ref(c))
-                .map_err(|e| RefFailure {
-                    reason: failure_reason(&e).to_string(),
-                    message: e.to_string(),
-                });
-        }
-        Ok(results)
+        self.apply(changes, atomic)
     }
 
     fn update_worktree(
@@ -1080,7 +872,7 @@ impl Backend for CliBackend {
             c.status().is_ok_and(|s| s.success())
         };
         let refs = crate::refs::Refs::new(&self.setup);
-        let head = match symbolic_head(&wt_git_dir) {
+        let head = match rp::refs::symbolic_head(&wt_git_dir) {
             Some(target) => refs.resolve(&target),
             None => rgit_refs::read_head_text(&wt_git_dir)
                 .ok()

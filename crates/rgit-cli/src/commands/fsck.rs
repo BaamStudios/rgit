@@ -11,15 +11,11 @@
 //! pointers), 4 (bad packs), 8 (bad references) and 16 (a bad
 //! commit-graph) like git.
 
-#[path = "fsck/gitmodules.rs"]
-pub(crate) mod gitmodules;
-
-use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
-use rgit_hash::{HashKind, ObjectId};
+use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
-use rgit_object::fsck::{MsgId, Severity};
+use rgit_object::fsck::Severity;
 use rgit_porcelain::fsck::{self as check, Event, Step};
 
 use crate::messages::fsck as msg;
@@ -283,53 +279,3 @@ fn print_corrupt_loose(
     writeln!(err, "error: {}", msg::object_corrupt(&oid.to_string(), &shown))
 }
 
-/// The ids of the skip list file `path` (relative to the current
-/// directory), with git's messages for a missing file or a bad line.
-pub(crate) fn read_skiplist_file(hash: HashKind, path: &str) -> Result<HashSet<ObjectId>, Die> {
-    Ok(check::read_skiplist(hash, path)?)
-}
-
-/// The settings of `--strict=<list>` / `--fsck-objects=<list>` of
-/// index-pack and unpack-objects (what receive-pack and fetch pass on from
-/// `receive.fsck.*` / `fetch.fsck.*`; `fsck.*` does not apply).
-#[derive(Default, Debug)]
-pub(crate) struct StrictSettings {
-    /// The raw lists in command-line order, checked by [`Self::resolve`].
-    pub lists: Vec<String>,
-    pub severities: HashMap<MsgId, Severity>,
-    pub skip: HashSet<ObjectId>,
-}
-
-impl StrictSettings {
-    /// Check the lists in order like git (the first bad item ends the
-    /// command) and read the skip lists.
-    pub(crate) fn resolve(&mut self, hash: HashKind) -> Result<(), Die> {
-        for list in std::mem::take(&mut self.lists) {
-            for item in rgit_object::fsck::split_settings(&list) {
-                let (key, value) = item.map_err(Die::Fatal)?;
-                if key == "skiplist" {
-                    self.skip.extend(read_skiplist_file(hash, value)?);
-                    continue;
-                }
-                if let Some((id, sev)) = rgit_object::fsck::check_setting(&key, value).map_err(Die::Fatal)? {
-                    self.severities.insert(id, sev);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The severity of `id` after the settings. What `fsck` only warns
-    /// about is an error here: `receive.fsckObjects` is there to keep a
-    /// tree with `.git` or `..` out of the repository, not to mention it.
-    /// A setting for the message itself stands (`hasDotgit=warn`).
-    pub(crate) fn severity(&self, id: MsgId) -> Severity {
-        match self.severities.get(&id) {
-            Some(severity) => *severity,
-            None => match id.default_severity() {
-                Severity::Warn => Severity::Error,
-                severity => severity,
-            },
-        }
-    }
-}

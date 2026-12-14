@@ -728,6 +728,7 @@ dependencies = [
  "rgit-http",
  "rgit-ident",
  "rgit-index",
+ "rgit-ingest",
  "rgit-lib",
  "rgit-mail",
  "rgit-mailinfo",
@@ -954,6 +955,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rgit-ingest"
+version = "0.1.0"
+dependencies = [
+ "rgit-config",
+ "rgit-fs",
+ "rgit-hash",
+ "rgit-object",
+ "rgit-odb",
+ "rgit-pack",
+ "rgit-progress",
+ "rgit-revwalk",
+ "rgit-submodule",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "rgit-lib"
 version = "0.1.0"
 dependencies = [
@@ -974,6 +992,7 @@ dependencies = [
  "rgit-hook",
  "rgit-ident",
  "rgit-index",
+ "rgit-ingest",
  "rgit-merge",
  "rgit-messages",
  "rgit-notes",
@@ -989,6 +1008,7 @@ dependencies = [
  "rgit-repo",
  "rgit-rerere",
  "rgit-revwalk",
+ "rgit-server",
  "rgit-submodule",
  "rgit-trailer",
  "rgit-transport",
@@ -1161,6 +1181,7 @@ dependencies = [
  "rgit-repo",
  "rgit-rerere",
  "rgit-revwalk",
+ "rgit-server",
  "rgit-submodule",
  "rgit-trace",
  "rgit-trailer",
@@ -1264,15 +1285,18 @@ name = "rgit-server"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "regex",
  "rgit-bstr",
  "rgit-config",
  "rgit-difftest",
  "rgit-fs",
  "rgit-hash",
+ "rgit-ingest",
  "rgit-messages",
  "rgit-object",
  "rgit-odb",
  "rgit-pack",
+ "rgit-progress",
  "rgit-protocol",
  "rgit-refs",
  "rgit-trace",

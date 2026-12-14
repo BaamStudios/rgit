@@ -33,6 +33,8 @@ rgit-convert = { path = "../rgit-convert" }
 rgit-date = { path = "../rgit-date" }
 rgit-diff = { path = "../rgit-diff" }
 rgit-fetch = { path = "../rgit-fetch" }
+rgit-ingest = { path = "../rgit-ingest" }
+rgit-server = { path = "../rgit-server" }
 rgit-protocol = { path = "../rgit-protocol" }
 rgit-hash = { path = "../rgit-hash" }
 rgit-hook = { path = "../rgit-hook" }

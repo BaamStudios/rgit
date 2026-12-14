@@ -139,6 +139,15 @@ pub fn install(ctx: &Context, command: &str) {
     lazy().set_enabled(!NO_FETCH.contains(&command));
 }
 
+/// Forbid lazy fetches for packs made in this process (`upload-pack`
+/// does what `pack-objects` under `GIT_NO_LAZY_FETCH` does: a missing
+/// promisor object is not fetched).
+pub fn refuse_fetching() {
+    lazy().set_fetcher(Arc::new(|objects: &Path, ids: &[ObjectId]| {
+        refuse(objects, ids)
+    }));
+}
+
 /// The fetcher when lazy fetching is forbidden.
 fn refuse(objects: &Path, ids: &[ObjectId]) -> bool {
     use crate::messages::promisor as msg;

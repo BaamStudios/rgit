@@ -58,13 +58,6 @@ pub const H_EXCLUDE_PROMISOR_OBJECTS: &str = "do not pack objects in promisor pa
 pub const H_EXCLUDE_PROMISOR_OBJECTS_BEST_EFFORT: &str = "implies --missing=allow-any";
 pub const H_DELTA_ISLANDS: &str = "respect islands during delta compression";
 
-pub fn bad_blob_packfile_uri(value: &str) -> String {
-    format!("uploadpack.blobpackfileuri must be '<object-hash> <pack-hash> <uri>', not '{value}'")
-}
-
-pub fn island_regex(pattern: &str) -> String {
-    format!("failed to load island regex for 'pack.island': {pattern}")
-}
 pub const H_URI_PROTOCOL: &str =
     "exclude any configured uploadpack.blobpackfileuri with this protocol";
 pub const H_NAME_HASH_VERSION: &str =
@@ -171,12 +164,13 @@ pub fn total_reused(
     pack_reused: usize,
     packs_reused: usize,
 ) -> String {
-    if pack_reused == 0 {
-        return total(objects, deltas, reused, reused_deltas);
-    }
-    format!(
-        "Total {objects} (delta {deltas}), reused {reused} (delta {reused_deltas}), \
-         pack-reused {pack_reused} (from {packs_reused})"
+    rgit_server::pack_gen::messages::total_reused(
+        objects,
+        deltas,
+        reused,
+        reused_deltas,
+        pack_reused,
+        packs_reused,
     )
 }
 
