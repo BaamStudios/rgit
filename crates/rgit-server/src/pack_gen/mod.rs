@@ -1056,7 +1056,6 @@ pub fn generate<W: Write>(
     let (summary, writer) =
         pw::write_thin_pack(writer, repo.hash, &ordered, &bases, repo.odb, &packs, &opts)?;
     let stats = Stats::new(std::slice::from_ref(&summary), &reused);
-    stats.trace();
     Ok((
         Generated {
             summary,

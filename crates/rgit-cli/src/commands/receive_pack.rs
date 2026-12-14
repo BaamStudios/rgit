@@ -441,6 +441,18 @@ fn relay_stderr<T>(sink: &dyn Sink, f: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Copies a child's standard error to `sink` until it ends.
+#[cfg(windows)]
+fn copy_to_sink(mut from: impl Read, sink: &dyn Sink) {
+    let mut buf = [0u8; 4096];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => sink.write(&buf[..n]),
+        }
+    }
+}
+
 impl CliBackend {
     fn objects_dir(&self) -> PathBuf {
         rgit_fs::path::join(&self.git_dir, "objects")

@@ -149,6 +149,11 @@ pub struct Options {
     /// memory back to the system (the allocator's free pages). The command
     /// line sets one.
     pub release_memory: Option<fn()>,
+    /// Called with `true` before a pack is made in this process if the
+    /// objects of promisor remotes missing here may be fetched for it, with
+    /// `false` if they are left out (`--missing=allow-promisor`), as
+    /// `pack-objects` decides for itself when it is a child.
+    pub lazy_fetch: Option<fn(bool)>,
     /// Read the reverse index of a multi-pack index bitmap from the
     /// index (`false` is the `GIT_TEST_MIDX_READ_RIDX=0` knob of git's
     /// test suite).
@@ -176,6 +181,7 @@ impl Options {
             message_dir: None,
             cancel: None,
             release_memory: None,
+            lazy_fetch: None,
             midx_read_ridx: true,
         }
     }

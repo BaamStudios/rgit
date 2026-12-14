@@ -217,7 +217,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // `uploadpack.packObjectsHook` and `sparse:oid=` filters), which like
     // that child must not fetch missing objects from a promisor remote of
     // the served repository (git-upload-pack(1), GIT_NO_LAZY_FETCH).
-    crate::promisor::refuse_fetching();
+    // An explicit `GIT_NO_LAZY_FETCH` (even `0`) is the caller's choice,
+    // as it was for the child.
+    if std::env::var_os("GIT_NO_LAZY_FETCH").is_none() {
+        crate::promisor::refuse_fetching();
+    }
     let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::from_error(&e))?;
     let mut opts = service::Options::new(vec![exe.into_os_string()]);
     opts.protocol = protocol;
@@ -244,6 +248,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }));
     opts.message_dir = std::env::current_dir().ok();
     super::pack_objects::tune_allocator();
+    opts.lazy_fetch = Some(|on| {
+        crate::promisor::lazy().set_enabled(on);
+    });
     opts.release_memory = Some(super::pack_objects::release_memory);
     opts.midx_read_ridx = std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0");
     let seconds = timeout.get().max(0) as u32;

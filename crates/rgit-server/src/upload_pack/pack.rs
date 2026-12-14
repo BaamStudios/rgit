@@ -414,6 +414,14 @@ fn send_in_process<R: Read, W: Write>(
     s: &mut Session<'_, R, W>,
     request: &PackRequest,
 ) -> Result<()> {
+    // `GIT_TRACE` names the command a child would have run (what `git`
+    // shows for its `pack-objects`).
+    let mut argv: Vec<OsString> = vec!["git".into()];
+    argv.extend(request.arguments());
+    rgit_trace::trace_run_command(&[], &argv);
+    if let Some(set) = s.opts.lazy_fetch {
+        set(!request.allow_promisor);
+    }
     let filter = match &request.filter {
         Some(spec) => Some(pw::ObjectFilter::parse(spec).map_err(|e| Error::fatal(e.to_string()))?),
         None => None,
