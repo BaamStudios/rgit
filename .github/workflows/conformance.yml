@@ -256,6 +256,9 @@ jobs:
     needs: reference
     runs-on: macos-latest
     timeout-minutes: 360
+    # Not gating until a macOS baseline exists (#684): the suite still runs
+    # out of processes on the runner (fork fails after ~1600 scripts).
+    continue-on-error: true
     env:
       RGIT_CONFORMANCE_CACHE: ${{ github.workspace }}/.ref-cache
     steps:
@@ -295,6 +298,11 @@ jobs:
           sudo sysctl -w kern.maxproc=8000 kern.maxprocperuid=6000 || true
           ulimit -u 6000 || true
           echo "process limit: $(ulimit -u)"
+          # Snapshots of this user's processes, to find what is left behind.
+          ( while sleep 300; do
+              { date; ps -axo pid=,ppid=,etime=,command= -U "$(id -u)" | sort -k4 | head -400; } \
+                >>"$RUNNER_TEMP/out/processes-macos.txt" 2>&1
+            done ) &
           mkdir -p "$RUNNER_TEMP/out"
           if test -f conformance/baseline-macos.txt; then
             gate="--baseline conformance/baseline-macos.txt --check"
@@ -328,6 +336,7 @@ jobs:
           path: |
             ${{ runner.temp }}/out/baseline-macos.txt
             ${{ runner.temp }}/out/STATUS-macos.md
+            ${{ runner.temp }}/out/processes-macos.txt
             ${{ runner.temp }}/out/results/**/*.tap
             ${{ runner.temp }}/out/results/**/*.tsv
             ${{ runner.temp }}/out/results/**/*.meta
