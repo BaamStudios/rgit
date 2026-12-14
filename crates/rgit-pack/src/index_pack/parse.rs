@@ -391,10 +391,13 @@ pub(crate) fn read_pack(
             match base {
                 Base::None(kind) if large.is_some() => {
                     input.flush_copy()?;
-                    let h = large.take().expect("large");
-                    let id = h.finalize().map_err(|_| Error::CollisionAttack(offset))?;
-                    checker.check_large(&id, kind, size, data_offset)?;
+                    let id = large
+                        .take()
+                        .expect("large")
+                        .finalize()
+                        .map_err(|_| Error::CollisionAttack(offset))?;
                     large_seen.push((id, size, data_offset));
+                    checker.check_large(&id, kind, size, data_offset)?;
                     stream.object(checker, offset, id, kind, None)?;
                 }
                 Base::None(kind) => {

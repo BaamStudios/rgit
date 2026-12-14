@@ -55,18 +55,28 @@ struct CachedIndex {
 
 thread_local! {
     static INDEX_CACHE: RefCell<Option<CachedIndex>> = const { RefCell::new(None) };
+    /// The index read or written last, also where the file has no identity
+    /// to key [`INDEX_CACHE`] with (Windows); not kept with a file system
+    /// monitor.
+    static LAST_INDEX: RefCell<Option<Index>> = const { RefCell::new(None) };
 }
 
 /// The index this process read or wrote last, whatever the file holds now
 /// (git checks a later pick of a sequence against the index it holds in
 /// memory).
 pub(crate) fn last_known_index() -> Option<Index> {
-    INDEX_CACHE.with(|c| c.borrow().as_ref().map(|e| e.index.clone()))
+    LAST_INDEX.with(|c| c.borrow().clone())
+}
+
+/// Note `index` as the one read or written last.
+fn remember_last_index(index: &Index) {
+    LAST_INDEX.with(|c| *c.borrow_mut() = Some(index.clone()));
 }
 
 /// Forget the index read last (the file is about to change).
 pub(crate) fn forget_cached_index() {
     INDEX_CACHE.with(|c| *c.borrow_mut() = None);
+    LAST_INDEX.with(|c| *c.borrow_mut() = None);
 }
 
 /// The index just written to the repository's index file, for the next
@@ -85,6 +95,7 @@ pub(crate) fn remember_written_index(repo: &Repo, index: &Index) {
     if crate::fsmonitor::enabled(repo) {
         return;
     }
+    remember_last_index(index);
     let path = repo.index_path();
     let Some(key) = index_file_key(&path) else {
         return;
@@ -447,6 +458,9 @@ impl Repo {
             }
         }
         let (index, mtime, flags) = self.read_index_uncached(true)?;
+        if !crate::fsmonitor::enabled(self) {
+            remember_last_index(&index);
+        }
         if let Some(key) = key
             && let Some(trailer) = index_trailer(&path, self.hash.byte_len())
         {

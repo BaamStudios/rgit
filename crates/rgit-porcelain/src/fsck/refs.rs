@@ -65,15 +65,31 @@ fn worktrees(repo: &Repo) -> Vec<Wt> {
     out
 }
 
-/// The files of the git directory that fsck checks like references.
-const PSEUDO_REFS: [&str; 6] = [
-    "REBASE_HEAD",
-    "AUTO_MERGE",
-    "BISECT_HEAD",
-    "REVERT_HEAD",
-    "CHERRY_PICK_HEAD",
-    "ORIG_HEAD",
-];
+/// Whether a file of the git directory is checked like a reference: a
+/// name of capitals, `-` and `_` that ends in `_HEAD` (but not
+/// `FETCH_HEAD` or `MERGE_HEAD`), or one of a few others such as `HEAD`.
+fn is_root_ref(name: &str) -> bool {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'-' || b == b'_')
+    {
+        return false;
+    }
+    if matches!(name, "FETCH_HEAD" | "MERGE_HEAD") {
+        return false;
+    }
+    name.ends_with("_HEAD")
+        || matches!(
+            name,
+            "HEAD"
+                | "AUTO_MERGE"
+                | "BISECT_EXPECTED_REV"
+                | "NOTES_MERGE_PARTIAL"
+                | "NOTES_MERGE_REF"
+                | "MERGE_AUTOSTASH"
+        )
+}
 
 /// Loose ref files below `dir/refs`, sorted by name.
 fn loose_refs(dir: &Path, sorted: bool) -> Vec<(String, PathBuf)> {
@@ -292,12 +308,18 @@ impl Checker {
             }
             errors |= self.check_ref_file(&name, &path, emit);
         }
-        // The pseudo references in the git directory, as the directory
+        // The root references in the git directory (`HEAD` of the current
+        // worktree among them when it is the main one), as the directory
         // lists them.
+        let main_is_current = crate::worktrees::real(&repo.setup.git_dir)
+            == crate::worktrees::real(&repo.setup.common_dir);
         if let Ok(rd) = std::fs::read_dir(&repo.setup.common_dir) {
             for e in rd.filter_map(Result::ok) {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if PSEUDO_REFS.contains(&name.as_str()) {
+                if name == "HEAD" && !main_is_current {
+                    continue;
+                }
+                if is_root_ref(&name) && e.path().is_file() {
                     if self.opts.verbose {
                         emit(Event::Step(Step::Ref(&name)));
                     }
@@ -308,6 +330,9 @@ impl Checker {
         for wt in worktrees(repo) {
             if wt.prefix == "main-worktree/" {
                 errors |= self.check_ref_file("HEAD", &wt.git_dir.join("HEAD"), emit);
+                continue;
+            }
+            if wt.current && main_is_current {
                 continue;
             }
             let name = format!("{}HEAD", wt.prefix);

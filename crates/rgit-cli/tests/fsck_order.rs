@@ -144,8 +144,9 @@ fn space_out_pack_times(fx: &Fixture) {
         let t = base + std::time::Duration::from_secs(600 * i as u64);
         let stem = p.with_extension("");
         for ext in ["pack", "idx", "rev"] {
-            if let Ok(f) = std::fs::File::open(stem.with_extension(ext)) {
-                f.set_modified(t).unwrap();
+            let path = stem.with_extension(ext);
+            if path.exists() {
+                rgit_fs::set_modified(&path, t).unwrap();
             }
         }
     }

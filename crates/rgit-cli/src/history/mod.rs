@@ -4016,9 +4016,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     };
     // A user format reads the refs only when it can show decorations.
     let user_decorates = match &pretty {
-        Pretty::User { format, .. } => ["%d", "%D", "%(decorate"]
-            .iter()
-            .any(|p| format.windows(p.len()).any(|w| w == p.as_bytes())),
+        Pretty::User { format, .. } => format_decorates(format),
         _ => false,
     };
     let decorations = (decorate || user_decorates).then(|| decorate::load(repo, &filter));
@@ -5032,6 +5030,21 @@ fn settle_sources(
             add(&mut queue, &mut seen, p);
         }
     }
+}
+
+/// Whether a user format can show decorations: `%d`, `%D` or `%(decorate...)`,
+/// also behind the `+`, `-` and space modifiers (`%+d`).
+fn format_decorates(format: &[u8]) -> bool {
+    format.iter().enumerate().any(|(i, &b)| {
+        if b != b'%' {
+            return false;
+        }
+        let mut rest = &format[i + 1..];
+        if let [b'+' | b'-' | b' ', tail @ ..] = rest {
+            rest = tail;
+        }
+        matches!(rest.first(), Some(b'd' | b'D')) || rest.starts_with(b"(decorate")
+    })
 }
 
 #[cfg(test)]

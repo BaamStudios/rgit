@@ -756,9 +756,13 @@ fn shown_git_path(sup: &Super, p: &Path) -> String {
     if !rgit_fs::path::is_absolute(setup_dir)
         && let Ok(rest) = p.strip_prefix(&sup.git_dir)
     {
-        return setup_dir.join(rest).to_string_lossy().into_owned();
+        return rgit_fs::path::to_slash(setup_dir.join(rest))
+            .to_string_lossy()
+            .into_owned();
     }
-    p.to_string_lossy().into_owned()
+    rgit_fs::path::to_slash(p.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// A submodule's git directory must not lie inside the git directory of

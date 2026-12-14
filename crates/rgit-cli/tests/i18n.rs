@@ -227,8 +227,12 @@ fn posix_tz_without_rules() {
 /// other output encodings with built-in and user formats: characters the
 /// encodings do not have (the whole text stays UTF-8), JIS X 0212 and
 /// extension characters, and the shift state at the end of the output.
+///
+/// The tables follow glibc's iconv. git on macOS converts with libiconv,
+/// whose tables differ (U+FF5E has no EUC-JP code there), so the test runs
+/// on Linux only.
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn log_converts_like_iconv() {
     let texts: [(&str, &str); 6] = [
         ("EUC-JP", "\u{e9} \u{65e5}\u{672c}\u{8a9e}"),

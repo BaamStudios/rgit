@@ -268,8 +268,9 @@ jobs:
           repository: ${{ needs.reference.outputs.repo }}
           ref: ${{ needs.reference.outputs.commit }}
           path: conformance
-      - name: Install tools (GNU timeout, gettext, PCRE2)
-        run: brew install coreutils gettext pcre2
+      - name: Install tools (bash 5, GNU timeout, gettext, PCRE2)
+        # conformance/run needs bash >= 4.3 (wait -n); macOS ships bash 3.2.
+        run: brew install bash coreutils gettext pcre2
       - name: Restore reference build
         id: cache
         uses: actions/cache@v4
@@ -288,7 +289,7 @@ jobs:
         run: cargo build --locked --bin rgit --bin rgit-test-tool
       - name: Run conformance suite (record or gate)
         run: |
-          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          export PATH="$(brew --prefix)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
           mkdir -p "$RUNNER_TEMP/out"
           if test -f conformance/baseline-macos.txt; then
             gate="--baseline conformance/baseline-macos.txt --check"
@@ -307,7 +308,8 @@ jobs:
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/out"
-          rm -rf conformance/results/*/*/output
+          chmod -R u+w conformance/results 2>/dev/null || true
+          rm -rf conformance/results/*/*/output || true
           cp -R conformance/results "$RUNNER_TEMP/out/results" || true
       - name: Upload results
         if: always()

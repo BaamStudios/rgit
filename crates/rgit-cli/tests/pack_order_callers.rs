@@ -275,13 +275,9 @@ fn space_out(fx: &Fixture) {
         .collect();
     packs.sort();
     for (n, (_, path)) in packs.iter().enumerate() {
-        let status = Command::new("touch")
-            .arg("-d")
-            .arg(format!("@{}", 1_700_000_000 + 100 * n as u64))
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let t =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + 100 * n as u64);
+        rgit_fs::set_modified(path, t).unwrap();
     }
 }
 

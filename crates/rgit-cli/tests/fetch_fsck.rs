@@ -2,7 +2,7 @@
 //! `fetch.fsckObjects` / `transfer.fsckObjects` with `fetch.fsck.<msg-id>`
 //! on the client side of fetch and clone, against the reference git.
 
-use rgit_difftest::{Check, Fixture};
+use rgit_difftest::{Check, Fixture, Normalizer};
 
 /// A server repository `srv` whose branch `bad` holds a commit with a
 /// broken committer email.
@@ -121,7 +121,15 @@ fn clone_and_fetch_check_objects() {
             "bad",
         ],
     ] {
-        fx.compare(args).checks(checks).run();
+        // The serving upload-pack may still be writing when the client
+        // dies on the bad object; whether its last write fails is a race.
+        fx.compare(args)
+            .checks(checks)
+            .normalize_stderr(Normalizer::regex(
+                r"fatal: unable to write flush packet: [^\r\n]*[\r\n]+",
+                "",
+            ))
+            .run();
     }
     // fetch.fsck.skipList leaves the listed objects unchecked.
     let bad = fx.git_stdout(["-C", "srv", "rev-parse", "bad"]);
