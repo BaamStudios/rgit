@@ -259,6 +259,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         crate::promisor::has_remote(&config),
         std::sync::atomic::Ordering::SeqCst,
     );
+    opts.refusals = Some(crate::promisor::take_refusals);
     opts.lazy_fetch = Some(|on| {
         let partial = PARTIAL_CLONE.load(std::sync::atomic::Ordering::SeqCst);
         crate::promisor::lazy().set_enabled(on && partial);

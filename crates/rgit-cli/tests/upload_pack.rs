@@ -205,6 +205,10 @@ fn decode(fx: &Fixture, out: &Output) -> Reply {
         }
         packets.push(normalize(&line));
     }
+    // A pack that ends in a failure has no flush packet after its messages.
+    if !progress.is_empty() && !is_progress(&progress) {
+        packets.push(format!("band 2: {}", text(&progress)));
+    }
     if !pack.is_empty() {
         packets.push(format!("unfinished pack of {} bytes", pack.len()));
     }
@@ -1816,6 +1820,32 @@ fn failing_pack_objects_is_reported() {
             .iter()
             .any(|p| p
                 == "band 3: aborting due to possible repository corruption on the remote side."),
+        "{ours:?}"
+    );
+}
+
+/// A fetch from a partial clone, which would have to fetch what is missing
+/// from its promisor remote, is refused as git refuses it: the warning and
+/// the fatal message reach the client on the progress channel, then the
+/// error of a failing `pack-objects`.
+#[test]
+fn refused_lazy_fetch_is_reported_like_git() {
+    let fx = fixture().git(["-C", "srv", "config", "uploadpack.allowfilter", "1"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = clone_from(fx, &["--bare", "--filter=blob:none"], "srv", "part");
+    let head = rev(&fx, "part", "HEAD");
+    let lines = fetch_request(&[format!("want {head}"), "done".into(), "no-progress".into()]);
+    let git = exchange(&fx, fx.reference_git(), &[], "part", true, &lines);
+    let ours = exchange(&fx, &rgit(), &[], "part", true, &lines);
+    assert_eq!(ours.code, Some(128));
+    assert_eq!(git.stderr, ours.stderr);
+    assert_eq!(git.packets, ours.packets);
+    assert!(
+        ours.packets.iter().any(|p| p.starts_with(
+            "band 2: warning: lazy fetching disabled; some objects may not be available\nfatal: could not fetch "
+        )),
         "{ours:?}"
     );
 }

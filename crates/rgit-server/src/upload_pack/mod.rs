@@ -154,6 +154,12 @@ pub struct Options {
     /// `false` if they are left out (`--missing=allow-promisor`), as
     /// `pack-objects` decides for itself when it is a child.
     pub lazy_fetch: Option<fn(bool)>,
+    /// Called after a pack was made in this process for the messages the
+    /// fetching of missing promisor objects was refused with (`warning: ...`
+    /// and `fatal: ...` lines); they go to the client on the progress
+    /// channel like the standard error of a `pack-objects` child, and a
+    /// `fatal:` line replaces the failure's own message.
+    pub refusals: Option<fn() -> Vec<String>>,
     /// Read the reverse index of a multi-pack index bitmap from the
     /// index (`false` is the `GIT_TEST_MIDX_READ_RIDX=0` knob of git's
     /// test suite).
@@ -182,6 +188,7 @@ impl Options {
             cancel: None,
             release_memory: None,
             lazy_fetch: None,
+            refusals: None,
             midx_read_ridx: true,
         }
     }

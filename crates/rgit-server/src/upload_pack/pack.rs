@@ -472,6 +472,13 @@ fn send_in_process<R: Read, W: Write>(
                 PackChannel(tx.clone()),
             );
             let made = pack_gen::generate(&repo, &lib_request, &producer_cancel, &mut lines, out);
+            // What the refused lazy fetches report comes before the rest, as
+            // the child's standard error did.
+            let refusals = opts.refusals.map(|take| take()).unwrap_or_default();
+            let refused = refusals.iter().any(|l| l.starts_with("fatal: "));
+            for line in refusals {
+                let _ = tx.send(Event::Progress(format!("{line}\n").into_bytes()));
+            }
             let result = match made {
                 Ok((generated, mut out)) => match out.flush() {
                     Ok(()) => {
@@ -486,7 +493,9 @@ fn send_in_process<R: Read, W: Write>(
                 Err(e) => Err(e.to_string()),
             };
             if let Err(text) = &result {
-                let _ = tx.send(Event::Progress(format!("fatal: {text}\n").into_bytes()));
+                if !refused {
+                    let _ = tx.send(Event::Progress(format!("fatal: {text}\n").into_bytes()));
+                }
             }
             // The relay loop waits for the end of both streams of a child.
             let _ = tx.send(Event::Closed);

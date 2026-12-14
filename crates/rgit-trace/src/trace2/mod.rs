@@ -617,7 +617,12 @@ fn render(s: &State, t: &Target, loc: Location, ev: &Ev) -> Vec<u8> {
         Format::Event => {
             let mut j = Json::default();
             j.str("event", ev.name)
-                .str("sid", &s.sid)
+                .str(
+                    "sid",
+                    &SID_OVERRIDE
+                        .with(|o| o.borrow().clone())
+                        .unwrap_or_else(|| s.sid.clone()),
+                )
                 .str("thread", &stats::thread_name());
             if !t.brief || ev.time_in_brief {
                 j.str("time", &utc_time());
@@ -1160,17 +1165,33 @@ pub fn region(category: &str, label: &str, repo: bool) -> RegionGuard {
     RegionGuard(on)
 }
 
-/// Runs `f` with the events it emits carrying the session id of a child
-/// of this process (`<sid>/<new>`): work a command does in this process
-/// that git does in a child process (`pack-objects` under `upload-pack`).
-pub fn as_child<R>(f: impl FnOnce() -> R) -> R {
-    let child = new_sid();
-    let previous = with_state(|s| std::mem::replace(&mut s.sid, child));
-    let result = f();
-    if let Some(sid) = previous {
-        with_state(|s| s.sid = sid);
+thread_local! {
+    /// The session id the events of this thread carry instead of the
+    /// process's own ([`as_child`]).
+    static SID_OVERRIDE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Restores the session id of the thread when [`as_child`] ends.
+struct SidGuard(Option<String>);
+
+impl Drop for SidGuard {
+    fn drop(&mut self) {
+        SID_OVERRIDE.with(|o| *o.borrow_mut() = self.0.take());
     }
-    result
+}
+
+/// Runs `f` with the events this thread emits carrying the session id of a
+/// child of this process (`<sid>/<new>`): work a command does in this
+/// process that git does in a child process (`pack-objects` under
+/// `upload-pack`). Other threads keep the session id of the process.
+pub fn as_child<R>(f: impl FnOnce() -> R) -> R {
+    if !enabled() {
+        return f();
+    }
+    let child = new_sid();
+    let _restore = SidGuard(SID_OVERRIDE.with(|o| o.borrow_mut().replace(child)));
+    f()
 }
 
 /// `data`: a key/value pair in the current region.
