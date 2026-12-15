@@ -74,6 +74,7 @@
 //! | Work tree content | [`Repository::attributes`], [`Repository::attribute_checker`] ([`AttributeChecker`], [`AttributeSource`], [`AttrState`], [`AttrValue`]), [`Repository::convert_to_git`], [`Repository::convert_to_worktree`], [`Repository::content_converter`] ([`ContentConverter`]) |
 //! | Diff | [`Repository::diff`] with [`DiffOptions`] ([`DiffAlgorithm`], [`WordDiff`], [`ColorMoved`], [`ColorMovedWs`], [`StatOptions`], [`DirstatOptions`]): a [`Diff`] of [`DiffEntry`] ([`DiffStatus`]); patches ([`Patch`], [`Hunks`], [`Hunk`], [`HunkLines`], [`DiffLine`], [`LineOrigin`]), stat and numstat ([`DiffStats`], [`FileStats`]), raw, name-status, dirstat, colours and moved lines, combined diffs of conflicts, diff drivers, textconv and external diff programs |
 //! | Search | [`Repository::grep`] with [`GrepOptions`] ([`GrepSource`], [`PatternSyntax`]), [`Repository::grep_open_files`]; an iterator ([`GrepMatches`]) of [`GrepFile`] ([`GrepLines`], [`GrepLine`]) |
+//! | Archives | [`Repository::archive`] ([`ArchiveOptions`], [`ArchiveFormat`], [`ArchiveSummary`]): tar, tar.gz and zip of a commit, tag or tree to any `Write`; prefix, pathspecs, `export-ignore`, `export-subst`, `tar.umask`, cancel; the bytes of `rgit archive` |
 //! | Trees and commits without an index | [`Repository::tree_editor`] ([`TreeEditor`], [`TreeEdit`], [`TreePathProblem`], [`TreeConflict`]), [`Repository::commit_tree`] ([`NewCommit`]); bare repositories, SHA-1 and SHA-256 |
 //! | Cherry-pick and rebase without a work tree | [`Repository::cherry_pick_tree`] ([`PickTreeOptions`], [`PickTree`]), [`Repository::replay`] ([`ReplayOptions`], [`ReplayOutcome`], [`Replayed`], [`ReplayConflict`]); in-memory three-way picks with git's merge labels, no index, no work tree, no reference |
 //! | Index and commit | [`Repository::index`] ([`Index`], [`IndexEntries`], [`IndexEntry`]), [`Repository::index_editor`] ([`IndexEditor`]), [`Repository::add`] ([`AddOptions`], [`AddOutcome`]), [`Repository::remove`] ([`RemoveOptions`]), [`Repository::rename`] ([`MoveOptions`]), [`Repository::reset`], [`Repository::reset_with`] ([`ResetMode`], [`ResetOptions`]), [`Repository::restore`] ([`RestoreOptions`]), [`Repository::commit`] with [`CommitOptions`] ([`MessageCleanup`], [`CommitSigner`]; amend, signing, hooks, rerere, automatic maintenance, notes rewrite) |
@@ -185,6 +186,7 @@ macro_rules! guides {
 guides! {
     GettingStartedGuide = "getting-started.md";
     ApplyGuide = "apply.md";
+    ArchiveGuide = "archive.md";
     BisectGuide = "bisect.md";
     BranchesGuide = "branches.md";
     CredentialsGuide = "credentials.md";
@@ -205,6 +207,7 @@ guides! {
 }
 
 mod apply;
+mod archive;
 mod bisect;
 mod branch;
 mod cancel;
@@ -248,6 +251,7 @@ pub use apply::{
     AppliedFile, ApplyFavor, ApplyOptions, ApplyOutcome, ApplyTarget, FileResult, RejectedHunk,
     WhitespaceAction,
 };
+pub use archive::{ArchiveFormat, ArchiveOptions, ArchiveSummary};
 pub use bisect::{BisectMark, BisectOptions, BisectStep, BisectVerdict, ResetWhenFound};
 pub use branch::{
     Branch, BranchCreated, BranchFilter, BranchKind, BranchOptions, Branches, DeleteBranchOptions,
@@ -349,6 +353,9 @@ const _: () = {
     shared::<ConfigEditor>();
     shared::<Blob>();
     shared::<Tree>();
+    shared::<ArchiveOptions>();
+    shared::<ArchiveSummary>();
+    shared::<ArchiveFormat>();
     shared::<TreeEdit>();
     const fn sendable<T: Send>() {}
     sendable::<BlobReader>();

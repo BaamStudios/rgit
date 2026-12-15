@@ -31,6 +31,7 @@ One guide per area:
 | [Work tree content](worktree_content.md) | Attributes of paths (`builtin_objectmode` too), converting content between work tree and repository, filter drivers |
 | [Diff](diff.md) | `diff`: entries, lazy hunks, patch, stat, dirstat, raw, word diff, colours and moved lines, pickaxe and filters, combined diff of conflicts, diff drivers, textconv and its cache, external diff programs |
 | [Search](grep.md) | `grep` in the work tree (with untracked files), the index, a tree or a plain directory, into submodules; function context, `grep_open_files` |
+| [Archives](archive.md) | `archive`: tar, tar.gz and zip of a commit, tag or tree to any `Write`, with prefix, pathspecs, `export-ignore`, `export-subst`, cancel; the bytes of `rgit archive` |
 | [Index and commit](index-and-commit.md) | `add`, `remove`, `rename`, `commit` (identity, amend, signing, hooks, rerere, automatic maintenance), `reset`, `restore`, `attr:` pathspecs, submodules; the index handle and its lock |
 | [Replay](replay.md) | `cherry_pick_tree`, `replay`: cherry-pick and rebase in memory, for bare repositories and servers |
 | [Stash](stash.md) | `stash_push` (also `--patch` through a hunk callback), `stashes`, `stash_apply`, `stash_pop`, `stash_drop`, `stash_show`, `stash_branch`, ...: how entries are stored and applied |

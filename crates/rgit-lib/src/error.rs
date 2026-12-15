@@ -419,6 +419,15 @@ pub enum Error {
         /// What is in the way.
         conflict: crate::TreeConflict,
     },
+    /// Writing the output of an operation that streams its result failed
+    /// ([`Repository::archive`](crate::Repository::archive): the writer
+    /// returned an error). Exit code 128.
+    #[error("cannot write the output: {source}")]
+    Output {
+        /// The error of the writer.
+        #[source]
+        source: std::io::Error,
+    },
     /// [`Repository::remove`](crate::Repository::remove) left paths alone
     /// because they lie outside the sparse checkout (git prints the list
     /// and exits with 1). The other paths were removed: they are in

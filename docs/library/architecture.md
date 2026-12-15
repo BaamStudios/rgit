@@ -81,7 +81,7 @@ Every crate in `crates/`, with what it owns and its tier.
 | `rgit-http` | plumbing | the smart HTTP client (HTTP/1.1 and HTTP/2 over rustls) |
 | `rgit-fetch` | plumbing | fetching objects and references from another repository |
 | `rgit-bundle` | plumbing | bundle files and bundle lists |
-| `rgit-archive` | plumbing | tar and zip archives, `upload-archive` |
+| `rgit-archive` | plumbing | tar and zip archives, the archive engine, `upload-archive` |
 | `rgit-server` | plumbing | the server side: `upload-pack`, `receive-pack` (with an in-process backend), `http-backend`, daemon rules |
 | `rgit-ingest` | plumbing | receiving a pack: `index-pack --stdin` and `unpack-objects` as library calls, fsck and connectivity checks, the quarantine directory of a push |
 | `rgit-mail` | plumbing | e-mail helpers: encoded words, quoting, header folding |
