@@ -61,6 +61,10 @@ pub struct ConnectOptions {
     /// `transfer.advertiseSID`: the protocol clients of the connection send
     /// this process's session id to servers that advertise `session-id`.
     pub advertise_sid: bool,
+    /// A host-supplied way to open `ssh://` and scp-like locations
+    /// instead of running `ssh` ([`crate::connector`]). Other transports
+    /// ignore it.
+    pub connector: Option<std::sync::Arc<dyn crate::connector::Connector>>,
 }
 
 impl ConnectOptions {
@@ -76,6 +80,7 @@ impl ConnectOptions {
             advertise_sid: false,
             verbosity: 0,
             sink: Sink::discard(),
+            connector: None,
         }
     }
 

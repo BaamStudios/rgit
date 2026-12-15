@@ -87,6 +87,7 @@
 //! | Patches | [`Repository::apply`] with [`ApplyOptions`] ([`ApplyTarget`], [`ApplyFavor`], [`WhitespaceAction`]) giving an [`ApplyOutcome`] ([`AppliedFile`], [`FileResult`], [`RejectedHunk`]); [`Repository::apply_to_tree`] (`git apply --cached` on a tree in memory, giving a [`TreeApplyOutcome`]: [`FileRejects`], [`ApplyConflict`], [`ConflictStage`]); [`Repository::am`] ([`AmOptions`], [`AmFormat`], [`AmEmpty`], [`AmOutcome`]), [`Repository::am_continue`], [`Repository::am_skip`], [`Repository::am_abort`] |
 //! | Bisect | [`Repository::bisect_start`] ([`BisectOptions`], [`ResetWhenFound`]), [`Repository::bisect_mark`] ([`BisectMark`]), [`Repository::bisect_next`] ([`BisectStep`]), [`Repository::bisect_run`] ([`BisectVerdict`]), [`Repository::bisect_replay`], [`Repository::bisect_visualize`], [`Repository::bisect_reset`], [`Repository::bisect_terms`] |
 //! | Remotes and transfer | [`Repository::remotes`], [`Repository::remote`] ([`Remote`]), [`Repository::add_remote`], [`Repository::remove_remote`], [`Repository::rename_remote`], [`Repository::fetch`] ([`FetchOptions`], [`TagFetch`], [`FetchOutcome`], [`FetchUpdate`], [`FetchStatus`]), [`Repository::push`] ([`PushOptions`], [`PushSigner`], [`SubmodulePush`], [`PushOutcome`], [`PushUpdate`], [`PushStatus`]), [`Repository::pull`] ([`PullOptions`], [`PullRebase`], [`TodoEditor`], [`PullOutcome`]), [`Repository::ls_remote`] ([`LsRemoteOptions`], [`RemoteReference`]) |
+//! | Connecting without `ssh` | `connector` on the options of fetch, push, pull, clone and ls-remote ([`Connector`], [`ConnectRequest`], [`Streams`], [`RemoteService`]) for `ssh://` and scp-like URLs, `http_proxy` and `tls_roots` on the same options |
 //! | Submodules | [`Repository::submodules`] ([`Submodule`], [`SubmoduleState`]), [`Repository::submodule_init`], [`Repository::submodule_update`] ([`SubmoduleUpdateOptions`], [`SubmoduleUpdateMode`], [`UpdateCommand`]), [`Repository::submodule_foreach`] ([`SubmoduleVisit`]), [`Repository::submodule_sync`], [`Repository::submodule_deinit`] |
 //! | Credentials | [`Credentials`] (callback; [`Credential`], [`CredentialError`]), [`HelperCredentials`], [`SharedCredentials`] ([`shared_credentials`]), [`Repository::credential_helpers`], [`Repository::fill_credential`], [`Repository::approve_credential`], [`Repository::reject_credential`] |
 //! | Maintenance | [`Repository::gc`] ([`GcOptions`], [`GcReport`]), [`Repository::repack`] ([`RepackOptions`], [`RepackReport`]), [`Repository::prune`], [`Repository::prune_each`] ([`PruneOptions`], [`PruneReport`], [`Pruned`]), [`Repository::pack_refs`] ([`PackRefsOptions`]), [`Repository::commit_graph_write`] ([`CommitGraphOptions`], [`CommitGraphReport`]), [`Repository::multi_pack_index_write`] ([`MultiPackIndexOptions`]), [`Repository::maintenance_run`], [`Repository::maintenance_run_with`] ([`MaintenanceTask`], [`MaintenanceRunOptions`]), [`Repository::maintenance_run_auto`] ([`MaintenanceAutoOptions`], [`MaintenanceAutoReport`]), [`Repository::fsck`], [`Repository::fsck_each`] ([`FsckOptions`], [`FsckReport`], [`FsckFinding`]), [`Repository::count_objects`] ([`ObjectCounts`]) |
@@ -204,6 +205,7 @@ guides! {
     StashGuide = "stash.md";
     StatusGuide = "status.md";
     TransferGuide = "transfer.md";
+    TransportGuide = "transport.md";
     WorktreeContentGuide = "worktree_content.md";
 }
 
@@ -309,10 +311,11 @@ pub use ref_filter::{FormattedRef, FormattedRefs, RefFilterOptions, RefQuoting};
 pub use reflog::{Reflog, ReflogEntry, ReflogExpireOptions, ReflogExpireReport};
 pub use refs::{Head, Reference, References, Target};
 pub use remote::{
-    CloneOptions, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate, LsRemoteOptions,
-    MessageLevel, Messages, Meters, Progress, PullOptions, PullOutcome, PushOptions, PushOutcome,
-    PushStatus, PushUpdate, Remote, RemoteReference, SharedCredentials, Submodule, SubmoduleState,
-    SubmoduleUpdateOptions, TagFetch, shared_credentials,
+    CloneOptions, ConnectRequest, Connector, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate,
+    LsRemoteOptions, MessageLevel, Messages, Meters, Progress, PullOptions, PullOutcome,
+    PushOptions, PushOutcome, PushStatus, PushUpdate, Remote, RemoteReference, RemoteService,
+    SharedCredentials, Streams, Submodule, SubmoduleState, SubmoduleUpdateOptions, TagFetch,
+    shared_credentials,
 };
 pub use remote::{
     PullRebase, PushSigner, SubmodulePush, SubmoduleUpdateMode, SubmoduleVisit, TodoEditor,

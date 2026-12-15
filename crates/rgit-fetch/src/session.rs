@@ -66,6 +66,9 @@ pub struct ConnectSettings<'a> {
     /// only (the default), git's prompts as well (the command line), or
     /// a callback.
     pub credentials: CredentialSource,
+    /// Opens `ssh://` and scp-like locations instead of running `ssh`
+    /// (a library host's own SSH; the command line has none).
+    pub connector: Option<std::sync::Arc<dyn rgit_transport::connector::Connector>>,
 }
 
 /// The protocol name `protocol.<name>.allow` uses for `url`.
@@ -371,6 +374,7 @@ impl Session {
         options.trace_name = Some(program.to_owned());
         options.verbose = settings.verbose;
         options.sink = settings.sink.clone();
+        options.connector = settings.connector.clone();
         options.advertise_sid = settings
             .config
             .bool("transfer.advertiseSID")

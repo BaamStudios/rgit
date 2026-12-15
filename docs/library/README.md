@@ -42,6 +42,7 @@ One guide per area:
 | [Applying to a tree](apply-tree.md) | `apply_to_tree`: `git apply --cached` plus `git write-tree` in memory; rejects and three-way conflicts as outcomes |
 | [Bisecting](bisect.md) | `bisect_start` (with paths), `bisect_mark`, `bisect_next`, `bisect_run`, `bisect_replay`, `bisect_visualize`, `bisect_reset`, `bisect_terms` |
 | [Remotes, fetch, push, clone](transfer.md) | `remotes` (legacy `remotes/` and `branches/` files too), `fetch`, `push` (signed, submodules), `pull` (rebase modes, autostash), `clone`, `ls_remote`, submodules (`submodule_update`, `submodule_foreach`, `submodule_sync`, `submodule_deinit`); callbacks and cancelling |
+| [Connectors, proxy, TLS roots](transport.md) | `connector` for `ssh://` and scp-like URLs without an `ssh` process (in-memory pipes, own SSH clients), `http_proxy`, `tls_roots` |
 | [Credentials](credentials.md) | The `Credentials` callback and the configured helpers |
 | [Maintenance](maintenance.md) | `count_objects`, `gc` (cruft packs and every step of git's), `repack` (geometric, filtered, incremental), `prune`, `pack_refs`, `commit_graph_write`, `multi_pack_index_write`, `maintenance_run` (every task), `maintenance_run_auto`, `fsck` |
 

@@ -29,6 +29,9 @@ pub struct Query {
     pub upload_pack: Option<String>,
     /// Server options (`-o`); empty: `remote.<name>.serverOption`.
     pub server_options: Vec<String>,
+    /// Opens SSH locations instead of running `ssh` (a library host's own
+    /// SSH).
+    pub connector: Option<std::sync::Arc<dyn rgit_transport::connector::Connector>>,
 }
 
 fn fatal(e: &dyn std::fmt::Display) -> Error {
@@ -140,6 +143,7 @@ pub fn list(
     });
     options.protocol_version = version;
     options.trace_name = Some("ls-remote".into());
+    options.connector = query.connector.clone();
     let conn = match transport.connect(&options) {
         Ok(c) => c,
         Err(e) => {

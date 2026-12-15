@@ -136,9 +136,11 @@ impl Repository {
         let found = (|| -> Option<Vec<ObjectId>> {
             let config = self.fresh_config().ok()?;
             let local = self.local_repo(config.clone(), sink.clone()).ok()?;
+            let (net_env, net_config) = options.transfer.net(&self.env, &config);
             let connect = rgit_fetch::ConnectSettings {
-                env: &*self.env,
-                config: &config,
+                connector: options.transfer.connector.clone(),
+                env: &net_env,
+                config: &net_config,
                 base_env: Vec::new(),
                 upload_pack: remote
                     .upload_pack
