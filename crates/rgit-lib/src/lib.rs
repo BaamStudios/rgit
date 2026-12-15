@@ -64,6 +64,7 @@
 //! | References as text | [`Repository::for_each_ref`] with [`RefFilterOptions`] ([`RefQuoting`]) giving [`FormattedRefs`] of [`FormattedRef`], [`Repository::format_reference`] |
 //! | Revisions | [`Repository::rev_parse`] |
 //! | History | [`Repository::log`] with [`LogOptions`] ([`Order`], [`PatternSyntax`]; paths, `--grep`/`--author`, mailmap; changed-path Bloom filters); an iterator ([`Log`]) of [`Commit`] ([`Signature`], [`Time`]) |
+//! | Counting commits | [`Repository::count_commits`] ([`CommitRange`]; like `git rev-list --count`, with paths, bitmaps and generation numbers), [`Repository::ahead_behind`], [`Repository::ahead_behind_many`] ([`Divergence`]; like `rev-list --left-right --count`, one shared walk for many tips) |
 //! | Commits as text | [`Repository::commit_format`] ([`CommitFormat`]), [`Repository::format_commit`] |
 //! | Merge bases, describe, blame | [`Repository::merge_base`], [`Repository::merge_bases`], [`Repository::is_ancestor`], [`Repository::describe`] ([`DescribeOptions`], [`Description`]), [`Repository::blame`] ([`BlameOptions`], [`Blame`], [`BlameHunk`], [`BlameLine`]) |
 //! | Naming and summarising history | [`Repository::name_rev`], [`Repository::name_revs`] ([`NameRevOptions`]), [`Repository::shortlog`] ([`ShortlogOptions`], [`ShortlogGroup`], [`ShortlogEntry`]) |
@@ -185,6 +186,7 @@ guides! {
     ApplyGuide = "apply.md";
     BisectGuide = "bisect.md";
     BranchesGuide = "branches.md";
+    CountGuide = "count.md";
     CredentialsGuide = "credentials.md";
     DiffGuide = "diff.md";
     GrepGuide = "grep.md";
@@ -208,6 +210,7 @@ mod branch;
 mod cancel;
 mod config;
 mod convert;
+mod count;
 mod credentials;
 mod diff;
 mod diff_select;
@@ -252,6 +255,7 @@ pub use branch::{
 };
 pub use cancel::Cancel;
 pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
+pub use count::{CommitRange, Divergence};
 pub use credentials::{Credential, CredentialError, Credentials, HelperCredentials};
 pub use diff::{ColorMoved, ColorMovedWs};
 pub use diff::{
