@@ -33,6 +33,57 @@ there is one. To see every side branch that touched the paths, use
 Revision options combine with path limiting as they do on the command
 line, for example `.rev("v1.0..main").path("docs")`.
 
+## The last commit of every entry of a directory
+
+A file listing (the tree page of a forge) shows next to each entry the
+commit that last changed it. `Repository::last_commits` answers for all
+entries of a directory in one walk. The result for each entry is the
+commit `git log -1 <commit> -- <dir>/<entry>` shows: history simplified
+the default way, so at a merge only the first parent the entry is
+unchanged from is followed.
+
+```rust,no_run
+use std::time::Duration;
+
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let head = repo.rev_parse("HEAD")?;
+
+    // "" or "/" is the root; the directory is looked up at `head`.
+    let options = rgit::LastCommitOptions::new().time_budget(Duration::from_secs(2));
+    let last = repo.last_commits(&head, "src", options)?;
+    for entry in &last.entries {
+        match entry.commit {
+            Some(commit) => println!("{:.7} {}", commit, entry.name),
+            None => println!("(not settled in time) {}", entry.name),
+        }
+    }
+    if !last.complete {
+        // Ask again with a larger budget, or show what there is.
+    }
+    Ok(())
+}
+```
+
+The walk compares the tree of the directory with each parent once for
+all entries still waiting for their commit; an equal tree id settles
+them all without reading anything. With the changed-path Bloom filters
+of the commit-graph (`git commit-graph write --changed-paths`) it skips
+commits that did not touch the directory, or, for a few entries left,
+the entries themselves, and it ends as soon as every entry has its
+commit. When the time budget runs out the call returns what it has:
+`complete` is `false` and the entries not found yet have `commit: None`.
+A `Cancel` token stops it with `Error::Cancelled`. The call needs no
+global state and starts no process, so it can run on a blocking thread
+pool.
+
+Names are matched literally (as `git --literal-pathspecs` does). Commits
+with the same committer date are visited in the order the walk met them;
+with clock skew between a commit and its parents the walk can visit a
+commit again for entries that reached it late, which git's per-path walks
+do not need. A directory that is not in the commit is
+`Error::PathNotFound`.
+
 ## Searching messages and people
 
 `grep`, `author` and `committer` select commits by text (`--grep`,

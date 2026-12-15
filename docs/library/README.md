@@ -24,6 +24,7 @@ One guide per area:
 |---|---|
 | [Revisions and history sources](revisions.md) | `rev_parse` and `log` with replace refs, grafts, shallow clones, the commit-graph and reftable; which variables are read |
 | [History](history.md) | `log` with paths, `grep`/`author`, mailmap; `merge_base`, `is_ancestor`, `describe` (`--contains`, `--dirty`, `--broken`, blobs), `blame` (work tree, `--reverse`, `--since`, textconv, ignored revisions) |
+| [Counting commits](count.md) | `count_commits` (paths, bitmaps, generation numbers), `ahead_behind`, `ahead_behind_many` (one shared walk for many tips) |
 | [Commits as text](pretty.md) | `commit_format`, `format_commit`, notes (`notes_ref`, `add_note`, ...), reflogs, `verify_commit`/`verify_tag`, `shortlog`, `name_rev` |
 | [Signatures](signatures.md) | `commit_signature`, `tag_signature`: the signature and the signed bytes of a commit or tag, for verifying with an own key store |
 | [References as text](ref_filter.md) | `for_each_ref`, `format_reference`: the `--format` language of `for-each-ref`, `branch` and `tag` |

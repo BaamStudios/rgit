@@ -336,7 +336,7 @@ impl CommitSource for Source<'_> {
 }
 
 /// A failure of the commit-graph as an error of the facade.
-fn lookup_error(e: rgit_revwalk::revision::LookupError) -> Error {
+pub(crate) fn lookup_error(e: rgit_revwalk::revision::LookupError) -> Error {
     Error::corrupt_message(e.fatal.unwrap_or_else(|| e.errors.join("\n")))
 }
 
@@ -497,7 +497,7 @@ impl Repository {
 
     /// The commits a revision argument of `git log` stands for, each with
     /// whether it is excluded: `<rev>`, `^<rev>`, `A..B`, `A...B`.
-    fn rev_argument(&self, rev: &BStr) -> Result<Vec<(ObjectId, bool)>> {
+    pub(crate) fn rev_argument(&self, rev: &BStr) -> Result<Vec<(ObjectId, bool)>> {
         let text = &*crate::refs::backend_name(rev);
         self.with_resolver(|resolver| {
             let fail = |e| Repository::revision_error(resolver, text, e);

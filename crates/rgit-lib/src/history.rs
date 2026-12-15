@@ -381,7 +381,7 @@ impl Filter {
 }
 
 /// A problem of the commit-graph's filter data as a diagnostic.
-fn bloom_diagnostic(d: rgit_commitgraph::Diag) -> crate::Diagnostic {
+pub(crate) fn bloom_diagnostic(d: rgit_commitgraph::Diag) -> crate::Diagnostic {
     crate::branch::diagnostic(match d {
         rgit_commitgraph::Diag::Error(m) => rgit_porcelain::Diagnostic::error(m),
         rgit_commitgraph::Diag::Warning(m) => rgit_porcelain::Diagnostic::warning(m),
