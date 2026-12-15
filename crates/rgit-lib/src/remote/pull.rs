@@ -388,7 +388,7 @@ impl Repository {
     /// branch there.
     fn pull_into_void(&self, fetched: ObjectId, branch: Option<&str>) -> Result<PullOutcome> {
         let commit = self.rev_parse(format!("{fetched}^{{commit}}"))?;
-        let tree = self.commit_tree(&commit)?;
+        let tree = self.tree_of_commit(&commit)?;
         let top = self.require_work_dir()?.to_path_buf();
         let empty = ObjectId::empty_tree(self.object_format());
         self.move_index(

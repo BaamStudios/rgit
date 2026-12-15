@@ -518,6 +518,69 @@ repo.restore(RestoreOptions::new([":(exclude,attr:generated)src/"]))?;
 # }
 ```
 
+## Trees and commits without an index
+
+A forge or a tool that edits a repository on a server has no work tree and
+no index. `Repository::tree_editor` builds trees directly in the object
+database and `Repository::commit_tree` writes a commit for one (`git
+mktree`, `git update-index --cacheinfo` + `git write-tree`, `git
+commit-tree`); the ids are the same as git's. Both work in bare
+repositories, for SHA-1 and SHA-256, touch no index, work tree, reference,
+hook or configuration, start no program and read no environment variable.
+
+```no_run
+use rgit::{EntryMode, NewCommit, Repository, Signature, Time};
+
+# fn main() -> rgit::Result<()> {
+let repo = Repository::open("/srv/git/project.git")?;
+let base = repo.rev_parse("main^{tree}")?;
+let parent = repo.rev_parse("main")?;
+
+let readme = repo.write_blob(b"# Project\n")?;
+let mut editor = repo.tree_editor(Some(&base))?;
+editor.set("docs/README.md", EntryMode::BLOB, readme)?; // creates `docs/`
+editor.rename("old/script.sh", "bin/script.sh")?;        // `old/` goes if it is empty now
+editor.remove("obsolete.txt")?;
+let tree = editor.write()?;                              // the id of the new root tree
+
+let who = Signature::new("Jo", "jo@example.com")
+    .with_time(Time { seconds: 1_700_000_000, offset_minutes: 60 });
+let commit = repo.commit_tree(
+    NewCommit::new(tree, who.clone(), who, "Edit from the web\n")
+        .parent(parent)
+        // The host signs the exact bytes; the result becomes the `gpgsig`
+        // header (`gpgsig-sha256` in a SHA-256 repository).
+        .sign(Box::new(|payload: &[u8]| Ok(sign_somehow(payload)))),
+)?;
+// Moving a branch to `commit` is a transaction (`Repository::transaction`).
+# let _ = commit;
+# Ok(())
+# }
+# fn sign_somehow(_: &[u8]) -> Vec<u8> { Vec::new() }
+```
+
+- Paths are bytes with `/`; empty components, `.`, `..`, a `.git`
+  component in any capitalisation and NUL are refused with
+  `Error::InvalidTreePath`. Entries have one of the five modes (`100644`,
+  `100755`, `120000`, `040000`, `160000`); the objects are not read, a
+  submodule commit need not exist.
+- `insert` fails if the path exists, `replace` if it does not, `set` does
+  both; a file where a directory is needed is
+  `Error::TreeEditConflict`. A failed edit leaves the editor as it was.
+- Directories are created as paths need them and dropped when an edit
+  empties them, like in a tree made from an index. A tree inserted with
+  `EntryMode::TREE` stays as given (an empty one too) until an edit
+  reaches into it. Trees that were not touched are not rewritten.
+- `apply` takes a batch of `TreeEdit`s; with `TreeEditor::with_cancel` a
+  cancelled token stops it (and `write`) with `Error::Cancelled`.
+- `commit_tree` takes the message as it is and ignores a parent that is
+  given twice, as `git commit-tree` does. Names with `<`, `>` or a line
+  feed, an empty name and a missing date are `Error::InvalidArgument`; a
+  failing signing callback is `Error::Refused` with its text. The
+  `encoding` header is set, the message is not converted.
+- An existing tree that is damaged (a name twice, cut short) is
+  `Error::Corrupt`, never a panic.
+
 ## Limits of this version
 
 - Sparse checkouts and the sparse index are handled as described in

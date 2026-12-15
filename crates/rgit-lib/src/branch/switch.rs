@@ -180,7 +180,7 @@ fn lock_error(e: LockError) -> Error {
 
 impl Repository {
     /// The tree of commit `id`.
-    pub(crate) fn commit_tree(&self, id: &ObjectId) -> Result<ObjectId> {
+    pub(crate) fn tree_of_commit(&self, id: &ObjectId) -> Result<ObjectId> {
         let data = self.read_kind(id, rgit_object::ObjectKind::Commit)?;
         rgit_object::Commit::parse(self.object_format(), &data)
             .and_then(|c| c.tree())
@@ -443,10 +443,10 @@ impl Repository {
         if !skip_merge {
             let empty = ObjectId::empty_tree(self.object_format());
             let old_tree = match old_oid {
-                Some(id) => self.commit_tree(&id).unwrap_or(empty),
+                Some(id) => self.tree_of_commit(&id).unwrap_or(empty),
                 None => empty,
             };
-            let new_tree = self.commit_tree(&new_oid)?;
+            let new_tree = self.tree_of_commit(&new_oid)?;
             let refname = branch.as_ref().map(|b| format!("refs/heads/{b}"));
             crate::cancel::check(options.cancel.as_ref())?;
             self.move_index(&top, old_tree, (new_tree, new_oid, refname), options.force)?;
