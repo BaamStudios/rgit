@@ -207,6 +207,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         tags: tags.get(),
         upload_pack: upload_pack.borrow().clone(),
         server_options: server_options.borrow().clone(),
+        connector: None,
     };
     let refs = rgit_porcelain::ls_remote::list(&url, &remote, &query, &settings, &helper_ctx)?;
     if dest.is_none() && !quiet.get() {

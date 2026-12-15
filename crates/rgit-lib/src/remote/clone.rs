@@ -413,9 +413,11 @@ impl Repository {
         let config = repo.fresh_config()?;
 
         // List the remote's refs.
+        let (net_env, net_config) = transfer.net(&repo.env, &config);
         let connect = rgit_fetch::ConnectSettings {
-            env: &*repo.env,
-            config: &config,
+            connector: transfer.connector.clone(),
+            env: &net_env,
+            config: &net_config,
             base_env: Vec::new(),
             upload_pack: None,
             ip: rgit_transport::IpVersion::Any,

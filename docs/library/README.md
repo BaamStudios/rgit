@@ -26,19 +26,24 @@ One guide per area:
 | [History](history.md) | `log` with paths, `grep`/`author`, mailmap; `merge_base`, `is_ancestor`, `describe` (`--contains`, `--dirty`, `--broken`, blobs), `blame` (work tree, `--reverse`, `--since`, textconv, ignored revisions) |
 | [Counting commits](count.md) | `count_commits` (paths, bitmaps, generation numbers), `ahead_behind`, `ahead_behind_many` (one shared walk for many tips) |
 | [Commits as text](pretty.md) | `commit_format`, `format_commit`, notes (`notes_ref`, `add_note`, ...), reflogs, `verify_commit`/`verify_tag`, `shortlog`, `name_rev` |
+| [Signatures](signatures.md) | `commit_signature`, `tag_signature`: the signature and the signed bytes of a commit or tag, for verifying with an own key store |
 | [References as text](ref_filter.md) | `for_each_ref`, `format_reference`: the `--format` language of `for-each-ref`, `branch` and `tag` |
 | [Status](status.md) | `status`: entries, renames, upstream and ahead/behind, operations in progress, submodules and their ignore rules, `refresh_index`, cost |
 | [Work tree content](worktree_content.md) | Attributes of paths (`builtin_objectmode` too), converting content between work tree and repository, filter drivers |
 | [Diff](diff.md) | `diff`: entries, lazy hunks, patch, stat, dirstat, raw, word diff, colours and moved lines, pickaxe and filters, combined diff of conflicts, diff drivers, textconv and its cache, external diff programs |
 | [Search](grep.md) | `grep` in the work tree (with untracked files), the index, a tree or a plain directory, into submodules; function context, `grep_open_files` |
+| [Archives](archive.md) | `archive`: tar, tar.gz and zip of a commit, tag or tree to any `Write`, with prefix, pathspecs, `export-ignore`, `export-subst`, cancel; the bytes of `rgit archive` |
 | [Index and commit](index-and-commit.md) | `add`, `remove`, `rename`, `commit` (identity, amend, signing, hooks, rerere, automatic maintenance), `reset`, `restore`, `attr:` pathspecs, submodules; the index handle and its lock |
+| [Replay](replay.md) | `cherry_pick_tree`, `replay`: cherry-pick and rebase in memory, for bare repositories and servers |
 | [Stash](stash.md) | `stash_push` (also `--patch` through a hunk callback), `stashes`, `stash_apply`, `stash_pop`, `stash_drop`, `stash_show`, `stash_branch`, ...: how entries are stored and applied |
 | [Sparse checkout](sparse.md) | What every operation does in a sparse checkout and with a sparse index; `sparse_checkout_set`, `add`, `reapply`, `disable`, `list` |
 | [Branches, tags, switching, worktrees](branches.md) | `branches`, `create_branch`, `tags`, `create_tag` (signed too), `switch`, reference transactions, `add_worktree`, hooks; names as bytes |
 | [Merge, cherry-pick, revert, rebase](merge.md) | `merge`, `merge_heads` (custom strategies, hooks, autostash), `merge_trees`, `cherry_pick`, `revert`, `rebase` (todo lists, callbacks, both back ends, every option), notes, `post-rewrite` and rerere, `continue_operation`, `skip_operation`, `abort_operation` |
 | [Applying patches](apply.md) | `apply` to the work tree, the index or both; `am` with `am_continue`, `am_skip`, `am_abort` |
+| [Applying to a tree](apply-tree.md) | `apply_to_tree`: `git apply --cached` plus `git write-tree` in memory; rejects and three-way conflicts as outcomes |
 | [Bisecting](bisect.md) | `bisect_start` (with paths), `bisect_mark`, `bisect_next`, `bisect_run`, `bisect_replay`, `bisect_visualize`, `bisect_reset`, `bisect_terms` |
 | [Remotes, fetch, push, clone](transfer.md) | `remotes` (legacy `remotes/` and `branches/` files too), `fetch`, `push` (signed, submodules), `pull` (rebase modes, autostash), `clone`, `ls_remote`, submodules (`submodule_update`, `submodule_foreach`, `submodule_sync`, `submodule_deinit`); callbacks and cancelling |
+| [Connectors, proxy, TLS roots](transport.md) | `connector` for `ssh://` and scp-like URLs without an `ssh` process (in-memory pipes, own SSH clients), `http_proxy`, `tls_roots` |
 | [Credentials](credentials.md) | The `Credentials` callback and the configured helpers |
 | [Maintenance](maintenance.md) | `count_objects`, `gc` (cruft packs and every step of git's), `repack` (geometric, filtered, incremental), `prune`, `pack_refs`, `commit_graph_write`, `multi_pack_index_write`, `maintenance_run` (every task), `maintenance_run_auto`, `fsck` |
 

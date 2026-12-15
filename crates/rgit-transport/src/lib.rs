@@ -7,7 +7,8 @@
 //! bytes travel is up to the [`Transport`]:
 //!
 //! - local paths and `file://` spawn the service program directly,
-//! - `ssh://` and scp-like URLs run it through the system's `ssh`,
+//! - `ssh://` and scp-like URLs run it through the system's `ssh`, or open
+//!   the stream through a host-supplied [`connector::Connector`],
 //! - smart HTTP (crate `rgit-http`) turns every request into a POST and is
 //!   therefore [stateless](Connection::is_stateless).
 //!
@@ -42,6 +43,7 @@
 
 mod child;
 pub mod command;
+pub mod connector;
 pub mod credential;
 pub mod daemon;
 mod error;

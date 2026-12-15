@@ -29,3 +29,35 @@ pub fn nack(reason: &str) -> String {
 pub fn sent_error(msg: &str) -> String {
     format!("sent error to the client: {msg}")
 }
+
+/// A path of the archived tree that is not in the archive's reach.
+pub fn pathspec_did_not_match(spec: &str) -> String {
+    format!("pathspec '{spec}' did not match any files")
+}
+
+pub fn file_not_found(path: &str) -> String {
+    format!("File not found: {path}")
+}
+
+pub fn not_a_regular_file(path: &str) -> String {
+    format!("Not a regular file: {path}")
+}
+
+pub fn not_valid_utf8(path: &str) -> String {
+    format!("path is not valid UTF-8: {path}")
+}
+
+pub fn could_not_read(id: &str) -> String {
+    format!("cannot read '{id}'")
+}
+
+/// A tree nested deeper than `core.maxTreeDepth`.
+pub const TREE_DEPTH_EXCEEDED: &str = "exceeded maximum allowed tree depth";
+
+pub fn failed_to_unpack_tree(oid: &str) -> String {
+    format!("failed to unpack tree object {oid}")
+}
+
+pub fn invalid_path(path: &str) -> String {
+    format!("invalid path '{path}'")
+}

@@ -125,9 +125,10 @@ impl Repository {
         for w in &core.warnings {
             sink.warning(w);
         }
+        let (net_env, net_config) = transfer.net(&self.env, &config);
         let settings = rgit_transport::Settings {
-            env: &*self.env,
-            config: &config,
+            env: &net_env,
+            config: &net_config,
             ip: rgit_transport::IpVersion::Any,
             base_env: Vec::new(),
             sink: sink.clone(),
@@ -148,6 +149,7 @@ impl Repository {
             tags: options.tags,
             upload_pack: options.upload_pack.clone(),
             server_options: options.server_options.clone(),
+            connector: transfer.connector.clone(),
         };
         let refs = rgit_porcelain::ls_remote::list(&url, &core, &query, &settings, &helper)
             .map_err(|e| super::push_error(e.to_string()))?;

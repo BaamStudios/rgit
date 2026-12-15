@@ -71,12 +71,14 @@
 //! | Naming and summarising history | [`Repository::name_rev`], [`Repository::name_revs`] ([`NameRevOptions`]), [`Repository::shortlog`] ([`ShortlogOptions`], [`ShortlogGroup`], [`ShortlogEntry`]) |
 //! | Notes | [`Repository::notes_ref`], [`Repository::notes`], [`Repository::note`], [`Repository::note_in`], [`Repository::add_note`], [`Repository::copy_note`], [`Repository::remove_note`] ([`Note`], [`NoteOptions`]) |
 //! | Reflogs | [`Repository::reflog`] ([`Reflog`], [`ReflogEntry`]), [`Repository::expire_reflogs`] ([`ReflogExpireOptions`], [`ReflogExpireReport`]), [`Repository::delete_reflog_entry`] |
-//! | Signatures | [`Repository::verify_commit`], [`Repository::verify_tag`] ([`SignatureCheck`], [`SignatureStatus`], [`TrustLevel`]) |
+//! | Signatures | [`Repository::verify_commit`], [`Repository::verify_tag`] ([`SignatureCheck`], [`SignatureStatus`], [`TrustLevel`]); [`Repository::commit_signature`], [`Repository::tag_signature`] ([`SignedPayload`], [`SignatureFormat`]): the signature and the signed bytes, no program run |
 //! | Status | [`Repository::status`] with [`StatusOptions`] ([`UntrackedFiles`], [`IgnoreSubmodules`], [`Renames`]); a [`Status`] of [`StatusEntry`] ([`State`], [`Change`], [`Conflict`], [`RenameSource`]), branch and upstream ([`BranchStatus`], [`UpstreamStatus`], [`AheadBehind`]), operation in progress ([`InProgress`], [`RebaseInProgress`]), submodules ([`SubmoduleStatus`]); [`Repository::refresh_index`] |
 //! | Work tree content | [`Repository::attributes`], [`Repository::attribute_checker`] ([`AttributeChecker`], [`AttributeSource`], [`AttrState`], [`AttrValue`]), [`Repository::convert_to_git`], [`Repository::convert_to_worktree`], [`Repository::content_converter`] ([`ContentConverter`]) |
 //! | Diff | [`Repository::diff`] with [`DiffOptions`] ([`DiffAlgorithm`], [`WordDiff`], [`ColorMoved`], [`ColorMovedWs`], [`StatOptions`], [`DirstatOptions`]): a [`Diff`] of [`DiffEntry`] ([`DiffStatus`]); patches ([`Patch`], [`Hunks`], [`Hunk`], [`HunkLines`], [`DiffLine`], [`LineOrigin`]), stat and numstat ([`DiffStats`], [`FileStats`]), raw, name-status, dirstat, colours and moved lines, combined diffs of conflicts, diff drivers, textconv and external diff programs |
 //! | Search | [`Repository::grep`] with [`GrepOptions`] ([`GrepSource`], [`PatternSyntax`]), [`Repository::grep_open_files`]; an iterator ([`GrepMatches`]) of [`GrepFile`] ([`GrepLines`], [`GrepLine`]) |
+//! | Archives | [`Repository::archive`] ([`ArchiveOptions`], [`ArchiveFormat`], [`ArchiveSummary`]): tar, tar.gz and zip of a commit, tag or tree to any `Write`; prefix, pathspecs, `export-ignore`, `export-subst`, `tar.umask`, cancel; the bytes of `rgit archive` |
 //! | Trees and commits without an index | [`Repository::tree_editor`] ([`TreeEditor`], [`TreeEdit`], [`TreePathProblem`], [`TreeConflict`]), [`Repository::commit_tree`] ([`NewCommit`]); bare repositories, SHA-1 and SHA-256 |
+//! | Cherry-pick and rebase without a work tree | [`Repository::cherry_pick_tree`] ([`PickTreeOptions`], [`PickTree`]), [`Repository::replay`] ([`ReplayOptions`], [`ReplayOutcome`], [`Replayed`], [`ReplayConflict`]); in-memory three-way picks with git's merge labels, no index, no work tree, no reference |
 //! | Index and commit | [`Repository::index`] ([`Index`], [`IndexEntries`], [`IndexEntry`]), [`Repository::index_editor`] ([`IndexEditor`]), [`Repository::add`] ([`AddOptions`], [`AddOutcome`]), [`Repository::remove`] ([`RemoveOptions`]), [`Repository::rename`] ([`MoveOptions`]), [`Repository::reset`], [`Repository::reset_with`] ([`ResetMode`], [`ResetOptions`]), [`Repository::restore`] ([`RestoreOptions`]), [`Repository::commit`] with [`CommitOptions`] ([`MessageCleanup`], [`CommitSigner`]; amend, signing, hooks, rerere, automatic maintenance, notes rewrite) |
 //! | Sparse checkout | [`Repository::sparse_checkout_set`], [`Repository::sparse_checkout_add`], [`Repository::sparse_checkout_reapply`], [`Repository::sparse_checkout_disable`], [`Repository::sparse_checkout_disable_with`], [`Repository::sparse_checkout_list`] ([`SparseCheckoutOptions`], [`SparsePatterns`]) |
 //! | Stash | [`Repository::stash_push`] ([`StashOptions`], [`StashHunk`], [`StashOutcome`]), [`Repository::stash_create`], [`Repository::stash_store`], [`Repository::stash_store_with`], [`Repository::stashes`] ([`Stash`]), [`Repository::stash_apply`], [`Repository::stash_pop`] ([`StashApplyOptions`]), [`Repository::stash_drop`], [`Repository::stash_drop_with`], [`Repository::stash_show`] ([`StashShow`]), [`Repository::stash_show_settings`] ([`StashShowSettings`]), [`Repository::write_stash_show`], [`Repository::stash_branch`], [`Repository::stash_branch_with`], [`Repository::stash_clear`], [`Repository::stash_clear_with`] |
@@ -84,9 +86,10 @@
 //! | Switch, worktrees, transactions | [`Repository::switch`] ([`SwitchOptions`], [`SwitchOutcome`]), [`Repository::worktrees`] ([`Worktree`]), [`Repository::add_worktree`] ([`WorktreeAddOptions`]), [`Repository::remove_worktree`], [`Repository::transaction`] ([`ReferenceTransaction`], [`Expected`]) |
 //! | Merge | [`Repository::merge`] and [`Repository::merge_heads`] with [`MergeOptions`] ([`MergeStrategy`], [`FastForward`]; custom strategies through [`StrategyRequest`] and [`StrategyResult`]) giving a [`MergeOutcome`] ([`MergeConflict`], [`ConflictSide`]); [`Repository::merge_trees`] ([`TreeMerge`]) |
 //! | Cherry-pick, revert, rebase | [`Repository::cherry_pick`], [`Repository::revert`] ([`PickOptions`], [`PickEmpty`], [`PickCallbacks`]), [`Repository::rebase`] ([`RebaseOptions`], [`RebaseEmpty`], [`RebaseTodo`], [`RebaseCommand`], [`RebaseCallbacks`], [`MessageRequest`], [`MessageKind`], [`FixupMessage`]; [`RebaseOutcome`]), [`Repository::rebase_todo`], [`Repository::operation`] ([`Operation`]), [`Repository::continue_operation`], [`Repository::continue_operation_with`] ([`OperationCallbacks`]), [`Repository::skip_operation`], [`Repository::skip_operation_with`], [`Repository::abort_operation`] ([`SequenceOutcome`]) |
-//! | Patches | [`Repository::apply`] with [`ApplyOptions`] ([`ApplyTarget`], [`ApplyFavor`], [`WhitespaceAction`]) giving an [`ApplyOutcome`] ([`AppliedFile`], [`FileResult`], [`RejectedHunk`]); [`Repository::am`] ([`AmOptions`], [`AmFormat`], [`AmEmpty`], [`AmOutcome`]), [`Repository::am_continue`], [`Repository::am_skip`], [`Repository::am_abort`] |
+//! | Patches | [`Repository::apply`] with [`ApplyOptions`] ([`ApplyTarget`], [`ApplyFavor`], [`WhitespaceAction`]) giving an [`ApplyOutcome`] ([`AppliedFile`], [`FileResult`], [`RejectedHunk`]); [`Repository::apply_to_tree`] (`git apply --cached` on a tree in memory, giving a [`TreeApplyOutcome`]: [`FileRejects`], [`ApplyConflict`], [`ConflictStage`]); [`Repository::am`] ([`AmOptions`], [`AmFormat`], [`AmEmpty`], [`AmOutcome`]), [`Repository::am_continue`], [`Repository::am_skip`], [`Repository::am_abort`] |
 //! | Bisect | [`Repository::bisect_start`] ([`BisectOptions`], [`ResetWhenFound`]), [`Repository::bisect_mark`] ([`BisectMark`]), [`Repository::bisect_next`] ([`BisectStep`]), [`Repository::bisect_run`] ([`BisectVerdict`]), [`Repository::bisect_replay`], [`Repository::bisect_visualize`], [`Repository::bisect_reset`], [`Repository::bisect_terms`] |
 //! | Remotes and transfer | [`Repository::remotes`], [`Repository::remote`] ([`Remote`]), [`Repository::add_remote`], [`Repository::remove_remote`], [`Repository::rename_remote`], [`Repository::fetch`] ([`FetchOptions`], [`TagFetch`], [`FetchOutcome`], [`FetchUpdate`], [`FetchStatus`]), [`Repository::push`] ([`PushOptions`], [`PushSigner`], [`SubmodulePush`], [`PushOutcome`], [`PushUpdate`], [`PushStatus`]), [`Repository::pull`] ([`PullOptions`], [`PullRebase`], [`TodoEditor`], [`PullOutcome`]), [`Repository::ls_remote`] ([`LsRemoteOptions`], [`RemoteReference`]) |
+//! | Connecting without `ssh` | `connector` on the options of fetch, push, pull, clone and ls-remote ([`Connector`], [`ConnectRequest`], [`Streams`], [`RemoteService`]) for `ssh://` and scp-like URLs, `http_proxy` and `tls_roots` on the same options |
 //! | Submodules | [`Repository::submodules`] ([`Submodule`], [`SubmoduleState`]), [`Repository::submodule_init`], [`Repository::submodule_update`] ([`SubmoduleUpdateOptions`], [`SubmoduleUpdateMode`], [`UpdateCommand`]), [`Repository::submodule_foreach`] ([`SubmoduleVisit`]), [`Repository::submodule_sync`], [`Repository::submodule_deinit`] |
 //! | Credentials | [`Credentials`] (callback; [`Credential`], [`CredentialError`]), [`HelperCredentials`], [`SharedCredentials`] ([`shared_credentials`]), [`Repository::credential_helpers`], [`Repository::fill_credential`], [`Repository::approve_credential`], [`Repository::reject_credential`] |
 //! | Maintenance | [`Repository::gc`] ([`GcOptions`], [`GcReport`]), [`Repository::repack`] ([`RepackOptions`], [`RepackReport`]), [`Repository::prune`], [`Repository::prune_each`] ([`PruneOptions`], [`PruneReport`], [`Pruned`]), [`Repository::pack_refs`] ([`PackRefsOptions`]), [`Repository::commit_graph_write`] ([`CommitGraphOptions`], [`CommitGraphReport`]), [`Repository::multi_pack_index_write`] ([`MultiPackIndexOptions`]), [`Repository::maintenance_run`], [`Repository::maintenance_run_with`] ([`MaintenanceTask`], [`MaintenanceRunOptions`]), [`Repository::maintenance_run_auto`] ([`MaintenanceAutoOptions`], [`MaintenanceAutoReport`]), [`Repository::fsck`], [`Repository::fsck_each`] ([`FsckOptions`], [`FsckReport`], [`FsckFinding`]), [`Repository::count_objects`] ([`ObjectCounts`]) |
@@ -186,6 +189,8 @@ macro_rules! guides {
 guides! {
     GettingStartedGuide = "getting-started.md";
     ApplyGuide = "apply.md";
+    ApplyTreeGuide = "apply-tree.md";
+    ArchiveGuide = "archive.md";
     BisectGuide = "bisect.md";
     BranchesGuide = "branches.md";
     CountGuide = "count.md";
@@ -203,10 +208,12 @@ guides! {
     StashGuide = "stash.md";
     StatusGuide = "status.md";
     TransferGuide = "transfer.md";
+    TransportGuide = "transport.md";
     WorktreeContentGuide = "worktree_content.md";
 }
 
 mod apply;
+mod archive;
 mod bisect;
 mod branch;
 mod cancel;
@@ -237,6 +244,7 @@ mod ref_filter;
 mod reflog;
 mod refs;
 mod remote;
+mod replay;
 mod repository;
 mod revision;
 pub mod serve;
@@ -248,9 +256,10 @@ mod tree_editor;
 mod worktree_content;
 
 pub use apply::{
-    AppliedFile, ApplyFavor, ApplyOptions, ApplyOutcome, ApplyTarget, FileResult, RejectedHunk,
-    WhitespaceAction,
+    AppliedFile, ApplyConflict, ApplyFavor, ApplyOptions, ApplyOutcome, ApplyTarget, ConflictStage,
+    FileRejects, FileResult, RejectedHunk, TreeApplyOutcome, WhitespaceAction,
 };
+pub use archive::{ArchiveFormat, ArchiveOptions, ArchiveSummary};
 pub use bisect::{BisectMark, BisectOptions, BisectStep, BisectVerdict, ResetWhenFound};
 pub use branch::{
     Branch, BranchCreated, BranchFilter, BranchKind, BranchOptions, Branches, DeleteBranchOptions,
@@ -309,19 +318,23 @@ pub use ref_filter::{FormattedRef, FormattedRefs, RefFilterOptions, RefQuoting};
 pub use reflog::{Reflog, ReflogEntry, ReflogExpireOptions, ReflogExpireReport};
 pub use refs::{Head, Reference, References, Target};
 pub use remote::{
-    CloneOptions, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate, LsRemoteOptions,
-    MessageLevel, Messages, Meters, Progress, PullOptions, PullOutcome, PushOptions, PushOutcome,
-    PushStatus, PushUpdate, Remote, RemoteReference, SharedCredentials, Submodule, SubmoduleState,
-    SubmoduleUpdateOptions, TagFetch, shared_credentials,
+    CloneOptions, ConnectRequest, Connector, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate,
+    LsRemoteOptions, MessageLevel, Messages, Meters, Progress, PullOptions, PullOutcome,
+    PushOptions, PushOutcome, PushStatus, PushUpdate, Remote, RemoteReference, RemoteService,
+    SharedCredentials, Streams, Submodule, SubmoduleState, SubmoduleUpdateOptions, TagFetch,
+    shared_credentials,
 };
 pub use remote::{
     PullRebase, PushSigner, SubmodulePush, SubmoduleUpdateMode, SubmoduleVisit, TodoEditor,
     UpdateCommand,
 };
+pub use replay::{
+    PickTree, PickTreeOptions, ReplayConflict, ReplayOptions, ReplayOutcome, Replayed,
+};
 pub use repository::{OpenOptions, Repository};
 pub use rgit_config::{Correctness, Modes, Performance, Profile};
 pub use shortlog::{ShortlogEntry, ShortlogGroup, ShortlogOptions};
-pub use signature::{SignatureCheck, SignatureStatus, TrustLevel};
+pub use signature::{SignatureCheck, SignatureFormat, SignatureStatus, SignedPayload, TrustLevel};
 pub use status::{
     AheadBehind, BranchStatus, Change, Conflict, IgnoreSubmodules, InProgress, RebaseInProgress,
     RenameSource, Renames, State, Status, StatusEntry, StatusOptions, SubmoduleStatus,
@@ -351,6 +364,9 @@ const _: () = {
     shared::<ConfigEditor>();
     shared::<Blob>();
     shared::<Tree>();
+    shared::<ArchiveOptions>();
+    shared::<ArchiveSummary>();
+    shared::<ArchiveFormat>();
     shared::<TreeEdit>();
     const fn sendable<T: Send>() {}
     sendable::<BlobReader>();

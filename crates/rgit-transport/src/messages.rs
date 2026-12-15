@@ -14,6 +14,20 @@ pub fn strange_pathname(path: &str) -> String {
     format!("strange pathname '{path}' blocked")
 }
 
+/// A host-supplied connector ([`crate::connector::Connector`]) could not
+/// open the connection.
+pub fn connector_failed(host: &str, reason: &str) -> String {
+    format!("{CONNECTOR_FAILED} '{host}': {reason}")
+}
+
+/// What [`connector_failed`] starts with.
+pub const CONNECTOR_FAILED: &str = "the connector could not connect to";
+
+/// The port of a location is not a number a connector can be given.
+pub fn bad_port(port: &str) -> String {
+    format!("bad port '{port}'")
+}
+
 /// `fatal:` for an `ssh://` URL without path.
 pub const NO_PATH: &str = "no path specified; see 'git help pull' for valid url syntax";
 

@@ -768,6 +768,7 @@ fn main() {
 | Attributes and content conversion | [worktree_content](worktree_content.md) |
 | Diff | [diff](diff.md) |
 | Search (`grep`), also untracked files, plain directories and submodules | [grep](grep.md) |
+| Archives (tar, tar.gz, zip) of a tree-ish to a writer | [archive](archive.md) |
 | Add, remove, rename, commit (signing, hooks, rerere, automatic maintenance), reset, restore, `attr:` pathspecs | [index-and-commit](index-and-commit.md) |
 | Stash, also `--patch` | [stash](stash.md) |
 | Sparse checkout: what each operation does, changing the patterns | [sparse](sparse.md) |

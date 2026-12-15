@@ -22,6 +22,16 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    /// A host-supplied [`Connector`](crate::connector::Connector) could not
+    /// open the connection.
+    #[error("{message}")]
+    Connect {
+        /// The complete message.
+        message: String,
+        /// The error of the connector.
+        #[source]
+        source: io::Error,
+    },
     /// The remote service exited unsuccessfully (exit code, or `None` if
     /// it was killed by a signal).
     #[error("the remote end hung up unexpectedly")]

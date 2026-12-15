@@ -399,6 +399,9 @@ impl SshTransport {
 
 impl Transport for SshTransport {
     fn connect(&mut self, options: &ConnectOptions) -> Result<Box<dyn Connection>> {
+        if let Some(connector) = &options.connector {
+            return crate::connector::connect(connector, &self.target, options);
+        }
         let cmd = self.command_for(options)?;
         Ok(Box::new(ChildConnection::spawn(&cmd, &options.sink)?))
     }

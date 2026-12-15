@@ -15,7 +15,7 @@
 use std::sync::{Arc, Mutex};
 
 use bstr::{BString, ByteSlice};
-use rgit_config::ConfigSet;
+use rgit_config::{ConfigSet, OverlayEnv};
 use rgit_hash::ObjectId;
 use rgit_porcelain::push::{self as core, Status as CoreStatus};
 use rgit_progress::callback::{Level as SinkLevel, Sink};
@@ -27,6 +27,8 @@ use crate::{ConfigScope, Error, Repository, Result};
 
 pub use rgit_progress::Meters;
 pub use rgit_progress::callback::{Level as MessageLevel, Messages, Progress};
+pub use rgit_transport::Service as RemoteService;
+pub use rgit_transport::connector::{ConnectRequest, Connector, Streams};
 pub use rgit_transport::credential::{SharedCredentials, shared as shared_credentials};
 
 /// A configured remote (`remote.<name>.*`).
@@ -98,6 +100,77 @@ struct Transfer {
     remote_messages: Option<Arc<dyn Messages>>,
     progress: Option<Arc<Mutex<dyn Progress>>>,
     cancel: Option<crate::Cancel>,
+    connector: Option<Arc<dyn Connector>>,
+    http_proxy: Option<String>,
+    tls_roots: Option<std::path::PathBuf>,
+}
+
+impl Transfer {
+    /// The environment and configuration the transports of this transfer
+    /// see. The proxy ([`Transfer::http_proxy`]) and the TLS roots
+    /// ([`Transfer::tls_roots`]) of the options replace the settings
+    /// of every other source: the variables are hidden from the
+    /// transport and `http.proxy`, `remote.<name>.proxy`,
+    /// `http.sslCAInfo` (also the URL-specific ones) are overridden.
+    fn net(
+        &self,
+        env: &Arc<crate::repository::Env>,
+        config: &ConfigSet,
+    ) -> (OverlayEnv<Arc<crate::repository::Env>>, ConfigSet) {
+        let mut env = OverlayEnv::new(Arc::clone(env));
+        let mut config = config.clone();
+        if let Some(proxy) = &self.http_proxy {
+            for name in [
+                "http_proxy",
+                "https_proxy",
+                "HTTPS_PROXY",
+                "all_proxy",
+                "ALL_PROXY",
+                "no_proxy",
+                "NO_PROXY",
+            ] {
+                env.remove(name);
+            }
+            override_entries(&mut config, "proxy", proxy.as_bytes());
+        }
+        if let Some(roots) = &self.tls_roots {
+            for name in ["GIT_SSL_CAINFO", "GIT_SSL_CAPATH"] {
+                env.remove(name);
+            }
+            override_entries(
+                &mut config,
+                "sslcainfo",
+                roots.as_os_str().as_encoded_bytes(),
+            );
+            override_entries(&mut config, "sslcapath", b"");
+        }
+        (env, config)
+    }
+}
+
+/// Make `key` of the sections `http` and `remote` (with every
+/// subsection that sets it) have `value`, whatever the files say.
+fn override_entries(config: &mut ConfigSet, key: &str, value: &[u8]) {
+    let source = Arc::new(rgit_config::Source {
+        origin: rgit_config::Origin::CommandLine,
+        scope: rgit_config::Scope::Command,
+    });
+    let mut names: Vec<BString> = vec![format!("http.{key}").into()];
+    for e in config.entries() {
+        let (section, _, k) = rgit_config::key::split_canonical(e.name.as_bstr());
+        if (section == "http" || section == "remote") && k == key.as_bytes() {
+            names.push(e.name.clone());
+        }
+    }
+    for name in names {
+        config.push(rgit_config::Entry {
+            name,
+            value: Some(value.into()),
+            source: Arc::clone(&source),
+            line: 0,
+            include_depth: 0,
+        });
+    }
 }
 
 impl std::fmt::Debug for Transfer {
@@ -106,6 +179,9 @@ impl std::fmt::Debug for Transfer {
             .field("credentials", &self.credentials.is_some())
             .field("meters", &self.meters)
             .field("cancel", &self.cancel)
+            .field("connector", &self.connector.is_some())
+            .field("http_proxy", &self.http_proxy.is_some())
+            .field("tls_roots", &self.tls_roots)
             .finish_non_exhaustive()
     }
 }
@@ -163,6 +239,38 @@ macro_rules! transfer_setters {
             #[must_use]
             pub fn cancel(mut self, cancel: crate::Cancel) -> Self {
                 self.transfer.cancel = Some(cancel);
+                self
+            }
+
+            /// Open `ssh://` and scp-like locations (`host:path`,
+            /// `user@host:path`) through `connector` instead of running
+            /// `ssh`: the library starts no child process for them.
+            /// Other URLs are not affected. See [`Connector`](crate::Connector).
+            #[must_use]
+            pub fn connector(mut self, connector: Arc<dyn $crate::Connector>) -> Self {
+                self.transfer.connector = Some(connector);
+                self
+            }
+
+            /// The HTTP proxy for `http://` and `https://` remotes
+            /// (`http.proxy` syntax: `[protocol://][user[:password]@]host[:port]`).
+            /// With it set neither the proxy variables (`http_proxy`,
+            /// `https_proxy`, `all_proxy`, `no_proxy`) nor `http.proxy` or
+            /// `remote.<name>.proxy` are consulted; an empty string
+            /// means no proxy at all.
+            #[must_use]
+            pub fn http_proxy(mut self, proxy: impl Into<String>) -> Self {
+                self.transfer.http_proxy = Some(proxy.into());
+                self
+            }
+
+            /// The file of PEM certificates a server's certificate is
+            /// checked against (the CA bundle). With it set the system's
+            /// roots, `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`
+            /// and `http.sslCAInfo` / `http.sslCAPath` are not consulted.
+            #[must_use]
+            pub fn tls_roots(mut self, roots: impl Into<std::path::PathBuf>) -> Self {
+                self.transfer.tls_roots = Some(roots.into());
                 self
             }
         }
@@ -824,7 +932,10 @@ fn fetch_error(e: rgit_fetch::Error) -> Error {
 fn push_error(message: String) -> Error {
     if is_authentication(&message) {
         Error::Authentication { message }
-    } else if message.contains("hung up") || message == core::messages::COULD_NOT_READ {
+    } else if message.contains("hung up")
+        || message == core::messages::COULD_NOT_READ
+        || message.starts_with(rgit_transport::messages::CONNECTOR_FAILED)
+    {
         Error::Network { message }
     } else {
         Error::Transfer { message }
@@ -1222,9 +1333,11 @@ impl Repository {
             deepen,
             ..rgit_fetch::FetchOptions::default()
         };
+        let (net_env, net_config) = transfer.net(&self.env, &config);
         let connect = rgit_fetch::ConnectSettings {
-            env: &*self.env,
-            config: &config,
+            connector: transfer.connector.clone(),
+            env: &net_env,
+            config: &net_config,
             base_env: Vec::new(),
             upload_pack: remote
                 .upload_pack
@@ -1425,9 +1538,10 @@ impl Repository {
         }
 
         // Connect.
+        let (net_env, net_config) = transfer.net(&self.env, &config);
         let settings = rgit_transport::Settings {
-            env: &*self.env,
-            config: &config,
+            env: &net_env,
+            config: &net_config,
             ip: rgit_transport::IpVersion::Any,
             base_env: Vec::new(),
             sink: sink.clone(),
@@ -1450,6 +1564,7 @@ impl Repository {
             let mut opts =
                 rgit_transport::ConnectOptions::new(rgit_transport::Service::ReceivePack);
             opts.sink = sink.clone();
+            opts.connector = transfer.connector.clone();
             opts.program = core_remote
                 .receive_pack
                 .as_ref()

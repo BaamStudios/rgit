@@ -224,6 +224,7 @@ impl AmOptions {
             WhitespaceAction::Warn => "warn",
             WhitespaceAction::Fix => "fix",
             WhitespaceAction::Error => "error-all",
+            WhitespaceAction::ErrorFirst => "error",
         };
         self.push_apply(format!("--whitespace={name}"))
     }

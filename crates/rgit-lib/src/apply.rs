@@ -31,6 +31,10 @@ use rgit_worktree::stat::Checker;
 
 use crate::{Diagnostic, Error, Level, Repository, Result};
 
+#[path = "apply_tree.rs"]
+mod apply_tree;
+pub use apply_tree::{ApplyConflict, ConflictStage, FileRejects, TreeApplyOutcome};
+
 /// Where a patch is applied ([`ApplyOptions::target`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -59,8 +63,12 @@ pub enum WhitespaceAction {
     Warn,
     /// Fix the added lines and apply (`fix`).
     Fix,
-    /// Refuse the patch ([`Error::Refused`]; `error-all`).
+    /// Refuse the patch ([`Error::Refused`]), reporting every error
+    /// (`error-all`).
     Error,
+    /// Refuse the patch, reporting only the first few errors in full
+    /// (`error`).
+    ErrorFirst,
 }
 
 /// Which side a three-way merge of [`ApplyOptions::three_way`] takes for
@@ -466,18 +474,114 @@ impl ApplyOutcome {
     }
 }
 
-type Conv = Converter<Arc<ObjectDatabase>, Rc<Index>>;
+impl ApplyOptions {
+    /// How the patch names are read (`-p<n>`, `--directory`, `--recount`).
+    pub(crate) fn parse_options(&self) -> ParseOptions {
+        let options = self;
+        let mut parse = ParseOptions {
+            recount: options.recount,
+            ..ParseOptions::default()
+        };
+        if let Some(n) = options.strip {
+            parse.p_value = n;
+            parse.p_explicit = true;
+        }
+        if let Some(d) = &options.directory {
+            let mut root: Vec<u8> = d
+                .split(|&b| b == b'/')
+                .filter(|c| !c.is_empty() && *c != b".")
+                .collect::<Vec<_>>()
+                .join(&b'/');
+            if !root.is_empty() {
+                root.push(b'/');
+            }
+            parse.root = root;
+        }
+        parse
+    }
+}
+
+impl Repository {
+    /// The settings of an apply session for `options`.
+    pub(crate) fn apply_settings(
+        &self,
+        options: &ApplyOptions,
+        target: ApplyTarget,
+        ita: bool,
+        applies: bool,
+    ) -> Settings {
+        let flag = |key: &str| self.config.bool(key).ok().flatten().unwrap_or(true);
+        Settings {
+            stat: options.stat,
+            numstat: options.numstat,
+            summary: options.summary,
+            check: options.check,
+            index: target == ApplyTarget::Both,
+            cached: target == ApplyTarget::Index,
+            ita,
+            apply: applies,
+            reverse: options.reverse,
+            reject: options.reject,
+            write_rej: options.reject && options.reject_files,
+            allow_empty: options.allow_empty,
+            match_opts: rgit_apply::ApplyOptions {
+                min_context: options.context.unwrap_or(usize::MAX),
+                unidiff_zero: options.unidiff_zero,
+                allow_overlap: options.allow_overlap,
+                ignore_whitespace: options.ignore_space_change,
+            },
+            filters: options.filters.clone(),
+            quote_path: flag("core.quotepath"),
+            file_mode: flag("core.filemode"),
+            symlinks: flag("core.symlinks"),
+            threeway: options.three_way,
+            conflict_style: rgit_porcelain::merge::conflict_style(&self.config).unwrap_or_default(),
+            ws_action: match options.whitespace {
+                WhitespaceAction::Ignore => WsAction::NoWarn,
+                WhitespaceAction::Warn => WsAction::Warn,
+                WhitespaceAction::Fix => WsAction::Fix,
+                WhitespaceAction::Error => WsAction::ErrorAll,
+                WhitespaceAction::ErrorFirst => WsAction::Error,
+            },
+            ws_rule: match self.config.string("core.whitespace") {
+                Ok(Some(v)) => {
+                    WsRule::parse(&String::from_utf8_lossy(v.as_ref())).unwrap_or_default()
+                }
+                _ => WsRule::default(),
+            },
+            paths: rgit_index::PathOptions::DEFAULT,
+            fake_ancestor: options.fake_ancestor.as_ref().map(|f| {
+                let top = self.work_dir().unwrap_or_else(|| self.git_dir());
+                top.join(f).to_string_lossy().into_owned()
+            }),
+            inaccurate_eof: options.inaccurate_eof,
+            unsafe_paths: options.unsafe_paths,
+            no_add: options.no_add,
+            nul: options.nul,
+            verbose: options.verbose,
+            favor: match options.favor {
+                ApplyFavor::None => rgit_diff::merge::Favor::None,
+                ApplyFavor::Ours => rgit_diff::merge::Favor::Ours,
+                ApplyFavor::Theirs => rgit_diff::merge::Favor::Theirs,
+                ApplyFavor::Union => rgit_diff::merge::Favor::Union,
+            },
+            ..Settings::default()
+        }
+    }
+}
+
+pub(crate) type Conv = Converter<Arc<ObjectDatabase>, Rc<Index>>;
 
 /// The library's [`session::Host`]: what the session reports becomes
 /// diagnostics, the statistics are kept for [`ApplyOutcome::report`].
-struct Host<'r> {
-    repo: &'r Repository,
-    conv: Conv,
-    sink: Sink,
-    notes: RefCell<Vec<Diagnostic>>,
-    report: RefCell<Vec<u8>>,
+pub(crate) struct Host<'r> {
+    pub(crate) repo: &'r Repository,
+    pub(crate) conv: Conv,
+    pub(crate) sink: Sink,
+    pub(crate) notes: RefCell<Vec<Diagnostic>>,
+    pub(crate) report: RefCell<Vec<u8>>,
     /// The first filter that failed.
-    conversion: RefCell<Option<Error>>,
+    pub(crate) conversion: RefCell<Option<Error>>,
 }
 
 impl Host<'_> {
@@ -565,7 +669,7 @@ impl From<session::FileResult> for FileResult {
     }
 }
 
-fn refused(message: String, diagnostics: Vec<Diagnostic>) -> Error {
+pub(crate) fn refused(message: String, diagnostics: Vec<Diagnostic>) -> Error {
     Error::Refused {
         message,
         diagnostics,
@@ -634,25 +738,7 @@ impl Repository {
         let applies = !(describe || options.check);
         let ita = options.intent_to_add && target == ApplyTarget::WorkTree && worktree;
 
-        let mut parse = ParseOptions {
-            recount: options.recount,
-            ..ParseOptions::default()
-        };
-        if let Some(n) = options.strip {
-            parse.p_value = n;
-            parse.p_explicit = true;
-        }
-        if let Some(d) = &options.directory {
-            let mut root: Vec<u8> = d
-                .split(|&b| b == b'/')
-                .filter(|c| !c.is_empty() && *c != b".")
-                .collect::<Vec<_>>()
-                .join(&b'/');
-            if !root.is_empty() {
-                root.push(b'/');
-            }
-            parse.root = root;
-        }
+        let parse = options.parse_options();
 
         let (index, lock, mtime) = if applies && (to_index || ita) {
             let (i, l, m) = self.read_index_locked()?;
@@ -681,62 +767,7 @@ impl Repository {
                 mtime,
             )
         });
-        let flag = |key: &str| self.config.bool(key).ok().flatten().unwrap_or(true);
-        let settings = Settings {
-            stat: options.stat,
-            numstat: options.numstat,
-            summary: options.summary,
-            check: options.check,
-            index: target == ApplyTarget::Both,
-            cached: target == ApplyTarget::Index,
-            ita,
-            apply: applies,
-            reverse: options.reverse,
-            reject: options.reject,
-            write_rej: options.reject && options.reject_files,
-            allow_empty: options.allow_empty,
-            match_opts: rgit_apply::ApplyOptions {
-                min_context: options.context.unwrap_or(usize::MAX),
-                unidiff_zero: options.unidiff_zero,
-                allow_overlap: options.allow_overlap,
-                ignore_whitespace: options.ignore_space_change,
-            },
-            filters: options.filters.clone(),
-            quote_path: flag("core.quotepath"),
-            file_mode: flag("core.filemode"),
-            symlinks: flag("core.symlinks"),
-            threeway: options.three_way,
-            conflict_style: rgit_porcelain::merge::conflict_style(&self.config).unwrap_or_default(),
-            ws_action: match options.whitespace {
-                WhitespaceAction::Ignore => WsAction::NoWarn,
-                WhitespaceAction::Warn => WsAction::Warn,
-                WhitespaceAction::Fix => WsAction::Fix,
-                WhitespaceAction::Error => WsAction::ErrorAll,
-            },
-            ws_rule: match self.config.string("core.whitespace") {
-                Ok(Some(v)) => {
-                    WsRule::parse(&String::from_utf8_lossy(v.as_ref())).unwrap_or_default()
-                }
-                _ => WsRule::default(),
-            },
-            paths: rgit_index::PathOptions::DEFAULT,
-            fake_ancestor: options.fake_ancestor.as_ref().map(|f| {
-                let top = self.work_dir().unwrap_or_else(|| self.git_dir());
-                top.join(f).to_string_lossy().into_owned()
-            }),
-            inaccurate_eof: options.inaccurate_eof,
-            unsafe_paths: options.unsafe_paths,
-            no_add: options.no_add,
-            nul: options.nul,
-            verbose: options.verbose,
-            favor: match options.favor {
-                ApplyFavor::None => rgit_diff::merge::Favor::None,
-                ApplyFavor::Ours => rgit_diff::merge::Favor::Ours,
-                ApplyFavor::Theirs => rgit_diff::merge::Favor::Theirs,
-                ApplyFavor::Union => rgit_diff::merge::Favor::Union,
-            },
-            ..Settings::default()
-        };
+        let settings = self.apply_settings(options, target, ita, applies);
         let host = Host {
             repo: self,
             conv,
