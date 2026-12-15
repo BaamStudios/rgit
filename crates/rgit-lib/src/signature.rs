@@ -155,7 +155,123 @@ impl SignatureCheck {
     }
 }
 
+/// The format of a signature, read from its armor line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SignatureFormat {
+    /// OpenPGP (`-----BEGIN PGP SIGNATURE-----`, also `PGP MESSAGE`).
+    OpenPgp,
+    /// SSH (`-----BEGIN SSH SIGNATURE-----`).
+    Ssh,
+    /// X.509 / CMS (`-----BEGIN SIGNED MESSAGE-----`).
+    X509,
+    /// None of the armor lines above. `git verify-commit` treats this as
+    /// OpenPGP; the caller decides what to do.
+    Unknown,
+}
+
+impl SignatureFormat {
+    /// Detect the format from the first line of an armored signature,
+    /// the way the command line does.
+    ///
+    /// ```
+    /// use rgit::SignatureFormat;
+    /// assert_eq!(
+    ///     SignatureFormat::detect(b"-----BEGIN SSH SIGNATURE-----\n"),
+    ///     SignatureFormat::Ssh
+    /// );
+    /// assert_eq!(SignatureFormat::detect(b"junk"), SignatureFormat::Unknown);
+    /// ```
+    #[must_use]
+    pub fn detect(signature: &[u8]) -> SignatureFormat {
+        match porcelain::Format::of_signature(signature) {
+            Some(porcelain::Format::OpenPgp) => SignatureFormat::OpenPgp,
+            Some(porcelain::Format::Ssh) => SignatureFormat::Ssh,
+            Some(porcelain::Format::X509) => SignatureFormat::X509,
+            None => SignatureFormat::Unknown,
+        }
+    }
+}
+
+/// A signature and the exact bytes it signs, for verifying with an own key
+/// store (no program is run). See [`Repository::commit_signature`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SignedPayload {
+    format: SignatureFormat,
+    signature: Vec<u8>,
+    payload: Vec<u8>,
+}
+
+impl SignedPayload {
+    fn new(signed: (Vec<u8>, Vec<u8>)) -> SignedPayload {
+        let (payload, signature) = signed;
+        SignedPayload {
+            format: SignatureFormat::detect(&signature),
+            signature,
+            payload,
+        }
+    }
+
+    /// The format of the signature.
+    #[must_use]
+    pub fn format(&self) -> SignatureFormat {
+        self.format
+    }
+
+    /// The armored signature, ending in a newline (what `git` writes to the
+    /// signature file for the verifying program).
+    #[must_use]
+    pub fn signature(&self) -> &[u8] {
+        &self.signature
+    }
+
+    /// The signed bytes: the object without its signature.
+    #[must_use]
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// Take the signature and the payload apart.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<u8>, Vec<u8>) {
+        (self.signature, self.payload)
+    }
+}
+
 impl Repository {
+    /// The signature of commit `id` and the bytes it signs, or `None` when
+    /// the commit is not signed. Reads the object only: no program is run,
+    /// no configuration is read.
+    ///
+    /// The header that matches the repository's hash is used: `gpgsig` in a
+    /// SHA-1 repository, `gpgsig-sha256` in a SHA-256 one; a commit that only
+    /// has the other header counts as unsigned. The payload is the raw
+    /// commit without both headers (continuation lines included), the
+    /// message kept byte for byte. The signature is the header value with
+    /// the one leading space of each continuation line removed.
+    ///
+    /// # Errors
+    /// [`Error::ObjectNotFound`], [`Error::Corrupt`] when `id` is not a
+    /// commit.
+    pub fn commit_signature(&self, id: &ObjectId) -> Result<Option<SignedPayload>> {
+        let data = self.read_kind(id, ObjectKind::Commit)?;
+        Ok(porcelain::commit_signature(self.object_format(), &data).map(SignedPayload::new))
+    }
+
+    /// The signature of the annotated tag `id` and the bytes it signs, or
+    /// `None` when the tag is not signed. The signature is the trailing
+    /// armor block of the message; the payload is everything before it.
+    /// See [`Repository::commit_signature`].
+    ///
+    /// # Errors
+    /// [`Error::ObjectNotFound`], [`Error::Corrupt`] when `id` is not an
+    /// annotated tag.
+    pub fn tag_signature(&self, id: &ObjectId) -> Result<Option<SignedPayload>> {
+        let data = self.read_kind(id, ObjectKind::Tag)?;
+        Ok(porcelain::tag_signature(&data).map(SignedPayload::new))
+    }
+
     /// Check the signature of commit `id` (`git verify-commit`).
     ///
     /// An unsigned commit is not an error: its status is

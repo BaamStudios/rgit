@@ -69,7 +69,7 @@
 //! | Naming and summarising history | [`Repository::name_rev`], [`Repository::name_revs`] ([`NameRevOptions`]), [`Repository::shortlog`] ([`ShortlogOptions`], [`ShortlogGroup`], [`ShortlogEntry`]) |
 //! | Notes | [`Repository::notes_ref`], [`Repository::notes`], [`Repository::note`], [`Repository::note_in`], [`Repository::add_note`], [`Repository::copy_note`], [`Repository::remove_note`] ([`Note`], [`NoteOptions`]) |
 //! | Reflogs | [`Repository::reflog`] ([`Reflog`], [`ReflogEntry`]), [`Repository::expire_reflogs`] ([`ReflogExpireOptions`], [`ReflogExpireReport`]), [`Repository::delete_reflog_entry`] |
-//! | Signatures | [`Repository::verify_commit`], [`Repository::verify_tag`] ([`SignatureCheck`], [`SignatureStatus`], [`TrustLevel`]) |
+//! | Signatures | [`Repository::verify_commit`], [`Repository::verify_tag`] ([`SignatureCheck`], [`SignatureStatus`], [`TrustLevel`]); [`Repository::commit_signature`], [`Repository::tag_signature`] ([`SignedPayload`], [`SignatureFormat`]): the signature and the signed bytes, no program run |
 //! | Status | [`Repository::status`] with [`StatusOptions`] ([`UntrackedFiles`], [`IgnoreSubmodules`], [`Renames`]); a [`Status`] of [`StatusEntry`] ([`State`], [`Change`], [`Conflict`], [`RenameSource`]), branch and upstream ([`BranchStatus`], [`UpstreamStatus`], [`AheadBehind`]), operation in progress ([`InProgress`], [`RebaseInProgress`]), submodules ([`SubmoduleStatus`]); [`Repository::refresh_index`] |
 //! | Work tree content | [`Repository::attributes`], [`Repository::attribute_checker`] ([`AttributeChecker`], [`AttributeSource`], [`AttrState`], [`AttrValue`]), [`Repository::convert_to_git`], [`Repository::convert_to_worktree`], [`Repository::content_converter`] ([`ContentConverter`]) |
 //! | Diff | [`Repository::diff`] with [`DiffOptions`] ([`DiffAlgorithm`], [`WordDiff`], [`ColorMoved`], [`ColorMovedWs`], [`StatOptions`], [`DirstatOptions`]): a [`Diff`] of [`DiffEntry`] ([`DiffStatus`]); patches ([`Patch`], [`Hunks`], [`Hunk`], [`HunkLines`], [`DiffLine`], [`LineOrigin`]), stat and numstat ([`DiffStats`], [`FileStats`]), raw, name-status, dirstat, colours and moved lines, combined diffs of conflicts, diff drivers, textconv and external diff programs |
@@ -314,7 +314,7 @@ pub use remote::{
 pub use repository::{OpenOptions, Repository};
 pub use rgit_config::{Correctness, Modes, Performance, Profile};
 pub use shortlog::{ShortlogEntry, ShortlogGroup, ShortlogOptions};
-pub use signature::{SignatureCheck, SignatureStatus, TrustLevel};
+pub use signature::{SignatureCheck, SignatureFormat, SignatureStatus, SignedPayload, TrustLevel};
 pub use status::{
     AheadBehind, BranchStatus, Change, Conflict, IgnoreSubmodules, InProgress, RebaseInProgress,
     RenameSource, Renames, State, Status, StatusEntry, StatusOptions, SubmoduleStatus,

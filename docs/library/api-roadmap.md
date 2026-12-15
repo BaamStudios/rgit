@@ -27,7 +27,8 @@ line and the facade call the same `rgit-porcelain` code for it.
 
 ## By area
 
-| Area | API | Status | Issue | Guide |
+| Area | API | Signed payload | `commit_signature`, `tag_signature` -> `Option<SignedPayload>` (`SignatureFormat`: OpenPGP, SSH, X.509; signature and signed bytes, no program run) | done | rgit-cove#70 | [signatures](signatures.md) |
+| Status | Issue | Guide |
 |---|---|---|---|---|
 | Open | `Repository::open`, `discover`; `OpenOptions::{new, isolated, environment, env_var, env_remove, config_override, ceiling_dir, index_file, object_dir, alternate, namespace, work_tree, reftable_auto_compaction, open, discover}` (what `git` takes from `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_WORK_TREE`; the environment of the programs the handle starts); one handle shared with the command line (`rgit_porcelain::Repo`) with replace refs, grafts, shallow, commit-graph and sparse index | done | step 1, #723, #724 | [getting started](getting-started.md), [revisions](revisions.md) |
 | Facts | `git_dir`, `common_dir`, `work_dir`, `is_bare`, `object_format`, `namespace`, `namespace_prefix`, `index_path`, `take_diagnostics` | done | step 1 | [getting started](getting-started.md) |
