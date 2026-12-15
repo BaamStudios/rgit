@@ -201,12 +201,14 @@ fn zip_matches_the_command_line_and_git() {
         &ArchiveOptions::new(ArchiveFormat::Zip { level: 6 }),
     );
     assert_eq!(lib, e.cli(&["--format=zip", "HEAD"]));
-    assert_eq!(lib, e.git(&["--format=zip", "HEAD"]));
+    // Deflated bytes depend on the zlib build git links against, so the
+    // byte comparison with git uses stored entries only.
     let fast = e.lib(
         &e.commit,
         &ArchiveOptions::new(ArchiveFormat::Zip { level: 0 }),
     );
     assert_eq!(fast, e.cli(&["--format=zip", "-0", "HEAD"]));
+    assert_eq!(fast, e.git(&["--format=zip", "-0", "HEAD"]));
 }
 
 #[test]
