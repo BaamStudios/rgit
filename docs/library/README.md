@@ -32,6 +32,7 @@ One guide per area:
 | [Diff](diff.md) | `diff`: entries, lazy hunks, patch, stat, dirstat, raw, word diff, colours and moved lines, pickaxe and filters, combined diff of conflicts, diff drivers, textconv and its cache, external diff programs |
 | [Search](grep.md) | `grep` in the work tree (with untracked files), the index, a tree or a plain directory, into submodules; function context, `grep_open_files` |
 | [Index and commit](index-and-commit.md) | `add`, `remove`, `rename`, `commit` (identity, amend, signing, hooks, rerere, automatic maintenance), `reset`, `restore`, `attr:` pathspecs, submodules; the index handle and its lock |
+| [Replay](replay.md) | `cherry_pick_tree`, `replay`: cherry-pick and rebase in memory, for bare repositories and servers |
 | [Stash](stash.md) | `stash_push` (also `--patch` through a hunk callback), `stashes`, `stash_apply`, `stash_pop`, `stash_drop`, `stash_show`, `stash_branch`, ...: how entries are stored and applied |
 | [Sparse checkout](sparse.md) | What every operation does in a sparse checkout and with a sparse index; `sparse_checkout_set`, `add`, `reapply`, `disable`, `list` |
 | [Branches, tags, switching, worktrees](branches.md) | `branches`, `create_branch`, `tags`, `create_tag` (signed too), `switch`, reference transactions, `add_worktree`, hooks; names as bytes |
