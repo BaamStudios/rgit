@@ -218,13 +218,17 @@ impl Repository {
         };
         let parent = if loaded.parents.len() > 1 {
             let Some(n) = mainline else {
-                return Err(invalid(format!(
-                    "commit {id} is a merge but no -m option was given."
-                )));
+                return Err(invalid(
+                    rgit_porcelain::messages::sequencer::merge_without_mainline(&id.to_string()),
+                ));
             };
             match n.checked_sub(1).and_then(|i| loaded.parents.get(i)) {
                 Some(p) => Some(*p),
-                None => return Err(invalid(format!("commit {id} does not have parent {n}"))),
+                None => {
+                    return Err(invalid(
+                        rgit_porcelain::messages::sequencer::no_such_parent(&id.to_string(), n),
+                    ));
+                }
             }
         } else {
             if mainline.is_some() {
