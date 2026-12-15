@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The facade types that library hosts move into `spawn_blocking` must be
-//! `Send` (rgit-cove #67, #69).
+//! `Send` (rgit-cove #66-#72, #268).
 
 fn send<T: Send>() {}
 
@@ -11,4 +11,26 @@ fn history_results_and_options_are_send() {
     send::<rgit::LastCommitOptions>();
     send::<rgit::LastCommits>();
     send::<rgit::LastCommitEntry>();
+}
+
+#[test]
+fn forge_primitive_types_are_send() {
+    // rgit-cove #66
+    send::<rgit::NewCommit>();
+    // rgit-cove #68
+    send::<rgit::ArchiveOptions>();
+    send::<rgit::ArchiveSummary>();
+    // rgit-cove #70
+    send::<rgit::SignedPayload>();
+    // rgit-cove #71
+    send::<rgit::PickTreeOptions>();
+    send::<rgit::PickTree>();
+    send::<rgit::ReplayOptions>();
+    send::<rgit::ReplayOutcome>();
+    // rgit-cove #72
+    send::<rgit::TreeApplyOutcome>();
+    // rgit-cove #268
+    send::<rgit::ConnectRequest>();
+    send::<rgit::Streams>();
+    send::<std::sync::Arc<dyn rgit::Connector>>();
 }
