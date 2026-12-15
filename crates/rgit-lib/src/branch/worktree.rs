@@ -416,7 +416,7 @@ impl Repository {
             };
             let hooks = wt.ref_hooks(options.run_hooks)?;
             wt.run_updates_with(&store, vec![head.no_deref(true)], &["HEAD"], hooks.as_ref())?;
-            let tree = wt.commit_tree(&commit)?;
+            let tree = wt.tree_of_commit(&commit)?;
             let empty = ObjectId::empty_tree(self.object_format());
             wt.move_index(&path, empty, (tree, commit, branch.clone()), false)?;
             // git checks out with `reset --hard`: `ORIG_HEAD`, a reflog

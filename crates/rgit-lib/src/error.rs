@@ -401,6 +401,24 @@ pub enum Error {
         /// What git prints before the message.
         diagnostics: Vec<Diagnostic>,
     },
+    /// A path given to a [`TreeEditor`](crate::TreeEditor) cannot be in
+    /// a tree. Exit code 128.
+    #[error("invalid path '{path}': {problem}")]
+    InvalidTreePath {
+        /// The path as given.
+        path: BString,
+        /// What is wrong with it.
+        problem: crate::TreePathProblem,
+    },
+    /// An edit of a [`TreeEditor`](crate::TreeEditor) does not fit the
+    /// tree. Exit code 128.
+    #[error("'{path}': {conflict}")]
+    TreeEditConflict {
+        /// The path as given.
+        path: BString,
+        /// What is in the way.
+        conflict: crate::TreeConflict,
+    },
     /// [`Repository::remove`](crate::Repository::remove) left paths alone
     /// because they lie outside the sparse checkout (git prints the list
     /// and exits with 1). The other paths were removed: they are in

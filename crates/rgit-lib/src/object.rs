@@ -611,7 +611,7 @@ impl Repository {
             .map_err(|e| self.write_error(e))
     }
 
-    fn write_error(&self, e: rgit_odb::Error) -> Error {
+    pub(crate) fn write_error(&self, e: rgit_odb::Error) -> Error {
         Error::io(self.setup.common_dir.join("objects"), io::Error::other(e))
     }
 }
