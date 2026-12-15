@@ -65,6 +65,7 @@
 //! | Revisions | [`Repository::rev_parse`] |
 //! | History | [`Repository::log`] with [`LogOptions`] ([`Order`], [`PatternSyntax`]; paths, `--grep`/`--author`, mailmap; changed-path Bloom filters); an iterator ([`Log`]) of [`Commit`] ([`Signature`], [`Time`]) |
 //! | Counting commits | [`Repository::count_commits`] ([`CommitRange`]; like `git rev-list --count`, with paths, bitmaps and generation numbers), [`Repository::ahead_behind`], [`Repository::ahead_behind_many`] ([`Divergence`]; like `rev-list --left-right --count`, one shared walk for many tips) |
+//! | Last commit per entry | [`Repository::last_commits`] with [`LastCommitOptions`]: a [`LastCommits`] of [`LastCommitEntry`] (one walk for a whole directory; Bloom filters, time budget) |
 //! | Commits as text | [`Repository::commit_format`] ([`CommitFormat`]), [`Repository::format_commit`] |
 //! | Merge bases, describe, blame | [`Repository::merge_base`], [`Repository::merge_bases`], [`Repository::is_ancestor`], [`Repository::describe`] ([`DescribeOptions`], [`Description`]), [`Repository::blame`] ([`BlameOptions`], [`Blame`], [`BlameHunk`], [`BlameLine`]) |
 //! | Naming and summarising history | [`Repository::name_rev`], [`Repository::name_revs`] ([`NameRevOptions`]), [`Repository::shortlog`] ([`ShortlogOptions`], [`ShortlogGroup`], [`ShortlogEntry`]) |
@@ -219,6 +220,7 @@ mod grep;
 mod history;
 mod index;
 mod init;
+mod last_commit;
 mod layout;
 mod log;
 mod maintenance;
@@ -274,6 +276,7 @@ pub use index::{
     StashOptions, StashOutcome, StashShow, StashShowSettings,
 };
 pub use init::{InitOptions, RefFormat};
+pub use last_commit::{LastCommitEntry, LastCommitOptions, LastCommits};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
 pub use maintenance::{
     CommitGraphOptions, CommitGraphReport, FsckFinding, FsckOptions, FsckReport, GcOptions,
