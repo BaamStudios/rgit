@@ -84,7 +84,7 @@
 //! | Switch, worktrees, transactions | [`Repository::switch`] ([`SwitchOptions`], [`SwitchOutcome`]), [`Repository::worktrees`] ([`Worktree`]), [`Repository::add_worktree`] ([`WorktreeAddOptions`]), [`Repository::remove_worktree`], [`Repository::transaction`] ([`ReferenceTransaction`], [`Expected`]) |
 //! | Merge | [`Repository::merge`] and [`Repository::merge_heads`] with [`MergeOptions`] ([`MergeStrategy`], [`FastForward`]; custom strategies through [`StrategyRequest`] and [`StrategyResult`]) giving a [`MergeOutcome`] ([`MergeConflict`], [`ConflictSide`]); [`Repository::merge_trees`] ([`TreeMerge`]) |
 //! | Cherry-pick, revert, rebase | [`Repository::cherry_pick`], [`Repository::revert`] ([`PickOptions`], [`PickEmpty`], [`PickCallbacks`]), [`Repository::rebase`] ([`RebaseOptions`], [`RebaseEmpty`], [`RebaseTodo`], [`RebaseCommand`], [`RebaseCallbacks`], [`MessageRequest`], [`MessageKind`], [`FixupMessage`]; [`RebaseOutcome`]), [`Repository::rebase_todo`], [`Repository::operation`] ([`Operation`]), [`Repository::continue_operation`], [`Repository::continue_operation_with`] ([`OperationCallbacks`]), [`Repository::skip_operation`], [`Repository::skip_operation_with`], [`Repository::abort_operation`] ([`SequenceOutcome`]) |
-//! | Patches | [`Repository::apply`] with [`ApplyOptions`] ([`ApplyTarget`], [`ApplyFavor`], [`WhitespaceAction`]) giving an [`ApplyOutcome`] ([`AppliedFile`], [`FileResult`], [`RejectedHunk`]); [`Repository::am`] ([`AmOptions`], [`AmFormat`], [`AmEmpty`], [`AmOutcome`]), [`Repository::am_continue`], [`Repository::am_skip`], [`Repository::am_abort`] |
+//! | Patches | [`Repository::apply`] with [`ApplyOptions`] ([`ApplyTarget`], [`ApplyFavor`], [`WhitespaceAction`]) giving an [`ApplyOutcome`] ([`AppliedFile`], [`FileResult`], [`RejectedHunk`]); [`Repository::apply_to_tree`] (`git apply --cached` on a tree in memory, giving a [`TreeApplyOutcome`]: [`FileRejects`], [`ApplyConflict`], [`ConflictStage`]); [`Repository::am`] ([`AmOptions`], [`AmFormat`], [`AmEmpty`], [`AmOutcome`]), [`Repository::am_continue`], [`Repository::am_skip`], [`Repository::am_abort`] |
 //! | Bisect | [`Repository::bisect_start`] ([`BisectOptions`], [`ResetWhenFound`]), [`Repository::bisect_mark`] ([`BisectMark`]), [`Repository::bisect_next`] ([`BisectStep`]), [`Repository::bisect_run`] ([`BisectVerdict`]), [`Repository::bisect_replay`], [`Repository::bisect_visualize`], [`Repository::bisect_reset`], [`Repository::bisect_terms`] |
 //! | Remotes and transfer | [`Repository::remotes`], [`Repository::remote`] ([`Remote`]), [`Repository::add_remote`], [`Repository::remove_remote`], [`Repository::rename_remote`], [`Repository::fetch`] ([`FetchOptions`], [`TagFetch`], [`FetchOutcome`], [`FetchUpdate`], [`FetchStatus`]), [`Repository::push`] ([`PushOptions`], [`PushSigner`], [`SubmodulePush`], [`PushOutcome`], [`PushUpdate`], [`PushStatus`]), [`Repository::pull`] ([`PullOptions`], [`PullRebase`], [`TodoEditor`], [`PullOutcome`]), [`Repository::ls_remote`] ([`LsRemoteOptions`], [`RemoteReference`]) |
 //! | Submodules | [`Repository::submodules`] ([`Submodule`], [`SubmoduleState`]), [`Repository::submodule_init`], [`Repository::submodule_update`] ([`SubmoduleUpdateOptions`], [`SubmoduleUpdateMode`], [`UpdateCommand`]), [`Repository::submodule_foreach`] ([`SubmoduleVisit`]), [`Repository::submodule_sync`], [`Repository::submodule_deinit`] |
@@ -186,6 +186,7 @@ macro_rules! guides {
 guides! {
     GettingStartedGuide = "getting-started.md";
     ApplyGuide = "apply.md";
+    ApplyTreeGuide = "apply-tree.md";
     ArchiveGuide = "archive.md";
     BisectGuide = "bisect.md";
     BranchesGuide = "branches.md";
@@ -248,8 +249,8 @@ mod tree_editor;
 mod worktree_content;
 
 pub use apply::{
-    AppliedFile, ApplyFavor, ApplyOptions, ApplyOutcome, ApplyTarget, FileResult, RejectedHunk,
-    WhitespaceAction,
+    AppliedFile, ApplyConflict, ApplyFavor, ApplyOptions, ApplyOutcome, ApplyTarget, ConflictStage,
+    FileRejects, FileResult, RejectedHunk, TreeApplyOutcome, WhitespaceAction,
 };
 pub use archive::{ArchiveFormat, ArchiveOptions, ArchiveSummary};
 pub use bisect::{BisectMark, BisectOptions, BisectStep, BisectVerdict, ResetWhenFound};

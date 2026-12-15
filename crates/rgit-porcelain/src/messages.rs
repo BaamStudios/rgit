@@ -2003,6 +2003,11 @@ pub mod apply {
         format!("Applied patch to '{name}' with conflicts.")
     }
 
+    /// `apply --3way`: a binary file changed on both sides.
+    pub fn cannot_merge_binary(name: &str) -> String {
+        format!("Cannot merge binary files: {name} (ours vs. theirs)")
+    }
+
     /// Our own message: `--3way` is not implemented yet.
     pub const LACKS_BLOB: &str = "repository lacks the necessary blob to perform 3-way merge.";
 

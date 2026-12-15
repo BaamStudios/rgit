@@ -718,7 +718,7 @@ impl<'a, H: Host> Session<'a, H> {
             .unwrap_or_default()
             .to_vec();
         let name_for_fail = lossy(&fail_path);
-        let three = if self.s.threeway && !p.binary {
+        let three = if self.s.threeway {
             self.three_way(p, &image, created, add_add.as_deref())
         } else {
             None
@@ -1274,16 +1274,35 @@ impl<'a, H: Host> Session<'a, H> {
             };
             (Some(base_id), base.data, ours)
         };
-        let options = ThreeWayOptions {
-            style: self.s.conflict_style,
-            favor: self.s.favor,
-        };
         let name = lossy(
             p.new_name
                 .as_deref()
                 .or(p.old_name.as_deref())
                 .unwrap_or_default(),
         );
+        if p.binary {
+            // Binary files are not merged: the patch applies to the
+            // preimage; it is taken when ours is that preimage or
+            // already the result, else it conflicts (ours stays).
+            let read = |id: &ObjectId| match self.repo().and_then(|r| r.read_object(id)) {
+                Some(rgit_object::Object::Blob(b)) => Some(b.data),
+                _ => None,
+            };
+            let Ok(theirs) = super::binary_result(self.hash(), p, &base, &name, read) else {
+                return fallback(false);
+            };
+            if ours == base.as_slice() || ours == theirs.as_slice() {
+                self.err(&msg::applied_3way_cleanly(&name));
+                return Some((theirs, None));
+            }
+            self.err(&format!("warning: {}", msg::cannot_merge_binary(&name)));
+            self.err(&msg::applied_3way_conflicts(&name));
+            return Some((ours.to_vec(), Some((base_id, ours.to_vec(), theirs))));
+        }
+        let options = ThreeWayOptions {
+            style: self.s.conflict_style,
+            favor: self.s.favor,
+        };
         match super::three_way(&base, ours, p, &self.s.match_opts, options) {
             ThreeWay::NotApplicable => fallback(false),
             ThreeWay::Clean(content) => {

@@ -39,6 +39,7 @@ One guide per area:
 | [Branches, tags, switching, worktrees](branches.md) | `branches`, `create_branch`, `tags`, `create_tag` (signed too), `switch`, reference transactions, `add_worktree`, hooks; names as bytes |
 | [Merge, cherry-pick, revert, rebase](merge.md) | `merge`, `merge_heads` (custom strategies, hooks, autostash), `merge_trees`, `cherry_pick`, `revert`, `rebase` (todo lists, callbacks, both back ends, every option), notes, `post-rewrite` and rerere, `continue_operation`, `skip_operation`, `abort_operation` |
 | [Applying patches](apply.md) | `apply` to the work tree, the index or both; `am` with `am_continue`, `am_skip`, `am_abort` |
+| [Applying to a tree](apply-tree.md) | `apply_to_tree`: `git apply --cached` plus `git write-tree` in memory; rejects and three-way conflicts as outcomes |
 | [Bisecting](bisect.md) | `bisect_start` (with paths), `bisect_mark`, `bisect_next`, `bisect_run`, `bisect_replay`, `bisect_visualize`, `bisect_reset`, `bisect_terms` |
 | [Remotes, fetch, push, clone](transfer.md) | `remotes` (legacy `remotes/` and `branches/` files too), `fetch`, `push` (signed, submodules), `pull` (rebase modes, autostash), `clone`, `ls_remote`, submodules (`submodule_update`, `submodule_foreach`, `submodule_sync`, `submodule_deinit`); callbacks and cancelling |
 | [Credentials](credentials.md) | The `Credentials` callback and the configured helpers |
