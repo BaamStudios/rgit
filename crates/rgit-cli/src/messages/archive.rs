@@ -52,24 +52,12 @@ pub fn no_such_ref(name: &str) -> String {
     format!("no such ref: {name}")
 }
 
-pub fn pathspec_did_not_match(spec: &str) -> String {
-    format!("pathspec '{spec}' did not match any files")
-}
-
 pub fn pathspec_outside(spec: &str) -> String {
     format!("pathspec '{spec}' matches files outside the current directory")
 }
 
 pub fn file_not_found(path: &str) -> String {
     format!("File not found: {path}")
-}
-
-pub fn not_a_regular_file(path: &str) -> String {
-    format!("Not a regular file: {path}")
-}
-
-pub fn not_valid_utf8(path: &str) -> String {
-    format!("path is not valid UTF-8: {path}")
 }
 
 pub fn unable_to_start_filter(cmd: &str, err: &str) -> String {
@@ -83,10 +71,6 @@ pub fn filter_failed(cmd: &str) -> String {
 pub fn deflate_level(level: &str) -> String {
     let _ = level;
     "deflateInit2: stream consistency error (no message)".to_string()
-}
-
-pub fn could_not_read(id: &str) -> String {
-    format!("cannot read '{id}'")
 }
 
 pub fn not_a_repository(dir: &str) -> String {

@@ -22,10 +22,6 @@ pub fn could_not_read_from_stdin(err: &str) -> String {
 /// A tree nested deeper than `core.maxTreeDepth`.
 pub const TREE_DEPTH_EXCEEDED: &str = "exceeded maximum allowed tree depth";
 
-pub fn failed_to_unpack_tree(oid: &str) -> String {
-    format!("failed to unpack tree object {oid}")
-}
-
 /// The lines (to be printed after `error: `, joined into one string with
 /// `\nerror: `) for a blob of the work tree file `path` that the object
 /// database refused: its own lines, then `<path>: failed to insert into

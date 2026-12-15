@@ -668,6 +668,13 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "flate2",
+ "rgit-attr",
+ "rgit-hash",
+ "rgit-index",
+ "rgit-object",
+ "rgit-odb",
+ "rgit-pathspec",
+ "rgit-progress",
  "rgit-protocol",
 ]
 
@@ -977,6 +984,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "rgit-apply",
+ "rgit-archive",
  "rgit-attr",
  "rgit-bstr",
  "rgit-commit",

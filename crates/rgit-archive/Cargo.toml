@@ -15,3 +15,10 @@ workspace = true
 crc32fast = "1.5.0"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 rgit-protocol = { path = "../rgit-protocol" }
+rgit-attr = { path = "../rgit-attr" }
+rgit-hash = { path = "../rgit-hash" }
+rgit-index = { path = "../rgit-index" }
+rgit-object = { path = "../rgit-object" }
+rgit-odb = { path = "../rgit-odb" }
+rgit-pathspec = { path = "../rgit-pathspec" }
+rgit-progress = { path = "../rgit-progress" }

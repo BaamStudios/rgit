@@ -5,8 +5,8 @@
 
 #[path = "archive/client.rs"]
 mod client;
-#[path = "archive/engine.rs"]
-pub mod engine;
+#[path = "archive/output.rs"]
+pub mod output;
 
 use rgit_config::ConfigSet;
 use rgit_object::ObjectKind;
@@ -15,8 +15,10 @@ use rgit_pathspec::{ParseOptions, Pathspec};
 use crate::messages::archive as msg;
 use crate::prelude::*;
 use crate::repo::Mode;
+use crate::convert::Converter;
 use crate::repository::Repo;
-use engine::{Backend, Extra, INTERNAL_GZIP, Job};
+use output::{Backend, Dest, Out, write_error};
+use rgit_archive::engine::{self, Extra, INTERNAL_GZIP};
 
 /// An archive format: built in or `tar.<name>.command`.
 #[derive(Debug, Clone)]
@@ -468,23 +470,50 @@ pub fn archive(ctx: &Context, argv: &[String], output: Option<String>, origin: O
     } else {
         None
     };
-    let job = Job {
-        repo,
-        ctx,
+    let format = match fmt.backend {
+        Backend::Zip => engine::Format::Zip {
+            level: level.as_deref().and_then(|l| l.parse::<u32>().ok()).unwrap_or(6),
+        },
+        _ => engine::Format::Tar,
+    };
+    let local_mtime = {
+        let mtime = i64::try_from(time).unwrap_or(i64::MAX);
+        let tz = date.local_tz(mtime);
+        mtime + rgit_date::tz_to_minutes(tz) * 60
+    };
+    let job = engine::Job {
+        odb: repo.odb(),
+        hash: repo.hash,
         tree,
         commit,
         mtime: time,
+        local_mtime,
         base,
         prefix,
         pathspec,
-        backend: fmt.backend.clone(),
-        level,
+        format,
         verbose: verbose.get(),
-        worktree_attributes: worktree_attributes.get(),
         extras,
         umask,
         big_file_threshold,
-        output,
+        max_tree_depth: repo.max_tree_depth()?,
+        path_options: crate::index_config::path_options(),
+        cancel: None,
+    };
+    let attrs = attributes(repo, &job, worktree_attributes.get(), index.as_ref(), tree_source);
+    let converter = if worktree_attributes.get() {
+        Converter::worktree(repo)?
+    } else {
+        Converter::with_attribute_files(
+            repo,
+            engine::attribute_files(repo.odb(), repo.hash, &job.tree),
+        )?
+    };
+    let mut host = CliHost {
+        ctx,
+        repo,
+        converter,
+        failure: None,
     };
     // What `process` filters are told, as observed from git: the ref the
     // name stands for, and the commit (for a tree: the tree).
@@ -493,10 +522,121 @@ pub fn archive(ctx: &Context, argv: &[String], output: Option<String>, origin: O
         ref_of(repo, meta_name),
         Some(commit.as_ref().unwrap_or(&tree)),
     );
-    let done = engine::run(&job, index.as_ref(), tree_source);
+    let open_failure: RefCell<Option<Die>> = RefCell::new(None);
+    let done = engine::run(&job, &mut host, attrs, || {
+        Dest::open(output.as_deref())
+            .and_then(|dest| Out::new(dest, &fmt.backend, level.as_deref()))
+            .map_err(|d| {
+                *open_failure.borrow_mut() = Some(d);
+                engine::Error::Host
+            })
+    });
     crate::convert::set_checkout_meta(None, None);
-    done?;
+    let out = match done {
+        Ok(out) => out,
+        Err(e) => {
+            if let Some(d) = open_failure.into_inner() {
+                return Err(d);
+            }
+            if let Some(d) = host.failure.take() {
+                return Err(d);
+            }
+            return Err(match e {
+                engine::Error::Write(e) => write_error(e),
+                engine::Error::InvalidPath { .. } => {
+                    // git has created the output file by now; it stays empty.
+                    drop(Dest::open(output.as_deref())?);
+                    Die::Fatal(e.to_string())
+                }
+                e => Die::Fatal(e.to_string()),
+            });
+        }
+    };
+    out.finish()?;
     Ok(0)
+}
+
+/// The command line's side of the archive engine.
+struct CliHost<'a> {
+    ctx: &'a Context,
+    repo: &'a Repo,
+    converter: Converter,
+    /// What a failed callback died of.
+    failure: Option<Die>,
+}
+
+impl engine::Host for CliHost<'_> {
+    fn converts(&self, path: &[u8]) -> bool {
+        self.converter.converts(path)
+    }
+
+    fn to_worktree(
+        &mut self,
+        path: &[u8],
+        id: &rgit_hash::ObjectId,
+        data: Vec<u8>,
+    ) -> Result<Vec<u8>, engine::Error> {
+        Ok(self.converter.to_worktree(path, id, data))
+    }
+
+    fn expand(&mut self, commit: &rgit_hash::ObjectId, format: &[u8]) -> Result<Vec<u8>, engine::Error> {
+        let args = vec!["-1".to_string(), commit.to_hex()];
+        match crate::history::walk_formatted(self.ctx, &args, &[format.to_vec()]) {
+            Ok((items, _)) => Ok(items
+                .into_iter()
+                .next()
+                .and_then(|i| i.expanded.into_iter().next())
+                .unwrap_or_default()),
+            Err(d) => {
+                self.failure = Some(d);
+                Err(engine::Error::Host)
+            }
+        }
+    }
+
+    fn diff_binary(&self, driver: &str) -> Option<bool> {
+        let key = format!("diff.{driver}.binary");
+        self.repo.config.bool(&key).ok().flatten()
+    }
+
+    fn diagnostic(&mut self, line: &str) {
+        crate::argv::errln(line);
+    }
+
+    fn verbose(&mut self, path: &[u8]) {
+        use std::io::Write as _;
+        let mut line = path.to_vec();
+        line.push(b'\n');
+        let _ = std::io::stderr().write_all(&line);
+    }
+}
+
+/// Open the attributes the archive uses.
+fn attributes<'r>(
+    repo: &'r Repo,
+    job: &engine::Job<'_>,
+    worktree_attributes: bool,
+    index: Option<&'r rgit_index::Index>,
+    tree_source: Option<Option<rgit_hash::ObjectId>>,
+) -> rgit_attr::Attributes<'r> {
+    use rgit_attr::{Attributes, Order, Source};
+    let odb = repo.odb();
+    let source = if worktree_attributes {
+        if let Some(t) = tree_source {
+            Source::Tree(t, odb)
+        } else if let Some(root) = &repo.setup.work_tree {
+            Source::WorkTree {
+                root: root.clone(),
+                index: index.map(|i| (i, odb as &dyn rgit_attr::ObjectReader)),
+                order: Order::WorkTreeFirst,
+            }
+        } else {
+            Source::None
+        }
+    } else {
+        Source::Tree(Some(job.tree), odb)
+    };
+    Attributes::new(&crate::attributes::options(repo), source)
 }
 
 /// Whether `name` is a reference by git's lookup rules.

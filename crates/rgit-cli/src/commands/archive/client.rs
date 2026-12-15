@@ -12,7 +12,7 @@ use rgit_protocol::sideband::SidebandReader;
 use rgit_remote::Remotes;
 use rgit_transport::{ConnectOptions, IpVersion, Service, Settings};
 
-use super::engine::{Dest, write_error};
+use super::output::{Dest, write_error};
 use super::{format_from_filename, formats};
 use crate::prelude::*;
 
