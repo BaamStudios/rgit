@@ -13,6 +13,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rgit::serve::{self, AcceptAll, Protocol, ReceivePackOptions, UploadPackOptions};
 use rgit::{Cancel, Error, OpenOptions, Repository};
 
+/// `PATH` of the `git` children: fixed on Unix; on Windows the real one,
+/// through which Git for Windows finds its tools.
+fn base_path() -> std::ffi::OsString {
+    if cfg!(windows) {
+        std::env::var_os("PATH").unwrap_or_default()
+    } else {
+        "/usr/bin:/bin".into()
+    }
+}
+
+/// A `core.gitProxy` that relays the connection of `git://` over standard
+/// input and output. On Windows `git push` over a plain socket hangs
+/// against any server, `git daemon` included: the `pack-objects` of the
+/// push inherits the socket and never gets going. Through a pipe it works.
+#[cfg(windows)]
+const PROXY: &str = "#!/bin/sh\nexec 3<>/dev/tcp/$1/$2\ncat <&3 &\ncat >&3\nwait\n";
+
 struct World {
     dir: tempfile::TempDir,
 }
@@ -23,6 +40,8 @@ impl World {
             dir: tempfile::tempdir().unwrap(),
         };
         std::fs::create_dir_all(w.dir.path().join("home")).unwrap();
+        #[cfg(windows)]
+        std::fs::write(w.dir.path().join("proxy.sh"), PROXY).unwrap();
         w.git(
             w.dir.path(),
             &["init", "-q", "--bare", "-b", "main", "srv.git"],
@@ -39,7 +58,7 @@ impl World {
         let mut c = Command::new("git");
         c.current_dir(cwd)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", base_path())
             .env("HOME", self.dir.path().join("home"))
             .env("XDG_CONFIG_HOME", self.dir.path().join("home"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -47,11 +66,31 @@ impl World {
             .env("GIT_AUTHOR_EMAIL", "a@example.com")
             .env("GIT_COMMITTER_NAME", "A")
             .env("GIT_COMMITTER_EMAIL", "a@example.com");
+        // Without `SystemRoot` Windows refuses sockets to `git`.
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            c.env("SystemRoot", root);
+        }
         c
     }
 
     fn run(&self, cwd: &Path, args: &[&str]) -> Output {
-        self.command(cwd).args(args).output().unwrap()
+        let mut c = self.command(cwd);
+        // Only pushes need the proxy; a clone through it would not end,
+        // because a pipe cannot be half-closed to tell the server that
+        // the client is done.
+        #[cfg(windows)]
+        if args.first() == Some(&"push") {
+            c.env(
+                "GIT_PROXY_COMMAND",
+                self.dir
+                    .path()
+                    .join("proxy.sh")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+        c.args(args).output().unwrap()
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> String {
@@ -212,10 +251,19 @@ fn with_server<T>(repo: &Repository, body: impl FnOnce(&str) -> T) -> T {
         listener.local_addr().unwrap().port()
     );
     let stop = AtomicBool::new(false);
+    /// Stops the server also when `body` panics; the scope would wait for
+    /// the server for ever otherwise and a failed test would hang.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
     std::thread::scope(|scope| {
         let server = scope.spawn(|| serve_loop(repo, &listener, &stop));
+        let guard = Stop(&stop);
         let r = body(&url);
-        stop.store(true, Ordering::Relaxed);
+        drop(guard);
         server.join().unwrap();
         r
     })

@@ -42,7 +42,7 @@ impl Env {
         let mut c = Command::new(program);
         c.current_dir(dir)
             .env("HOME", self.path("home"))
-            .env("GNUPGHOME", self.path("gnupg"))
+            .env("GNUPGHOME", gnupg_home(&self.path("gnupg")))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_AUTHOR_NAME", "A U Thor")
@@ -68,6 +68,19 @@ impl Env {
     fn git(&self, dir: &Path, args: &[&str]) -> Vec<u8> {
         self.run("git", dir, args)
     }
+}
+
+/// The value of `GNUPGHOME` for `path`. The gpg of Git for Windows is an
+/// MSYS program and reads a native `C:\...` path as a relative one; it
+/// understands `/c/...`.
+fn gnupg_home(path: &Path) -> std::ffi::OsString {
+    let text = path.to_string_lossy();
+    let b = text.as_bytes();
+    if cfg!(windows) && b.len() > 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        let rest = text[2..].replace('\\', "/");
+        return format!("/{}{rest}", b[0].to_ascii_lowercase() as char).into();
+    }
+    path.as_os_str().to_owned()
 }
 
 fn have(program: &str, arg: &str) -> bool {
