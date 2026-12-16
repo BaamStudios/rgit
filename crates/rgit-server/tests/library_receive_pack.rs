@@ -29,11 +29,40 @@ fn git_binary() -> &'static Path {
     static GIT: OnceLock<PathBuf> = OnceLock::new();
     GIT.get_or_init(|| {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|d| d.join("git"))
+            .flat_map(|d| [d.join("git"), d.join("git.exe")])
             .find(|p| p.is_file())
             .expect("a git binary")
     })
 }
+
+/// The environment a `git` child gets besides what a test sets: a fixed
+/// `PATH` on Unix; on Windows the real one, since Git for Windows finds
+/// its own tools through it, and `SystemRoot`, without which it cannot use
+/// sockets.
+fn base_env() -> Vec<(&'static str, std::ffi::OsString)> {
+    #[cfg(windows)]
+    {
+        static PATH: OnceLock<std::ffi::OsString> = OnceLock::new();
+        // Read before a test empties `PATH` of this process.
+        let path = PATH.get_or_init(|| std::env::var_os("PATH").unwrap_or_default());
+        let mut v = vec![("PATH", path.clone())];
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            v.push(("SystemRoot", root));
+        }
+        v
+    }
+    #[cfg(not(windows))]
+    {
+        vec![("PATH", "/usr/bin:/bin".into())]
+    }
+}
+
+/// A `core.gitProxy` that relays the connection of `git://` over standard
+/// input and output. On Windows `git push` over a plain socket hangs
+/// against any server, `git daemon` included: the `pack-objects` of the
+/// push inherits the socket and never gets going. Through a pipe it works.
+#[cfg(windows)]
+const PROXY: &str = "#!/bin/sh\nexec 3<>/dev/tcp/$1/$2\ncat <&3 &\ncat >&3\nwait\n";
 
 /// The test's world: a client repository and a bare repository served by
 /// the library.
@@ -47,6 +76,8 @@ impl World {
             dir: tempfile::tempdir().unwrap(),
         };
         std::fs::create_dir_all(w.dir.path().join("home")).unwrap();
+        #[cfg(windows)]
+        std::fs::write(w.dir.path().join("proxy.sh"), PROXY).unwrap();
         w.git(w.dir.path(), &["init", "-q", "-b", "main", "client"]);
         w.git(
             w.dir.path(),
@@ -67,7 +98,7 @@ impl World {
         let mut c = Command::new(git_binary());
         c.current_dir(cwd)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .envs(base_env())
             .env("HOME", self.dir.path().join("home"))
             .env("XDG_CONFIG_HOME", self.dir.path().join("home"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -77,6 +108,15 @@ impl World {
             .env("GIT_COMMITTER_EMAIL", "a@example.com")
             .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
             .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z");
+        #[cfg(windows)]
+        c.env(
+            "GIT_PROXY_COMMAND",
+            self.dir
+                .path()
+                .join("proxy.sh")
+                .to_string_lossy()
+                .replace('\\', "/"),
+        );
         c
     }
 

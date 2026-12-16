@@ -163,6 +163,10 @@ impl Env {
                 std::fs::remove_file(&p).unwrap();
             }
         }
+        // Without symbolic links and an executable bit in the file system
+        // (Windows), those entries are set in the index instead.
+        #[cfg(not(unix))]
+        let mut links: Vec<String> = Vec::new();
         for (path, data, kind) in files {
             let full = self.work().join(path);
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -171,6 +175,16 @@ impl Env {
                     #[cfg(unix)]
                     std::os::unix::fs::symlink(String::from_utf8_lossy(data).as_ref(), &full)
                         .unwrap();
+                    #[cfg(not(unix))]
+                    {
+                        let id = String::from_utf8(self.run(
+                            &["hash-object", "-w", "--stdin"],
+                            data,
+                            &[],
+                        ))
+                        .unwrap();
+                        links.push(format!("120000,{},{path}", id.trim_end()));
+                    }
                 }
                 _ => {
                     std::fs::write(&full, data).unwrap();
@@ -185,6 +199,23 @@ impl Env {
             }
         }
         self.run(&["add", "-A", "-f", "."], b"", &[]);
+        #[cfg(not(unix))]
+        {
+            for info in &links {
+                self.run(&["update-index", "--add", "--cacheinfo", info], b"", &[]);
+            }
+            for (path, _, kind) in files {
+                match kind {
+                    b'l' => {}
+                    b'x' => {
+                        self.run(&["update-index", "--chmod=+x", path], b"", &[]);
+                    }
+                    _ => {
+                        self.run(&["update-index", "--chmod=-x", path], b"", &[]);
+                    }
+                }
+            }
+        }
         self.run(&["commit", "-q", "--allow-empty", "-m", "c"], b"", &[]);
         self.text(&["rev-parse", "HEAD"])
     }

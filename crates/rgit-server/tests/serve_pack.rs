@@ -317,10 +317,9 @@ fn pack_objects_hook_is_not_run_in_process() {
         return;
     }
     let marker = fx.work_dir().join("hook-ran");
-    let config = format!(
-        "[uploadpack]\npackObjectsHook = touch {}\n",
-        marker.display()
-    );
+    // Quoted, with the backslashes of a Windows path escaped.
+    let quoted = marker.display().to_string().replace('\\', "\\\\");
+    let config = format!("[uploadpack]\npackObjectsHook = \"touch {quoted}\"\n");
     let main = rev(&fx, "main");
     let req = request(&[
         "command=fetch",
