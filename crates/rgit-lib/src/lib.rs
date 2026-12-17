@@ -238,8 +238,10 @@ mod messages;
 mod name_rev;
 mod notes;
 mod object;
+mod object_walk;
 mod pretty;
 mod progress;
+mod quarantine;
 mod ref_filter;
 mod reflog;
 mod refs;
@@ -313,6 +315,7 @@ pub use notes::{Note, NoteOptions};
 pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
 };
+pub use object_walk::{LfsPointer, LfsPointers, ListedObject, RevListObjects};
 pub use pretty::CommitFormat;
 pub use progress::Sink;
 pub use ref_filter::{FormattedRef, FormattedRefs, RefFilterOptions, RefQuoting};

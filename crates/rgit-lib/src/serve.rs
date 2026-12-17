@@ -88,6 +88,7 @@ pub use rgit_server::receive_pack::{
     AcceptAll, HookContext, HookUpdate, HookVerdict, ReceiveHooks,
 };
 
+pub use crate::quarantine::{NewObject, NewObjects, QuarantineView};
 use crate::{Cancel, Error, Repository, Result};
 
 /// The wire protocol version a client asked for.
