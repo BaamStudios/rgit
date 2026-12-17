@@ -823,6 +823,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     };
     let env = SystemEnv::default();
     let connect = ConnectSettings {
+        resolver: None,
         connector: None,
         env: &env,
         config: &repo.config,
@@ -1134,6 +1135,7 @@ fn negotiate_only(
     let url = url.to_str_lossy().into_owned();
     let env = SystemEnv::default();
     let connect = ConnectSettings {
+        resolver: None,
         connector: None,
         env: &env,
         config: &repo.config,

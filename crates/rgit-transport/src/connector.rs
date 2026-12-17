@@ -27,6 +27,7 @@
 //! ```
 
 use std::io::{self, Read, Write};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bstr::ByteSlice;
@@ -118,6 +119,39 @@ where
 impl std::fmt::Debug for dyn Connector + '_ {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("dyn Connector")
+    }
+}
+
+/// A host-supplied name resolver for HTTP(S) connections.
+///
+/// Every TCP connection the HTTP transport opens (the repository, every
+/// redirect target, the proxy) first asks the resolver for the addresses
+/// of `host` and `port` and connects to those only, so a caller that
+/// validated an address can pin it. TLS stays on top: the server name and
+/// the certificate are checked against the host of the URL. An error is
+/// reported as a host that could not be resolved.
+#[derive(Clone)]
+pub struct Resolver(Arc<ResolveFn>);
+
+type ResolveFn = dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync;
+
+impl Resolver {
+    /// A resolver from a closure `Fn(host, port) -> addresses`.
+    pub fn new(
+        f: impl Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync + 'static,
+    ) -> Resolver {
+        Resolver(Arc::new(f))
+    }
+
+    /// The addresses to connect to for `host` and `port`.
+    pub fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        (self.0)(host, port)
+    }
+}
+
+impl std::fmt::Debug for Resolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Resolver")
     }
 }
 

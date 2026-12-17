@@ -742,6 +742,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         let config = refs_support::load_config(ctx, &setup)?;
         let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
         let bundle_settings = ConnectSettings {
+            resolver: None,
             connector: None,
             env: &env,
             config: &repo.config,
@@ -864,6 +865,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
     // Talk to the remote.
     let connect = ConnectSettings {
+        resolver: None,
         connector: None,
         env: &env,
         config: &repo.config,
@@ -1101,6 +1103,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                 }
             } else if !list.entries.is_empty() {
                 let bundle_settings = ConnectSettings {
+                    resolver: None,
                     connector: None,
                     env: &env,
                     config: &repo.config,

@@ -954,6 +954,7 @@ fn remote_object_info(
         .unwrap_or_default();
     let env = rgit_config::SystemEnv::default();
     let settings = rgit_fetch::ConnectSettings {
+        resolver: None,
         connector: None,
         env: &env,
         config: &repo.config,

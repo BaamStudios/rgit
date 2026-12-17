@@ -416,6 +416,7 @@ impl Repository {
         let (net_env, net_config) = transfer.net(&repo.env, &config);
         let connect = rgit_fetch::ConnectSettings {
             connector: transfer.connector.clone(),
+            resolver: transfer.resolver.clone(),
             env: &net_env,
             config: &net_config,
             base_env: Vec::new(),

@@ -61,6 +61,7 @@ pub fn run(
     rgit_remote::check_allowed(rgit_fetch::protocol_name(&url).as_bytes(), &config, &env)
         .map_err(|e| fatal(&e))?;
     let settings = Settings {
+        resolver: None,
         env: &env,
         config: &config,
         ip: IpVersion::Any,

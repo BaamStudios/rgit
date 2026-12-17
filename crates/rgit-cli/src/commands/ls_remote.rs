@@ -186,6 +186,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let settings = Settings {
+        resolver: None,
         env: &env,
         config: &config,
         ip: IpVersion::Any,

@@ -133,6 +133,7 @@ impl Repository {
             base_env: Vec::new(),
             sink: sink.clone(),
             credentials: Repository::credential_source(transfer),
+            resolver: transfer.resolver.clone(),
         };
         let helper = rgit_transport::helper::HelperContext {
             remote: core

@@ -28,7 +28,7 @@ use crate::{ConfigScope, Error, Repository, Result};
 pub use rgit_progress::Meters;
 pub use rgit_progress::callback::{Level as MessageLevel, Messages, Progress};
 pub use rgit_transport::Service as RemoteService;
-pub use rgit_transport::connector::{ConnectRequest, Connector, Streams};
+pub use rgit_transport::connector::{ConnectRequest, Connector, Resolver, Streams};
 pub use rgit_transport::credential::{SharedCredentials, shared as shared_credentials};
 
 /// A configured remote (`remote.<name>.*`).
@@ -101,6 +101,7 @@ struct Transfer {
     progress: Option<Arc<Mutex<dyn Progress>>>,
     cancel: Option<crate::Cancel>,
     connector: Option<Arc<dyn Connector>>,
+    resolver: Option<Resolver>,
     http_proxy: Option<String>,
     tls_roots: Option<std::path::PathBuf>,
 }
@@ -180,6 +181,7 @@ impl std::fmt::Debug for Transfer {
             .field("meters", &self.meters)
             .field("cancel", &self.cancel)
             .field("connector", &self.connector.is_some())
+            .field("resolver", &self.resolver.is_some())
             .field("http_proxy", &self.http_proxy.is_some())
             .field("tls_roots", &self.tls_roots)
             .finish_non_exhaustive()
@@ -249,6 +251,19 @@ macro_rules! transfer_setters {
             #[must_use]
             pub fn connector(mut self, connector: Arc<dyn $crate::Connector>) -> Self {
                 self.transfer.connector = Some(connector);
+                self
+            }
+
+            /// Resolve the host of every `http://` and `https://`
+            /// connection through `resolver` instead of the system
+            /// resolver: the repository, each redirect target, the proxy
+            /// and bundle or pack downloads. The connection goes to
+            /// the returned addresses only, so a caller that validated
+            /// an address can pin it; TLS still checks the certificate
+            /// against the host name of the URL. See [`Resolver`].
+            #[must_use]
+            pub fn resolver(mut self, resolver: $crate::Resolver) -> Self {
+                self.transfer.resolver = Some(resolver);
                 self
             }
 
@@ -1336,6 +1351,7 @@ impl Repository {
         let (net_env, net_config) = transfer.net(&self.env, &config);
         let connect = rgit_fetch::ConnectSettings {
             connector: transfer.connector.clone(),
+            resolver: transfer.resolver.clone(),
             env: &net_env,
             config: &net_config,
             base_env: Vec::new(),
@@ -1546,6 +1562,7 @@ impl Repository {
             base_env: Vec::new(),
             sink: sink.clone(),
             credentials: Self::credential_source(transfer),
+            resolver: transfer.resolver.clone(),
         };
         let helper_ctx = rgit_transport::helper::HelperContext {
             remote: core_remote

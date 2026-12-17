@@ -177,6 +177,7 @@ impl Repo {
             .unwrap_or_default();
         let env = SystemEnv::default();
         let settings = ConnectSettings {
+            resolver: None,
             connector: None,
             env: &env,
             config: &self.config,

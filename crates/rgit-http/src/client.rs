@@ -860,9 +860,6 @@ impl Client {
     /// The addresses of `host:port`: `http.curloptResolve` first, then
     /// the system resolver.
     fn resolve(&self, host: &str, port: u16, is_proxy: bool) -> Result<Vec<SocketAddr>, Transport> {
-        if let Some(addrs) = resolve_override(&self.opts.resolve, host, port)? {
-            return Ok(addrs);
-        }
         let resolve_err = || {
             if is_proxy {
                 Transport::new(5, messages::could_not_resolve_proxy(host))
@@ -870,6 +867,16 @@ impl Client {
                 Transport::new(6, messages::could_not_resolve_host(host))
             }
         };
+        if let Some(r) = &self.opts.resolver {
+            let addrs = r.resolve(host, port).map_err(|_| resolve_err())?;
+            if addrs.is_empty() {
+                return Err(resolve_err());
+            }
+            return Ok(addrs);
+        }
+        if let Some(addrs) = resolve_override(&self.opts.resolve, host, port)? {
+            return Ok(addrs);
+        }
         let addrs: Vec<_> = (host, port)
             .to_socket_addrs()
             .map_err(|_| resolve_err())?

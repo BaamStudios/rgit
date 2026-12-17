@@ -139,3 +139,30 @@ process-wide: two concurrent transfers can use different proxies and
 roots. A handle opened with `OpenOptions::isolated()` has no proxy
 variables to begin with; the options are for hosts whose handles use
 the process environment, or that need a proxy per transfer.
+
+## Pinning the addresses of HTTP(S) connections
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use std::net::SocketAddr;
+let repo = rgit::Repository::open("/srv/checkout")?;
+let resolver = rgit::Resolver::new(|host, port| {
+    // Look the name up, check every address against the policy, and
+    // return the ones that pass: the connection goes to those only.
+    let addrs: Vec<SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?
+        .filter(|a| !a.ip().is_loopback())
+        .collect();
+    Ok(addrs)
+});
+repo.fetch("origin", rgit::FetchOptions::new().resolver(resolver))?;
+# Ok(())
+# }
+```
+
+`resolver(Resolver)` is on the same option types as `connector`. The
+transport asks it for the addresses of `host` and `port` before every TCP
+connection it opens: the repository, each redirect target, the proxy and
+the downloads of bundle URIs and packfile URIs. It replaces the system
+resolver and `http.curloptResolve`. TLS stays on top, so the server name
+and the certificate are checked against the host name of the URL. An
+error or an empty list is reported as a host that could not be resolved.

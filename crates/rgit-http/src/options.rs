@@ -202,6 +202,9 @@ pub struct HttpOptions {
     /// The `.netrc` file credentials may come from (`$HOME/.netrc` of the
     /// environment; `None` without `HOME`).
     pub netrc_file: Option<PathBuf>,
+    /// A caller's resolver: asked first for every host the client
+    /// connects to (also redirects and proxies).
+    pub resolver: Option<rgit_transport::connector::Resolver>,
 }
 
 /// `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` as libcurl
@@ -264,6 +267,7 @@ impl Default for HttpOptions {
             delegation: Delegation::None,
             proxy_auth_method: ProxyAuthMethod::Any,
             warnings: Vec::new(),
+            resolver: None,
         }
     }
 }
