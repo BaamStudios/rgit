@@ -33,6 +33,7 @@ use crate::{Cancel, EntryMode, Error, Repository, Result, Tree, messages};
 pub struct LastCommitOptions {
     cancel: Option<Cancel>,
     time_budget: Option<Duration>,
+    names: Option<Vec<BString>>,
 }
 
 impl LastCommitOptions {
@@ -47,6 +48,21 @@ impl LastCommitOptions {
     #[must_use]
     pub fn cancel(mut self, cancel: Cancel) -> LastCommitOptions {
         self.cancel = Some(cancel);
+        self
+    }
+
+    /// Only answer for the entries called `names` (matched literally; a
+    /// name that is not in the directory is left out). The result has
+    /// just these entries, in tree order, and the walk ends as soon as
+    /// all of them have their commit, which is much earlier than for the
+    /// whole directory when they were changed recently.
+    #[must_use]
+    pub fn names<I, N>(mut self, names: I) -> LastCommitOptions
+    where
+        I: IntoIterator<Item = N>,
+        N: AsRef<[u8]>,
+    {
+        self.names = Some(names.into_iter().map(|n| n.as_ref().into()).collect());
         self
     }
 
@@ -631,7 +647,16 @@ impl Repository {
         }
         let count = entries.len();
         walker.result = vec![None; count];
-        walker.unresolved = Bits::full(count);
+        let mut wanted = Bits::full(count);
+        if let Some(names) = &options.names {
+            wanted = wanted.empty_like();
+            for name in names {
+                if let Some(&i) = walker.index.get(name.as_bytes()) {
+                    wanted.set(i);
+                }
+            }
+        }
+        walker.unresolved = wanted.clone();
         {
             let objects = self.objects();
             if let Some(g) = objects.commit_graph() {
@@ -643,7 +668,7 @@ impl Repository {
         }
         let mut visited = 0u64;
         let mut complete = true;
-        if count > 0 {
+        if !wanted.is_empty() {
             walker.nodes.insert(
                 *commit,
                 Node {
@@ -653,8 +678,7 @@ impl Repository {
                     dir: Some(Some(dir_id)),
                 },
             );
-            let all = Bits::full(count);
-            walker.enqueue(commit, &all)?;
+            walker.enqueue(commit, &wanted)?;
             while !walker.unresolved.is_empty() {
                 crate::cancel::check(options.cancel.as_ref())?;
                 if let Some(budget) = options.time_budget {
@@ -673,6 +697,14 @@ impl Repository {
         }
         for (entry, found) in entries.iter_mut().zip(&walker.result) {
             entry.commit = *found;
+        }
+        if options.names.is_some() {
+            let keep: std::collections::HashSet<usize> = wanted.iter().collect();
+            let mut i = 0;
+            entries.retain(|_| {
+                i += 1;
+                keep.contains(&(i - 1))
+            });
         }
         Ok(LastCommits {
             entries,
