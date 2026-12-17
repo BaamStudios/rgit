@@ -54,6 +54,12 @@ pub(crate) struct Rule {
 /// Whether the canonical entry `name` is the rule key `key` (`x` stands
 /// for any subsection).
 fn key_matches(key: &str, name: &str) -> bool {
+    // Every form below starts with the section: most rules fail on its
+    // first byte, which spares the dot searches (this runs for each
+    // configuration entry against each rule).
+    if key.as_bytes().first() != name.as_bytes().first() {
+        return false;
+    }
     let (Some(first), Some(last)) = (name.find('.'), name.rfind('.')) else {
         return false;
     };
