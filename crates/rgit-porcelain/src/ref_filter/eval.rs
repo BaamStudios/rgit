@@ -495,6 +495,15 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
                 return Ok(Value::empty());
             }
             Kind::Objectname(a) if !deref => return Ok(Value::text(self.abbrev(&it.oid, *a))),
+            // `*objectname` of a tag the store peeled already (packed-refs).
+            Kind::Objectname(a) if deref && it.peeled.is_some() => {
+                let p = it.peeled.expect("checked");
+                return Ok(if p == it.oid {
+                    Value::empty()
+                } else {
+                    Value::text(self.abbrev(&p, *a))
+                });
+            }
             // The type alone needs no contents (the default format).
             Kind::Objecttype if !deref && cache.object.get().is_none() => {
                 if let Some(kind) = self.objects.kind(&it.oid) {

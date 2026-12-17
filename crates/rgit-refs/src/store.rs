@@ -374,6 +374,19 @@ pub trait RefStore {
     /// Lists references sorted by name (byte order), as git iterates them.
     fn iter(&self, options: &IterOptions) -> Result<Vec<IterItem>, Error>;
 
+    /// The references of [`RefStore::iter`], one at a time: backends that
+    /// can read as the caller asks (the files backend) do not collect
+    /// them first. An error ends the iteration.
+    ///
+    /// # Errors
+    /// The references cannot be listed at all.
+    fn iter_streaming<'a>(
+        &'a self,
+        options: &IterOptions,
+    ) -> Result<Box<dyn Iterator<Item = Result<IterItem, Error>> + 'a>, Error> {
+        Ok(Box::new(self.iter(options)?.into_iter().map(Ok)))
+    }
+
     /// Locks and checks `updates`. On error nothing is changed and no lock
     /// file is left behind.
     fn prepare<'s>(

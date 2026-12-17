@@ -68,7 +68,9 @@ impl PackedRefs {
     /// Parses the bytes of a `packed-refs` file.
     pub fn parse(data: &[u8], kind: HashKind) -> Result<Self, PackedError> {
         let mut traits = Traits::default();
-        let mut refs: Vec<PackedRef> = Vec::new();
+        // One entry per line at most (peeled lines count too): no growth.
+        let mut refs: Vec<PackedRef> =
+            Vec::with_capacity(data.iter().filter(|&&b| b == b'\n').count());
         let mut rest = data;
         let mut first = true;
         while !rest.is_empty() {

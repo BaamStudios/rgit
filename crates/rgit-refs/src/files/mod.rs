@@ -689,6 +689,13 @@ impl RefStore for FilesStore {
         }
     }
 
+    fn iter_streaming<'a>(
+        &'a self,
+        options: &IterOptions,
+    ) -> Result<Box<dyn Iterator<Item = Result<IterItem, Error>> + 'a>, Error> {
+        Ok(Box::new(self.refs(options)?))
+    }
+
     fn iter(&self, options: &IterOptions) -> Result<Vec<IterItem>, Error> {
         if self.reftable {
             return self.rt_iter(options);
