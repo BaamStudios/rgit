@@ -216,7 +216,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     });
     let env = SystemEnv::default();
     let connect = ConnectSettings {
+        resolver: None,
         connector: None,
+        local_connector: None,
         env: &env,
         config: &repo.config,
         base_env: ctx.child_env(),

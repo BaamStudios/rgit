@@ -69,6 +69,13 @@ pub struct ConnectSettings<'a> {
     /// Opens `ssh://` and scp-like locations instead of running `ssh`
     /// (a library host's own SSH; the command line has none).
     pub connector: Option<std::sync::Arc<dyn rgit_transport::connector::Connector>>,
+    /// Serves local paths and `file://` URLs in this process (see
+    /// [`ConnectOptions::local_connector`]); `None`: runs
+    /// `git-upload-pack`.
+    pub local_connector: Option<std::sync::Arc<dyn rgit_transport::connector::Connector>>,
+    /// Resolves the host of every HTTP(S) connection (also redirects,
+    /// proxies, bundle and pack downloads).
+    pub resolver: Option<rgit_transport::connector::Resolver>,
 }
 
 /// The protocol name `protocol.<name>.allow` uses for `url`.
@@ -178,6 +185,7 @@ pub struct Session {
     cancel: Option<Cancel>,
     /// From [`ConnectSettings::credentials`], for `packfile-uris`.
     credentials: CredentialSource,
+    resolver: Option<rgit_transport::connector::Resolver>,
 }
 
 /// `fetch.uriProtocols`: the protocols for `packfile-uris`. git keeps
@@ -344,6 +352,7 @@ impl Session {
             base_env: settings.base_env.clone(),
             sink: settings.sink.clone(),
             credentials: settings.credentials.clone(),
+            resolver: settings.resolver.clone(),
         };
         let mut transport = match rgit_http::target_for(url, &tsettings, ctx)? {
             Some(Target::Transport(t)) => t,
@@ -375,6 +384,7 @@ impl Session {
         options.verbose = settings.verbose;
         options.sink = settings.sink.clone();
         options.connector = settings.connector.clone();
+        options.local_connector = settings.local_connector.clone();
         options.advertise_sid = settings
             .config
             .bool("transfer.advertiseSID")
@@ -438,6 +448,7 @@ impl Session {
             sideband_all: want_sideband_all(settings.env),
             cancel: settings.cancel.clone(),
             credentials: settings.credentials.clone(),
+            resolver: settings.resolver.clone(),
         })
     }
 
@@ -491,6 +502,7 @@ impl Session {
             sideband_all: false,
             cancel: settings.cancel.clone(),
             credentials: settings.credentials.clone(),
+            resolver: settings.resolver.clone(),
         })
     }
 
@@ -1146,6 +1158,7 @@ impl Session {
             base_env: self.base_env.clone(),
             sink: sink.clone(),
             credentials: self.credentials.clone(),
+            resolver: self.resolver.clone(),
         };
         let pack_dir = repo.objects_dir().join("pack");
         for (hash, uri) in uris {
@@ -1342,6 +1355,7 @@ impl Session {
             sideband_all: false,
             cancel: settings.cancel.clone(),
             credentials: settings.credentials.clone(),
+            resolver: settings.resolver.clone(),
         })
     }
 
@@ -1385,6 +1399,7 @@ impl Session {
             sideband_all: false,
             cancel: settings.cancel.clone(),
             credentials: settings.credentials.clone(),
+            resolver: settings.resolver.clone(),
         })
     }
 

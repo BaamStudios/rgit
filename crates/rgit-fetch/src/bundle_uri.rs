@@ -122,6 +122,7 @@ impl<'a> Client<'a> {
                 base_env: self.connect.base_env.clone(),
                 sink: self.connect.sink.clone(),
                 credentials: self.connect.credentials.clone(),
+                resolver: self.connect.resolver.clone(),
             };
             let r = rgit_http::download(uri, &settings).ok();
             if let Some(c) = child {

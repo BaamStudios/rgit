@@ -97,6 +97,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::from_error(&e))?;
     let env = SystemEnv::default();
     let settings = Settings {
+        resolver: None,
         env: &env,
         config: &repo.config,
         ip: IpVersion::Any,
