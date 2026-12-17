@@ -7,8 +7,6 @@
 //! -s`, with the settings of the handle (`gpg.format`, `gpg.program`,
 //! `user.signingKey`, `gpg.ssh.defaultKeyCommand`).
 
-use std::cell::RefCell;
-
 use rgit_porcelain::signature::Settings;
 use rgit_porcelain::signing::SignError;
 

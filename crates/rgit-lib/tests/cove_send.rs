@@ -20,6 +20,7 @@ fn forge_primitive_types_are_send() {
     // rgit-cove #68
     send::<rgit::ArchiveOptions>();
     send::<rgit::ArchiveSummary>();
+    send::<rgit::ArchiveFilter>();
     // rgit-cove #70
     send::<rgit::SignedPayload>();
     // rgit-cove #71
