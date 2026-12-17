@@ -705,3 +705,87 @@ fn hooks_run_only_when_asked() {
         ["rt preparing", "rt prepared", "rt committed", "pc 1"]
     );
 }
+
+/// Moving `HEAD` and deleting the branch it pointed to in one
+/// transaction (either order) works; `git update-ref --stdin` cannot
+/// express it ("multiple updates for ..."), so the result is checked
+/// with git's readers.
+#[test]
+fn transaction_moves_head_and_deletes_its_old_branch() {
+    for delete_first in [false, true] {
+        let fx = fixture();
+        if fx.is_skipped() {
+            return;
+        }
+        let repo = open(&fx);
+        let log_before = git(&fx, &["reflog", "show", "--format=%gs", "HEAD"]);
+        let tx = repo.transaction().message("moving");
+        let tx = if delete_first {
+            tx.delete("refs/heads/main", Expected::Any)
+                .symbolic("HEAD", "refs/heads/side")
+        } else {
+            tx.symbolic("HEAD", "refs/heads/side")
+                .delete("refs/heads/main", Expected::Any)
+        };
+        tx.commit().unwrap();
+        assert_eq!(
+            git(&fx, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/side"
+        );
+        assert!(!git(&fx, &["branch", "--list", "main"]).contains("main"));
+        assert!(git(&fx, &["fsck", "--no-dangling"]).is_empty());
+        // The reflog of HEAD gained one entry: the move, as for a lone
+        // `git symbolic-ref -m`, none for the deleted branch.
+        assert_eq!(
+            git(&fx, &["reflog", "show", "--format=%gs", "HEAD"]),
+            format!("moving\n{log_before}")
+        );
+    }
+}
+
+/// Names that start with a dash: the branch and tag entry points refuse
+/// them as `git branch`, `git switch -c`, `git worktree add -b` and
+/// `git tag` do; reference transactions take them as `git update-ref`
+/// does (it checks `refs/heads/-x`, which is a valid reference name).
+#[test]
+fn dash_names_are_refused_where_git_refuses_them() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let main = repo.rev_parse("main").unwrap();
+    for name in ["-x", "-", "-x/y"] {
+        let invalid = |r: Result<_, Error>, what: &str| {
+            assert!(
+                matches!(r, Err(Error::InvalidRefName { .. })),
+                "{what} {name}: should be refused"
+            );
+        };
+        invalid(
+            repo.create_branch(name, "main", false).map(|_| ()),
+            "create",
+        );
+        invalid(repo.rename_branch("side", name, false), "rename");
+        invalid(
+            repo.create_tag(name, "main", TagOptions::new()).map(|_| ()),
+            "tag",
+        );
+        invalid(
+            repo.switch(SwitchOptions::create(name, None)).map(|_| ()),
+            "switch",
+        );
+        let wt = fx.work_dir().join("../wt-dash");
+        invalid(
+            repo.add_worktree(&wt, WorktreeAddOptions::new().new_branch(name))
+                .map(|_| ()),
+            "worktree",
+        );
+    }
+    // git: `git update-ref refs/heads/-x <id>` works.
+    repo.transaction()
+        .create("refs/heads/-x", main)
+        .commit()
+        .unwrap();
+    assert_eq!(rev(&fx, "refs/heads/-x"), main.to_string());
+}

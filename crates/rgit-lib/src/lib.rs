@@ -76,9 +76,9 @@
 //! | Work tree content | [`Repository::attributes`], [`Repository::attribute_checker`] ([`AttributeChecker`], [`AttributeSource`], [`AttrState`], [`AttrValue`]), [`Repository::convert_to_git`], [`Repository::convert_to_worktree`], [`Repository::content_converter`] ([`ContentConverter`]) |
 //! | Diff | [`Repository::diff`] with [`DiffOptions`] ([`DiffAlgorithm`], [`WordDiff`], [`ColorMoved`], [`ColorMovedWs`], [`StatOptions`], [`DirstatOptions`]): a [`Diff`] of [`DiffEntry`] ([`DiffStatus`]); patches ([`Patch`], [`Hunks`], [`Hunk`], [`HunkLines`], [`DiffLine`], [`LineOrigin`]), stat and numstat ([`DiffStats`], [`FileStats`]), raw, name-status, dirstat, colours and moved lines, combined diffs of conflicts, diff drivers, textconv and external diff programs |
 //! | Search | [`Repository::grep`] with [`GrepOptions`] ([`GrepSource`], [`PatternSyntax`]), [`Repository::grep_open_files`]; an iterator ([`GrepMatches`]) of [`GrepFile`] ([`GrepLines`], [`GrepLine`]) |
-//! | Archives | [`Repository::archive`] ([`ArchiveOptions`], [`ArchiveFormat`], [`ArchiveSummary`]): tar, tar.gz and zip of a commit, tag or tree to any `Write`; prefix, pathspecs, `export-ignore`, `export-subst`, `tar.umask`, cancel; the bytes of `rgit archive` |
+//! | Archives | [`Repository::archive`] ([`ArchiveOptions`], [`ArchiveFormat`], [`ArchiveSummary`]): tar, tar.gz and zip of a commit, tag or tree to any `Write`; prefix, pathspecs, `export-ignore`, `export-subst`, `tar.umask`, in-process content filter ([`ArchiveFilter`]), cancel; the bytes of `rgit archive` |
 //! | Trees and commits without an index | [`Repository::tree_editor`] ([`TreeEditor`], [`TreeEdit`], [`TreePathProblem`], [`TreeConflict`]), [`Repository::commit_tree`] ([`NewCommit`]); bare repositories, SHA-1 and SHA-256 |
-//! | Cherry-pick and rebase without a work tree | [`Repository::cherry_pick_tree`] ([`PickTreeOptions`], [`PickTree`]), [`Repository::replay`] ([`ReplayOptions`], [`ReplayOutcome`], [`Replayed`], [`ReplayConflict`]); in-memory three-way picks with git's merge labels, no index, no work tree, no reference |
+//! | Cherry-pick and rebase without a work tree | [`Repository::cherry_pick_tree`] ([`PickTreeOptions`], [`PickTree`]), [`Repository::replay`] ([`ReplayOptions`], [`ReplaySigner`], [`ReplayOutcome`], [`Replayed`], [`ReplayConflict`]); in-memory three-way picks with git's merge labels, no index, no work tree, no reference |
 //! | Index and commit | [`Repository::index`] ([`Index`], [`IndexEntries`], [`IndexEntry`]), [`Repository::index_editor`] ([`IndexEditor`]), [`Repository::add`] ([`AddOptions`], [`AddOutcome`]), [`Repository::remove`] ([`RemoveOptions`]), [`Repository::rename`] ([`MoveOptions`]), [`Repository::reset`], [`Repository::reset_with`] ([`ResetMode`], [`ResetOptions`]), [`Repository::restore`] ([`RestoreOptions`]), [`Repository::commit`] with [`CommitOptions`] ([`MessageCleanup`], [`CommitSigner`]; amend, signing, hooks, rerere, automatic maintenance, notes rewrite) |
 //! | Sparse checkout | [`Repository::sparse_checkout_set`], [`Repository::sparse_checkout_add`], [`Repository::sparse_checkout_reapply`], [`Repository::sparse_checkout_disable`], [`Repository::sparse_checkout_disable_with`], [`Repository::sparse_checkout_list`] ([`SparseCheckoutOptions`], [`SparsePatterns`]) |
 //! | Stash | [`Repository::stash_push`] ([`StashOptions`], [`StashHunk`], [`StashOutcome`]), [`Repository::stash_create`], [`Repository::stash_store`], [`Repository::stash_store_with`], [`Repository::stashes`] ([`Stash`]), [`Repository::stash_apply`], [`Repository::stash_pop`] ([`StashApplyOptions`]), [`Repository::stash_drop`], [`Repository::stash_drop_with`], [`Repository::stash_show`] ([`StashShow`]), [`Repository::stash_show_settings`] ([`StashShowSettings`]), [`Repository::write_stash_show`], [`Repository::stash_branch`], [`Repository::stash_branch_with`], [`Repository::stash_clear`], [`Repository::stash_clear_with`] |
@@ -259,7 +259,7 @@ pub use apply::{
     AppliedFile, ApplyConflict, ApplyFavor, ApplyOptions, ApplyOutcome, ApplyTarget, ConflictStage,
     FileRejects, FileResult, RejectedHunk, TreeApplyOutcome, WhitespaceAction,
 };
-pub use archive::{ArchiveFormat, ArchiveOptions, ArchiveSummary};
+pub use archive::{ArchiveFilter, ArchiveFormat, ArchiveOptions, ArchiveSummary};
 pub use bisect::{BisectMark, BisectOptions, BisectStep, BisectVerdict, ResetWhenFound};
 pub use branch::{
     Branch, BranchCreated, BranchFilter, BranchKind, BranchOptions, Branches, DeleteBranchOptions,
@@ -329,7 +329,7 @@ pub use remote::{
     UpdateCommand,
 };
 pub use replay::{
-    PickTree, PickTreeOptions, ReplayConflict, ReplayOptions, ReplayOutcome, Replayed,
+    PickTree, PickTreeOptions, ReplayConflict, ReplayOptions, ReplayOutcome, ReplaySigner, Replayed,
 };
 pub use repository::{OpenOptions, Repository};
 pub use rgit_config::{Correctness, Modes, Performance, Profile};

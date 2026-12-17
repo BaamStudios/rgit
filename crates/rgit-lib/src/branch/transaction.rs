@@ -126,7 +126,11 @@ impl ReferenceTransaction<'_> {
     }
 
     /// Makes `name` a symbolic reference to `target`
-    /// (`git symbolic-ref`), whatever it held before.
+    /// (`git symbolic-ref`), whatever it held before. Moving `HEAD` may
+    /// be combined with deleting or updating the branch it pointed to in
+    /// the same transaction (`git update-ref --stdin` refuses that with
+    /// "multiple updates"); `HEAD` then gets one reflog entry, for the
+    /// move.
     pub fn symbolic(mut self, name: impl AsRef<[u8]>, target: impl AsRef<[u8]>) -> Self {
         self.updates.push(Update::Symbolic {
             name: name.as_ref().into(),
@@ -178,7 +182,12 @@ impl ReferenceTransaction<'_> {
                 Update::Symbolic { name, target } => {
                     let name = backend_name(name);
                     symbolic.push(name.clone());
-                    RefUpdate::symref_update(name, backend_name(target), None).no_deref(true)
+                    // Unlike `git update-ref --stdin`, the library lets
+                    // `HEAD` move in the transaction that deletes or
+                    // updates the branch it pointed to.
+                    RefUpdate::symref_update(name, backend_name(target), None)
+                        .no_deref(true)
+                        .head_moves_with_branch(true)
                 }
             };
             updates.push(match &self.message {
