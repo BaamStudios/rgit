@@ -179,6 +179,7 @@ impl Repo {
         let settings = ConnectSettings {
             resolver: None,
             connector: None,
+            local_connector: None,
             env: &env,
             config: &self.config,
             base_env: ctx.child_env(),

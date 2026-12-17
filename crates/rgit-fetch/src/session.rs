@@ -69,6 +69,10 @@ pub struct ConnectSettings<'a> {
     /// Opens `ssh://` and scp-like locations instead of running `ssh`
     /// (a library host's own SSH; the command line has none).
     pub connector: Option<std::sync::Arc<dyn rgit_transport::connector::Connector>>,
+    /// Serves local paths and `file://` URLs in this process (see
+    /// [`ConnectOptions::local_connector`]); `None`: runs
+    /// `git-upload-pack`.
+    pub local_connector: Option<std::sync::Arc<dyn rgit_transport::connector::Connector>>,
     /// Resolves the host of every HTTP(S) connection (also redirects,
     /// proxies, bundle and pack downloads).
     pub resolver: Option<rgit_transport::connector::Resolver>,
@@ -380,6 +384,7 @@ impl Session {
         options.verbose = settings.verbose;
         options.sink = settings.sink.clone();
         options.connector = settings.connector.clone();
+        options.local_connector = settings.local_connector.clone();
         options.advertise_sid = settings
             .config
             .bool("transfer.advertiseSID")

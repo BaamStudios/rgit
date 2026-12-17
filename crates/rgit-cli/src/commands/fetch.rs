@@ -825,6 +825,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     let connect = ConnectSettings {
         resolver: None,
         connector: None,
+        local_connector: None,
         env: &env,
         config: &repo.config,
         base_env: ctx.child_env(),
@@ -1137,6 +1138,7 @@ fn negotiate_only(
     let connect = ConnectSettings {
         resolver: None,
         connector: None,
+        local_connector: None,
         env: &env,
         config: &repo.config,
         base_env: ctx.child_env(),

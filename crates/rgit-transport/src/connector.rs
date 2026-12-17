@@ -273,3 +273,36 @@ pub(crate) fn connect(
         writer: Output(Some(streams.writer)),
     }))
 }
+
+/// Ask `connector` to serve the local repository at `path` (a path or a
+/// `file://` URL) for `options`: the request has an empty host.
+pub(crate) fn connect_local(
+    connector: &Arc<dyn Connector>,
+    path: &bstr::BStr,
+    options: &crate::ConnectOptions,
+) -> Result<Box<dyn Connection>> {
+    let request = ConnectRequest {
+        host: String::new(),
+        user: None,
+        port: None,
+        path: path.to_str_lossy().into_owned(),
+        service: options.service,
+        program: options.program().to_owned(),
+        protocol_version: match options.protocol_version {
+            ProtocolVersion::V0 => 0,
+            ProtocolVersion::V1 => 1,
+            ProtocolVersion::V2 => 2,
+        },
+        git_protocol: options.git_protocol(),
+    };
+    let streams = connector
+        .connect(&request)
+        .map_err(|source| Error::Connect {
+            message: messages::connector_failed(&request.path, &source.to_string()),
+            source,
+        })?;
+    Ok(Box::new(ConnectorConnection {
+        reader: streams.reader,
+        writer: Output(Some(streams.writer)),
+    }))
+}

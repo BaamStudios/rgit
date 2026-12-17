@@ -65,6 +65,10 @@ pub struct ConnectOptions {
     /// instead of running `ssh` ([`crate::connector`]). Other transports
     /// ignore it.
     pub connector: Option<std::sync::Arc<dyn crate::connector::Connector>>,
+    /// A host-supplied way to serve `git-upload-pack` of a local path or
+    /// `file://` URL in this process instead of running the program
+    /// ([`crate::connector::connect_local`]). Other transports ignore it.
+    pub local_connector: Option<std::sync::Arc<dyn crate::connector::Connector>>,
 }
 
 impl ConnectOptions {
@@ -81,6 +85,7 @@ impl ConnectOptions {
             verbosity: 0,
             sink: Sink::discard(),
             connector: None,
+            local_connector: None,
         }
     }
 

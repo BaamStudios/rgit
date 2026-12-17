@@ -151,6 +151,7 @@ impl Repository {
             upload_pack: options.upload_pack.clone(),
             server_options: options.server_options.clone(),
             connector: transfer.connector.clone(),
+            local_connector: transfer.local_connector(&self.env),
         };
         let refs = rgit_porcelain::ls_remote::list(&url, &core, &query, &settings, &helper)
             .map_err(|e| super::push_error(e.to_string()))?;

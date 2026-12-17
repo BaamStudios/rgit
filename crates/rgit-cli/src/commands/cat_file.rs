@@ -956,6 +956,7 @@ fn remote_object_info(
     let settings = rgit_fetch::ConnectSettings {
         resolver: None,
         connector: None,
+        local_connector: None,
         env: &env,
         config: &repo.config,
         base_env: Vec::new(),

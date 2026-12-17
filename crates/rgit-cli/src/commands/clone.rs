@@ -744,6 +744,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         let bundle_settings = ConnectSettings {
             resolver: None,
             connector: None,
+            local_connector: None,
             env: &env,
             config: &repo.config,
             base_env: ctx.child_env(),
@@ -867,6 +868,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     let connect = ConnectSettings {
         resolver: None,
         connector: None,
+        local_connector: None,
         env: &env,
         config: &repo.config,
         base_env: ctx.child_env(),
@@ -1105,6 +1107,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                 let bundle_settings = ConnectSettings {
                     resolver: None,
                     connector: None,
+                    local_connector: None,
                     env: &env,
                     config: &repo.config,
                     base_env: ctx.child_env(),

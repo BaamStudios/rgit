@@ -102,11 +102,19 @@ struct Transfer {
     cancel: Option<crate::Cancel>,
     connector: Option<Arc<dyn Connector>>,
     resolver: Option<Resolver>,
+    in_process_local: bool,
     http_proxy: Option<String>,
     tls_roots: Option<std::path::PathBuf>,
 }
 
 impl Transfer {
+    /// The connector that serves local repositories in this process, if
+    /// [`Transfer::in_process_local`] asks for it.
+    fn local_connector(&self, env: &Arc<crate::repository::Env>) -> Option<Arc<dyn Connector>> {
+        self.in_process_local
+            .then(|| local::connector(Arc::clone(env), self.cancel.clone()))
+    }
+
     /// The environment and configuration the transports of this transfer
     /// see. The proxy ([`Transfer::http_proxy`]) and the TLS roots
     /// ([`Transfer::tls_roots`]) of the options replace the settings
@@ -182,6 +190,7 @@ impl std::fmt::Debug for Transfer {
             .field("cancel", &self.cancel)
             .field("connector", &self.connector.is_some())
             .field("resolver", &self.resolver.is_some())
+            .field("in_process_local", &self.in_process_local)
             .field("http_proxy", &self.http_proxy.is_some())
             .field("tls_roots", &self.tls_roots)
             .finish_non_exhaustive()
@@ -267,6 +276,17 @@ macro_rules! transfer_setters {
                 self
             }
 
+            /// Serve fetches, clones and `ls_remote` of a local path or
+            /// `file://` URL in this process instead of running
+            /// `git-upload-pack`: no child process is started for them.
+            /// `--upload-pack` style settings (`remote.<name>.uploadpack`)
+            /// are not used then. Pushes still run `git-receive-pack`.
+            #[must_use]
+            pub fn in_process_local(mut self, on: bool) -> Self {
+                self.transfer.in_process_local = on;
+                self
+            }
+
             /// The HTTP proxy for `http://` and `https://` remotes
             /// (`http.proxy` syntax: `[protocol://][user[:password]@]host[:port]`).
             /// With it set neither the proxy variables (`http_proxy`,
@@ -319,6 +339,7 @@ transfer_setters!(FetchOptions);
 
 mod clone;
 mod legacy;
+mod local;
 mod ls_remote;
 mod pull;
 mod push_extra;
@@ -1351,6 +1372,7 @@ impl Repository {
         let (net_env, net_config) = transfer.net(&self.env, &config);
         let connect = rgit_fetch::ConnectSettings {
             connector: transfer.connector.clone(),
+            local_connector: transfer.local_connector(&self.env),
             resolver: transfer.resolver.clone(),
             env: &net_env,
             config: &net_config,

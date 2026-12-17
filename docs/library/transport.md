@@ -166,3 +166,12 @@ the downloads of bundle URIs and packfile URIs. It replaces the system
 resolver and `http.curloptResolve`. TLS stays on top, so the server name
 and the certificate are checked against the host name of the URL. An
 error or an empty list is reported as a host that could not be resolved.
+
+## Local repositories in process
+
+`in_process_local(true)` on the options of `fetch`, `clone`, `pull` and
+`ls_remote` serves a local path or `file://` URL with `rgit::serve`
+on a thread of the same process, through in-memory pipes. No
+`git-upload-pack` (or `--upload-pack` / `remote.<name>.uploadpack`
+program) is started. Pushes to local paths still run `git-receive-pack`.
+The command line is not affected.
