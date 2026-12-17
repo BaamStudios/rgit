@@ -489,3 +489,28 @@ fn blame_incremental_moves() {
         }
     }
 }
+
+/// A paragraph added before a long common tail: blame diffs the whole
+/// files (no common tail is cut off), so the added block slides to end
+/// with its blank line, as in git.
+#[test]
+fn blame_added_paragraph_before_long_tail() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let head = "F:\tdrivers/a.c\nF:\tinclude/a.h\n\n";
+    let added = "VME\nM:\tone\nF:\tinclude/linux/vme*\n\n";
+    let mut tail = format!("W\n{}\n", "p".repeat(430));
+    for i in 0..60 {
+        tail.push_str(&format!("V{i}\nM:\tq\n\n"));
+    }
+    fx = fx.write("m", format!("{head}{tail}")).git(["add", "."]);
+    fx = commit(fx, "First", "first");
+    fx = fx.write("m", format!("{head}{added}{tail}"));
+    fx = commit(fx, "Second", "second");
+    compare(&mut fx, "blame", &["m"]);
+    compare(&mut fx, "blame", &["--porcelain", "m"]);
+}

@@ -227,13 +227,12 @@ pub fn trim_common_tail<'x>(a: &'x [u8], b: &'x [u8]) -> (&'x [u8], &'x [u8]) {
         return (a, b);
     }
     let keep = |x: &'x [u8]| -> &'x [u8] {
-        let mut k = x.len() - cut;
-        if k > 0 && x[k - 1] != b'\n' {
-            k = match x[k..].iter().position(|&c| c == b'\n') {
-                Some(p) => k + p + 1,
-                None => x.len(),
-            };
-        }
+        // Up to and including the first line end at or after the cut.
+        let k = x.len() - cut;
+        let k = match x[k..].iter().position(|&c| c == b'\n') {
+            Some(p) => k + p + 1,
+            None => x.len(),
+        };
         &x[..k]
     };
     (keep(a), keep(b))
