@@ -139,3 +139,52 @@ process-wide: two concurrent transfers can use different proxies and
 roots. A handle opened with `OpenOptions::isolated()` has no proxy
 variables to begin with; the options are for hosts whose handles use
 the process environment, or that need a proxy per transfer.
+
+## Pinning the addresses of HTTP(S) connections
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use std::net::SocketAddr;
+let repo = rgit::Repository::open("/srv/checkout")?;
+let resolver = rgit::Resolver::new(|host, port| {
+    // Look the name up, check every address against the policy, and
+    // return the ones that pass: the connection goes to those only.
+    let addrs: Vec<SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?
+        .filter(|a| !a.ip().is_loopback())
+        .collect();
+    Ok(addrs)
+});
+repo.fetch("origin", rgit::FetchOptions::new().resolver(resolver))?;
+# Ok(())
+# }
+```
+
+`resolver(Resolver)` is on the same option types as `connector`. The
+transport asks it for the addresses of `host` and `port` before every TCP
+connection it opens: the repository, each redirect target, the proxy and
+the downloads of bundle URIs and packfile URIs. It replaces the system
+resolver and `http.curloptResolve`. TLS stays on top, so the server name
+and the certificate are checked against the host name of the URL. An
+error or an empty list is reported as a host that could not be resolved.
+
+## Local repositories in process
+
+`in_process_local(true)` on the options of `fetch`, `clone`, `pull` and
+`ls_remote` serves a local path or `file://` URL with `rgit::serve`
+on a thread of the same process, through in-memory pipes. No
+`git-upload-pack` (or `--upload-pack` / `remote.<name>.uploadpack`
+program) is started. Pushes to local paths still run `git-receive-pack`.
+The command line is not affected.
+
+## Alternates and pool repositories
+
+`alternates()` lists the directories of `objects/info/alternates`,
+`add_alternate(dir)` and `remove_alternate(dir)` edit the file.
+`dissociate()` copies what the alternates supply into a pack of the
+repository and removes the file, as `git clone --dissociate` does (it
+repacks like `git repack -a -d`: objects that no reference reaches go with
+the old packs). `move_objects_to_pool(&pool)` is for networks of forks:
+every pack and loose object of the repository is hard-linked into the
+pool (copied across file systems), the pool becomes an alternate and the
+local copies are removed, so forks share one copy. A `Repository` opened
+before the change keeps the old alternates; open it again.

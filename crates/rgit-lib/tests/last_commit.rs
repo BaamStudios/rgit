@@ -398,3 +398,48 @@ fn many_generated_histories() {
         run_modes(seed, 35, seed % 4 != 0);
     }
 }
+
+/// A subset of names gives what the full call gives for these names, with
+/// a walk that is not longer.
+#[test]
+fn names_subset_equals_the_full_call_restricted() {
+    for seed in [3u64, 11, 29] {
+        let fx = generate(seed, 40, true);
+        if fx.is_skipped() {
+            return;
+        }
+        let fx = fx.git(["commit-graph", "write", "--reachable", "--changed-paths"]);
+        let repo = open(&fx);
+        let head = id(&repo, "HEAD");
+        for dir in DIRS {
+            let full = repo
+                .last_commits(&head, dir, LastCommitOptions::new())
+                .expect("full");
+            let all: Vec<_> = full.entries.iter().map(|e| e.name.clone()).collect();
+            // every second entry, plus one that does not exist
+            let mut pick: Vec<_> = all.iter().step_by(2).cloned().collect();
+            pick.push("no-such-entry".into());
+            let part = repo
+                .last_commits(&head, dir, LastCommitOptions::new().names(&pick))
+                .expect("subset");
+            assert!(part.complete);
+            let expected: Vec<_> = full
+                .entries
+                .iter()
+                .filter(|e| pick.contains(&e.name))
+                .cloned()
+                .collect();
+            assert_eq!(part.entries, expected, "seed {seed} dir {dir:?}");
+            assert!(
+                part.commits_visited <= full.commits_visited,
+                "seed {seed} dir {dir:?}: {} > {}",
+                part.commits_visited,
+                full.commits_visited
+            );
+            let none = repo
+                .last_commits(&head, dir, LastCommitOptions::new().names(["nope"]))
+                .expect("none");
+            assert!(none.entries.is_empty() && none.complete && none.commits_visited == 0);
+        }
+    }
+}

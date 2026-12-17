@@ -177,7 +177,9 @@ impl Repo {
             .unwrap_or_default();
         let env = SystemEnv::default();
         let settings = ConnectSettings {
+            resolver: None,
             connector: None,
+            local_connector: None,
             env: &env,
             config: &self.config,
             base_env: ctx.child_env(),

@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bstr::BString;
+use bstr::{BStr, BString};
 use rgit_archive::engine::{self, Format, Host, Job};
 use rgit_archive::gzip::{GzipWriter, MAX_LEVEL};
 use rgit_attr::{Attributes, Order, Source};
@@ -50,7 +50,7 @@ pub enum ArchiveFormat {
 /// whether the user's and the system's files are part of it): `tar.umask`
 /// and `core.bigFileThreshold`, `core.maxTreeDepth`, `core.protectNTFS`
 /// and `core.protectHFS`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ArchiveOptions {
     format: ArchiveFormat,
     prefix: Option<BString>,
@@ -58,6 +58,29 @@ pub struct ArchiveOptions {
     mtime: Option<u64>,
     umask: Option<u32>,
     cancel: Option<Cancel>,
+    filter: Option<ArchiveFilter>,
+}
+
+/// A content filter for [`ArchiveOptions::content_filter`]: gets the path
+/// of a regular file in the archived tree (without the prefix) and the
+/// content of its blob, and returns the content to archive instead, or
+/// `None` to keep the blob (as far as the attributes convert it).
+pub type ArchiveFilter =
+    Arc<dyn Fn(&BStr, &[u8]) -> Result<Option<Vec<u8>>> + Send + Sync + 'static>;
+
+type ArchiveFilterFn = dyn Fn(&BStr, &[u8]) -> Result<Option<Vec<u8>>> + Send + Sync;
+
+impl std::fmt::Debug for ArchiveOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArchiveOptions")
+            .field("format", &self.format)
+            .field("prefix", &self.prefix)
+            .field("paths", &self.paths)
+            .field("mtime", &self.mtime)
+            .field("umask", &self.umask)
+            .field("content_filter", &self.filter.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ArchiveOptions {
@@ -71,7 +94,36 @@ impl ArchiveOptions {
             mtime: None,
             umask: None,
             cancel: None,
+            filter: None,
         }
+    }
+
+    /// Run `filter` on the content of every regular file (not on
+    /// symlinks and submodules) before it is archived, in place of the
+    /// `filter.<name>` drivers of the attributes, which the library never
+    /// starts: a host replaces what a smudge filter would (for example a
+    /// Git LFS pointer by the file it stands for). The closure gets the
+    /// path in the tree and the blob as stored, and returns the new
+    /// content or `None` to leave the blob alone. The content it returns
+    /// then goes through the usual conversions of the attributes (`text`,
+    /// `eol`, `ident`, `working-tree-encoding`), and the sizes in the tar
+    /// headers and the zip entries are those of the filtered content. A
+    /// file the filter sees is read into memory, whatever its size. An
+    /// error stops the archive with that error. Without a filter nothing
+    /// is added to the work per file.
+    ///
+    /// ```
+    /// let options = rgit::ArchiveOptions::new(rgit::ArchiveFormat::Tar).content_filter(
+    ///     std::sync::Arc::new(|_path, blob| {
+    ///         Ok(blob.starts_with(b"version https://git-lfs").then(|| b"real content".to_vec()))
+    ///     }),
+    /// );
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn content_filter(mut self, filter: ArchiveFilter) -> ArchiveOptions {
+        self.filter = Some(filter);
+        self
     }
 
     /// Prepend `prefix` to every path (`--prefix`). A prefix that ends
@@ -175,7 +227,8 @@ impl Repository {
     /// What differs from the command line: attributes come from the
     /// archived tree only (no `--worktree-attributes`), no files are
     /// added (`--add-file`), no `tar.<format>.command` filters and no
-    /// remote archives; `filter.<name>` drivers are not run (the blob is
+    /// remote archives; `filter.<name>` drivers are not run (see
+    /// [`ArchiveOptions::content_filter`] to do their job in process; the blob is
     /// archived with the line ending, `ident` and `working-tree-encoding`
     /// conversions of its attributes, but without the driver); `tar.umask
     /// = user` is read as the default `0o002` (the library does not read
@@ -323,6 +376,7 @@ impl Repository {
         .attribute_files(engine::attribute_files(&self.odb, job.hash, &tree));
         let mut host = ArchiveHost {
             repo: self,
+            filter: options.filter.as_deref(),
             converter,
             formats: HashMap::new(),
             failure: None,
@@ -427,6 +481,7 @@ fn e_message_pathspec(spec: &str) -> String {
 /// repository's diagnostics.
 struct ArchiveHost<'r> {
     repo: &'r Repository,
+    filter: Option<&'r ArchiveFilterFn>,
     converter: Converter<Arc<rgit_odb::ObjectDatabase>, Rc<Index>>,
     /// `export-subst` formats read so far, by text.
     formats: HashMap<String, CommitFormat<'r>>,
@@ -437,7 +492,7 @@ struct ArchiveHost<'r> {
 impl Host for ArchiveHost<'_> {
     fn converts(&self, path: &[u8]) -> bool {
         // Filter drivers are programs: the library does not start them.
-        !self.converter.conversion(path).is_identity()
+        self.filter.is_some() || !self.converter.conversion(path).is_identity()
     }
 
     fn to_worktree(
@@ -446,6 +501,17 @@ impl Host for ArchiveHost<'_> {
         id: &ObjectId,
         data: Vec<u8>,
     ) -> std::result::Result<Vec<u8>, engine::Error> {
+        let mut data = data;
+        if let Some(filter) = self.filter {
+            match filter(BStr::new(path), &data) {
+                Ok(Some(new)) => data = new,
+                Ok(None) => {}
+                Err(e) => {
+                    self.failure = Some(e);
+                    return Err(engine::Error::Host);
+                }
+            }
+        }
         let conv = self.converter.conversion(path);
         if conv.is_identity() {
             return Ok(data);

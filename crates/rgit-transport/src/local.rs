@@ -15,7 +15,7 @@ use crate::child::ChildConnection;
 use crate::command::Command;
 use crate::os::os_string;
 use crate::ssh::remote_command;
-use crate::{ConnectOptions, Connection, Error, Result, Transport, messages};
+use crate::{ConnectOptions, Connection, Error, Result, Service, Transport, messages};
 
 /// A transport to a repository on the local file system.
 #[derive(Debug, Clone)]
@@ -50,6 +50,10 @@ impl Transport for LocalTransport {
             return Err(Error::Refused(messages::strange_pathname(
                 &String::from_utf8_lossy(&self.path),
             )));
+        }
+        if let (Some(connector), Service::UploadPack) = (&options.local_connector, options.service)
+        {
+            return crate::connector::connect_local(connector, self.path.as_ref(), options);
         }
         let cmd = self.command_for(options);
         Ok(Box::new(ChildConnection::spawn(&cmd, &options.sink)?))

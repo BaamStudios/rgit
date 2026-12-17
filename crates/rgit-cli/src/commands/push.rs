@@ -904,6 +904,7 @@ impl Push<'_> {
         }
         let env = SystemEnv::default();
         let settings = Settings {
+            resolver: None,
             env: &env,
             config: self.config,
             ip: f.ip,

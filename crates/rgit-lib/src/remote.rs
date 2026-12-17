@@ -28,7 +28,7 @@ use crate::{ConfigScope, Error, Repository, Result};
 pub use rgit_progress::Meters;
 pub use rgit_progress::callback::{Level as MessageLevel, Messages, Progress};
 pub use rgit_transport::Service as RemoteService;
-pub use rgit_transport::connector::{ConnectRequest, Connector, Streams};
+pub use rgit_transport::connector::{ConnectRequest, Connector, Resolver, Streams};
 pub use rgit_transport::credential::{SharedCredentials, shared as shared_credentials};
 
 /// A configured remote (`remote.<name>.*`).
@@ -101,11 +101,20 @@ struct Transfer {
     progress: Option<Arc<Mutex<dyn Progress>>>,
     cancel: Option<crate::Cancel>,
     connector: Option<Arc<dyn Connector>>,
+    resolver: Option<Resolver>,
+    in_process_local: bool,
     http_proxy: Option<String>,
     tls_roots: Option<std::path::PathBuf>,
 }
 
 impl Transfer {
+    /// The connector that serves local repositories in this process, if
+    /// [`Transfer::in_process_local`] asks for it.
+    fn local_connector(&self, env: &Arc<crate::repository::Env>) -> Option<Arc<dyn Connector>> {
+        self.in_process_local
+            .then(|| local::connector(Arc::clone(env), self.cancel.clone()))
+    }
+
     /// The environment and configuration the transports of this transfer
     /// see. The proxy ([`Transfer::http_proxy`]) and the TLS roots
     /// ([`Transfer::tls_roots`]) of the options replace the settings
@@ -180,6 +189,8 @@ impl std::fmt::Debug for Transfer {
             .field("meters", &self.meters)
             .field("cancel", &self.cancel)
             .field("connector", &self.connector.is_some())
+            .field("resolver", &self.resolver.is_some())
+            .field("in_process_local", &self.in_process_local)
             .field("http_proxy", &self.http_proxy.is_some())
             .field("tls_roots", &self.tls_roots)
             .finish_non_exhaustive()
@@ -252,6 +263,30 @@ macro_rules! transfer_setters {
                 self
             }
 
+            /// Resolve the host of every `http://` and `https://`
+            /// connection through `resolver` instead of the system
+            /// resolver: the repository, each redirect target, the proxy
+            /// and bundle or pack downloads. The connection goes to
+            /// the returned addresses only, so a caller that validated
+            /// an address can pin it; TLS still checks the certificate
+            /// against the host name of the URL. See [`Resolver`].
+            #[must_use]
+            pub fn resolver(mut self, resolver: $crate::Resolver) -> Self {
+                self.transfer.resolver = Some(resolver);
+                self
+            }
+
+            /// Serve fetches, clones and `ls_remote` of a local path or
+            /// `file://` URL in this process instead of running
+            /// `git-upload-pack`: no child process is started for them.
+            /// `--upload-pack` style settings (`remote.<name>.uploadpack`)
+            /// are not used then. Pushes still run `git-receive-pack`.
+            #[must_use]
+            pub fn in_process_local(mut self, on: bool) -> Self {
+                self.transfer.in_process_local = on;
+                self
+            }
+
             /// The HTTP proxy for `http://` and `https://` remotes
             /// (`http.proxy` syntax: `[protocol://][user[:password]@]host[:port]`).
             /// With it set neither the proxy variables (`http_proxy`,
@@ -304,6 +339,7 @@ transfer_setters!(FetchOptions);
 
 mod clone;
 mod legacy;
+mod local;
 mod ls_remote;
 mod pull;
 mod push_extra;
@@ -1253,7 +1289,11 @@ impl Repository {
 
     /// The repository as `rgit_fetch` reads and writes it, with
     /// configuration `config` and messages to `sink`.
-    fn local_repo(&self, config: ConfigSet, sink: Sink) -> Result<rgit_fetch::LocalRepo> {
+    pub(crate) fn local_repo(
+        &self,
+        config: ConfigSet,
+        sink: Sink,
+    ) -> Result<rgit_fetch::LocalRepo> {
         let mut repo =
             rgit_fetch::LocalRepo::open(&self.setup, config, self.repo.object_dirs_env(), sink)
                 .map_err(fetch_error)?;
@@ -1336,6 +1376,8 @@ impl Repository {
         let (net_env, net_config) = transfer.net(&self.env, &config);
         let connect = rgit_fetch::ConnectSettings {
             connector: transfer.connector.clone(),
+            local_connector: transfer.local_connector(&self.env),
+            resolver: transfer.resolver.clone(),
             env: &net_env,
             config: &net_config,
             base_env: Vec::new(),
@@ -1546,6 +1588,7 @@ impl Repository {
             base_env: Vec::new(),
             sink: sink.clone(),
             credentials: Self::credential_source(transfer),
+            resolver: transfer.resolver.clone(),
         };
         let helper_ctx = rgit_transport::helper::HelperContext {
             remote: core_remote

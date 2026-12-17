@@ -2,7 +2,11 @@
 //! `Repository::grep` (#728) against the reference `git grep`: the
 //! result is rendered in git's output format and compared byte for byte.
 
-use rgit::{Cancel, Error, GrepOptions, GrepSource, OpenOptions, PatternSyntax, Repository};
+use std::time::Duration;
+
+use rgit::{
+    Cancel, Error, GrepOptions, GrepSource, GrepStop, OpenOptions, PatternSyntax, Repository,
+};
 use rgit_difftest::Fixture;
 
 fn open(fx: &Fixture) -> Repository {
@@ -476,4 +480,108 @@ fn submodules_are_searched_on_request() {
     );
     let err = repo.grep(p().untracked(true)).unwrap_err();
     assert!(err.to_string().contains("--recurse-submodules"), "{err}");
+}
+
+/// (path, matches) of every file of a search.
+fn listing(repo: &Repository, opts: GrepOptions) -> Vec<(String, usize)> {
+    repo.grep(opts)
+        .expect("grep")
+        .map(|f| {
+            let f = f.expect("file");
+            (f.path().to_string(), f.match_count())
+        })
+        .collect()
+}
+
+fn base(source: GrepSource) -> GrepOptions {
+    GrepOptions::new()
+        .pattern("foo")
+        .source(source)
+        .untracked(false)
+}
+
+#[test]
+fn caps_and_resume_page_through_the_same_files() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    type Page = fn(GrepOptions) -> GrepOptions;
+    let pages: [(&str, Page); 3] = [
+        ("max_files", |o| o.max_files(1)),
+        ("max_matches", |o| o.max_matches(1)),
+        ("max_bytes", |o| o.max_bytes(1)),
+    ];
+    for source in [
+        GrepSource::WorkTree,
+        GrepSource::Index,
+        GrepSource::Tree("HEAD".into()),
+    ] {
+        let full = listing(&repo, base(source.clone()));
+        assert!(full.len() >= 3, "{source:?}: {full:?}");
+        for (name, apply) in pages {
+            let mut got = Vec::new();
+            let mut cursor: Option<String> = None;
+            let mut rounds = 0;
+            loop {
+                rounds += 1;
+                assert!(rounds < 50, "{name}: no progress");
+                let mut opts = apply(base(source.clone()));
+                if let Some(c) = &cursor {
+                    opts = opts.resume_after(c);
+                }
+                let mut it = repo.grep(opts).expect("grep");
+                let mut page = Vec::new();
+                for f in it.by_ref() {
+                    let f = f.expect("file");
+                    page.push((f.path().to_string(), f.match_count()));
+                }
+                got.extend(page);
+                match it.stopped() {
+                    Some(_) => cursor = Some(it.cursor().expect("cursor").to_string()),
+                    None => break,
+                }
+            }
+            assert_eq!(got, full, "{source:?} {name}");
+        }
+    }
+}
+
+#[test]
+fn stop_reasons_and_cursor() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let full = listing(&repo, base(GrepSource::Index));
+
+    let mut it = repo.grep(base(GrepSource::Index).max_files(2)).unwrap();
+    assert_eq!(it.by_ref().count(), 2);
+    assert_eq!(it.stopped(), Some(GrepStop::MaxFiles));
+    assert!(it.cursor().is_some());
+
+    let mut it = repo
+        .grep(base(GrepSource::Index).time_budget(Duration::ZERO))
+        .unwrap();
+    assert_eq!(it.by_ref().count(), 0);
+    assert_eq!(it.stopped(), Some(GrepStop::TimeBudget));
+    assert!(it.cursor().is_none());
+
+    // Without a cap the search ends complete, with the last path as cursor.
+    let mut it = repo.grep(base(GrepSource::Index)).unwrap();
+    assert_eq!(it.by_ref().count(), full.len());
+    assert_eq!(it.stopped(), None);
+
+    // A cursor past everything finds nothing and does not stop early.
+    let mut it = repo
+        .grep(base(GrepSource::Index).resume_after("zzz"))
+        .unwrap();
+    assert_eq!(it.by_ref().count(), 0);
+    assert_eq!(it.stopped(), None);
+
+    // The start path restricts the search.
+    let src = listing(&repo, base(GrepSource::Index).path("src"));
+    assert!(src.iter().all(|(p, _)| p.starts_with("src/")) && !src.is_empty());
 }

@@ -28,7 +28,7 @@ pub enum ObjectKind {
 }
 
 impl ObjectKind {
-    fn from_raw(kind: RawKind) -> ObjectKind {
+    pub(crate) fn from_raw(kind: RawKind) -> ObjectKind {
         match kind {
             RawKind::Commit => ObjectKind::Commit,
             RawKind::Tree => ObjectKind::Tree,
@@ -401,6 +401,20 @@ pub struct Tag {
     pub message: BString,
 }
 
+/// The tag `id` with the content `data`.
+pub(crate) fn tag_from_data(hash: rgit_hash::HashKind, id: &ObjectId, data: &[u8]) -> Result<Tag> {
+    let bad = |_| Error::corrupt_message(messages::bad_tag(id));
+    let tag = rgit_object::Tag::parse(hash, data).map_err(bad)?;
+    Ok(Tag {
+        id: *id,
+        target: tag.object().map_err(bad)?,
+        target_kind: ObjectKind::from_raw(tag.target_kind().map_err(bad)?),
+        name: tag.name().unwrap_or_default().into(),
+        tagger: tag.tagger().map(|t| Signature::parse(Some(t))),
+        message: tag.message().into(),
+    })
+}
+
 impl Repository {
     /// Object `id` of any type, with its content.
     ///
@@ -535,16 +549,7 @@ impl Repository {
     /// [`Error::Corrupt`] if it is not a tag or cannot be read or parsed.
     pub fn find_tag(&self, id: &ObjectId) -> Result<Tag> {
         let data = self.read_kind(id, RawKind::Tag)?;
-        let bad = |_| Error::corrupt_message(messages::bad_tag(id));
-        let tag = rgit_object::Tag::parse(self.object_format(), &data).map_err(bad)?;
-        Ok(Tag {
-            id: *id,
-            target: tag.object().map_err(bad)?,
-            target_kind: ObjectKind::from_raw(tag.target_kind().map_err(bad)?),
-            name: tag.name().unwrap_or_default().into(),
-            tagger: tag.tagger().map(|t| Signature::parse(Some(t))),
-            message: tag.message().into(),
-        })
+        tag_from_data(self.object_format(), id, &data)
     }
 
     /// Whether object `id` is in the repository (`git cat-file -e`).

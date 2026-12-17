@@ -204,7 +204,7 @@ pub struct SignedPayload {
 }
 
 impl SignedPayload {
-    fn new(signed: (Vec<u8>, Vec<u8>)) -> SignedPayload {
+    pub(crate) fn new(signed: (Vec<u8>, Vec<u8>)) -> SignedPayload {
         let (payload, signature) = signed;
         SignedPayload {
             format: SignatureFormat::detect(&signature),

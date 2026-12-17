@@ -58,6 +58,11 @@ pub struct RefUpdate {
     /// name rules (`git symbolic-ref` writes any name it is given and checks
     /// the target itself).
     pub skip_name_check: bool,
+    /// Library extension, off for everything that must behave like git:
+    /// a `no_deref` update of `HEAD` re-points it in this transaction, so
+    /// deleting or updating the branch `HEAD` pointed to does not add
+    /// `HEAD` a second time (git rejects that with "multiple updates").
+    pub head_moves_with_branch: bool,
 }
 
 impl RefUpdate {
@@ -70,6 +75,7 @@ impl RefUpdate {
             message: String::new(),
             create_reflog: false,
             skip_name_check: false,
+            head_moves_with_branch: false,
         }
     }
 
@@ -154,6 +160,12 @@ impl RefUpdate {
     /// Sets `create_reflog`.
     pub fn create_reflog(mut self, yes: bool) -> Self {
         self.create_reflog = yes;
+        self
+    }
+
+    /// Sets `head_moves_with_branch` (see the field).
+    pub fn head_moves_with_branch(mut self, yes: bool) -> Self {
+        self.head_moves_with_branch = yes;
         self
     }
 

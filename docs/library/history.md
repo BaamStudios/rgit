@@ -84,6 +84,38 @@ commit again for entries that reached it late, which git's per-path walks
 do not need. A directory that is not in the commit is
 `Error::PathNotFound`.
 
+`LastCommitOptions::names(["README.md", "src"])` restricts the answer to
+the entries with these names (names that are not in the directory are
+left out). The result has only these entries, in tree order, and the walk
+ends as soon as all of them have their commit.
+
+## The objects of a commit range and LFS pointers
+
+`Repository::rev_list_objects(&[new], &[old])` lists what `git rev-list
+--objects new ^old` lists: the commits of the range and the trees and
+blobs they bring, each once, with the path where it was first met. It is
+an iterator that reads trees as it goes. `Repository::lfs_pointers` gives
+the blobs among them that are LFS pointer files (at most 1 KiB, the
+`version https://git-lfs.github.com/spec/v1` line, `oid sha256:` and
+`size`) with their path, blob id, the id of the large file and its size.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let old = repo.rev_parse("origin/main")?;
+    let new = repo.rev_parse("HEAD")?;
+    for object in repo.rev_list_objects(&[new], &[old])? {
+        let object = object?;
+        println!("{} {:?} {}", object.id, object.kind, object.path);
+    }
+    for pointer in repo.lfs_pointers(&[new], &[old])? {
+        let pointer = pointer?;
+        println!("{} {} {}", pointer.path, pointer.oid, pointer.size);
+    }
+    Ok(())
+}
+```
+
 ## Searching messages and people
 
 `grep`, `author` and `committer` select commits by text (`--grep`,

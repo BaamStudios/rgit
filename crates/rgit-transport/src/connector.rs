@@ -27,6 +27,7 @@
 //! ```
 
 use std::io::{self, Read, Write};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bstr::ByteSlice;
@@ -118,6 +119,39 @@ where
 impl std::fmt::Debug for dyn Connector + '_ {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("dyn Connector")
+    }
+}
+
+/// A host-supplied name resolver for HTTP(S) connections.
+///
+/// Every TCP connection the HTTP transport opens (the repository, every
+/// redirect target, the proxy) first asks the resolver for the addresses
+/// of `host` and `port` and connects to those only, so a caller that
+/// validated an address can pin it. TLS stays on top: the server name and
+/// the certificate are checked against the host of the URL. An error is
+/// reported as a host that could not be resolved.
+#[derive(Clone)]
+pub struct Resolver(Arc<ResolveFn>);
+
+type ResolveFn = dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync;
+
+impl Resolver {
+    /// A resolver from a closure `Fn(host, port) -> addresses`.
+    pub fn new(
+        f: impl Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync + 'static,
+    ) -> Resolver {
+        Resolver(Arc::new(f))
+    }
+
+    /// The addresses to connect to for `host` and `port`.
+    pub fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        (self.0)(host, port)
+    }
+}
+
+impl std::fmt::Debug for Resolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Resolver")
     }
 }
 
@@ -232,6 +266,39 @@ pub(crate) fn connect(
         .connect(&request)
         .map_err(|source| Error::Connect {
             message: messages::connector_failed(&request.host, &source.to_string()),
+            source,
+        })?;
+    Ok(Box::new(ConnectorConnection {
+        reader: streams.reader,
+        writer: Output(Some(streams.writer)),
+    }))
+}
+
+/// Ask `connector` to serve the local repository at `path` (a path or a
+/// `file://` URL) for `options`: the request has an empty host.
+pub(crate) fn connect_local(
+    connector: &Arc<dyn Connector>,
+    path: &bstr::BStr,
+    options: &crate::ConnectOptions,
+) -> Result<Box<dyn Connection>> {
+    let request = ConnectRequest {
+        host: String::new(),
+        user: None,
+        port: None,
+        path: path.to_str_lossy().into_owned(),
+        service: options.service,
+        program: options.program().to_owned(),
+        protocol_version: match options.protocol_version {
+            ProtocolVersion::V0 => 0,
+            ProtocolVersion::V1 => 1,
+            ProtocolVersion::V2 => 2,
+        },
+        git_protocol: options.git_protocol(),
+    };
+    let streams = connector
+        .connect(&request)
+        .map_err(|source| Error::Connect {
+            message: messages::connector_failed(&request.path, &source.to_string()),
             source,
         })?;
     Ok(Box::new(ConnectorConnection {

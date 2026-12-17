@@ -85,9 +85,11 @@ use rgit_server::receive_pack as rp;
 use rgit_server::upload_pack as up;
 
 pub use rgit_server::receive_pack::{
-    AcceptAll, HookContext, HookUpdate, HookVerdict, ReceiveHooks,
+    AcceptAll, HookContext, HookUpdate, HookVerdict, ProcReceiveOk, ProcReceiveOutcome,
+    ReceiveHooks,
 };
 
+pub use crate::quarantine::{NewObject, NewObjects, QuarantineView};
 use crate::{Cancel, Error, Repository, Result};
 
 /// The wire protocol version a client asked for.

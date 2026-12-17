@@ -119,6 +119,7 @@ references change through the `RefStore`'s transactions, which lock them.
 |---|---|---|
 | `pre_receive(ctx, &[HookUpdate]) -> HookVerdict` | `pre-receive` | all updates; the new objects are readable through `ctx.objects` (still in quarantine); refusing refuses the push and removes the quarantine |
 | `update(ctx, &HookUpdate) -> HookVerdict` | `update` | one reference; refusing refuses it (and all of them with `--atomic`) |
+| `has_proc_receive() -> bool`, `proc_receive(ctx, &[HookUpdate]) -> Vec<ProcReceiveOutcome>` | `proc-receive` | commands on references matching `receive.procReceiveRefs`, after `pre-receive`; the objects are already in the repository (readable through `ctx.objects`); one outcome per command: `Ok(ProcReceiveOk)` (optionally with a rewritten ref name, old/new id, forced update, as `option` lines of report-status-v2), `Ng(reason)` or `FallThrough` |
 | `post_receive(ctx, &[HookUpdate])` | `post-receive` | the references that changed |
 | `post_update(ctx, &[String])` | `post-update` | their names |
 
@@ -126,7 +127,7 @@ references change through the `RefStore`'s transactions, which lock them.
 `ctx.push_options` holds the `git push -o` options. The command line's backend
 keeps running the scripts of `hooks/` and the configured hooks.
 
-Not in the library backend: `proc-receive`, `receive.denyCurrentBranch =
+Not in the library backend: `receive.denyCurrentBranch =
 updateInstead` (the push is refused), push certificates, and the maintenance
 after a push (`receive.autogc`, `receive.updateServerInfo`: the embedding
 program runs it when it likes). A non-bare repository refuses pushes to its
@@ -178,6 +179,20 @@ pub fn receive_pack<R: Read, W: Write + Send>(
   request), `Io`, `Config`, `Cancelled`. A push the server rejects
   (`ng`, `unpack failed`) is reported to the client and is `Ok` for the
   call.
+
+### The objects of a push in quarantine
+
+A callback that judges the new commits before they are stored builds a
+`rgit::serve::QuarantineView::new(&repo, ctx)` from the `HookContext` it
+gets (in `pre_receive` and `update`; the repository is the one the push
+goes to). The view reads through the quarantine: `commit` and `tag`
+(parsed, with author, committer or tagger), `commit_signature` and
+`tag_signature` (signature and signed payload), `is_ancestor`,
+`merge_base` and `merge_bases` (force-push detection; the generation
+numbers of the commit-graph cut the walk, the new commits are read from
+the quarantine), `new_objects` (what the push brought, with types),
+`rev_list_objects` and `lfs_pointers` (the objects of a range, see the
+history guide). The `ReceiveHooks` signatures are not changed by it.
 
 ### Concurrency and cancellation
 

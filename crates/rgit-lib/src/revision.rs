@@ -75,7 +75,23 @@ impl Repository {
     /// expressions (`HEAD:src/lib.rs`, `:README`) count from the top of
     /// the work tree: the library has no current directory.
     pub(crate) fn with_resolver<T>(&self, f: impl FnOnce(&Resolver<'_>) -> T) -> T {
-        let objects = self.objects();
+        self.with_resolver_on(&self.odb, f)
+    }
+
+    /// [`Repository::with_resolver`] reading objects from `odb` (the
+    /// object database of a push in quarantine) instead of the handle's
+    /// own; references, configuration and the commit-graph are the
+    /// handle's.
+    pub(crate) fn with_resolver_on<T>(
+        &self,
+        odb: &ObjectDatabase,
+        f: impl FnOnce(&Resolver<'_>) -> T,
+    ) -> T {
+        let objects = Objects::new(
+            odb,
+            self.repo.history(),
+            self.setup.common_dir.join("objects"),
+        );
         let refs = Refs::with_store(self.refs.clone(), &self.setup);
         let config = Config(&self.config);
         let index = IndexFile {

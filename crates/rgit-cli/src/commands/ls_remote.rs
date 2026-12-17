@@ -186,6 +186,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let settings = Settings {
+        resolver: None,
         env: &env,
         config: &config,
         ip: IpVersion::Any,
@@ -208,6 +209,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         upload_pack: upload_pack.borrow().clone(),
         server_options: server_options.borrow().clone(),
         connector: None,
+        local_connector: None,
     };
     let refs = rgit_porcelain::ls_remote::list(&url, &remote, &query, &settings, &helper_ctx)?;
     if dest.is_none() && !quiet.get() {

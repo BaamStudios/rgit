@@ -101,6 +101,10 @@ pub struct Settings<'a> {
     ///
     /// [`CredentialSource::Helpers`]: credential::CredentialSource::Helpers
     pub credentials: credential::CredentialSource,
+    /// Resolves the host of every HTTP(S) connection, redirects and
+    /// proxies included ([`connector::Resolver`]); `None`: the system
+    /// resolver.
+    pub resolver: Option<connector::Resolver>,
 }
 
 /// Choose the transport of this crate for `url`: local paths and

@@ -467,3 +467,185 @@ fn large_blobs_are_streamed_with_the_same_bytes() {
         assert_eq!(lib, e.cli(&[&format!("--format={name}"), "HEAD"]), "{name}");
     }
 }
+
+/// The content of `path` in a tar or zip archive, read by `tar` or
+/// Python's `zipfile` (they check the sizes in the headers).
+fn extract(archive: &[u8], zip: bool, path: &str) -> Vec<u8> {
+    use std::process::Stdio;
+    let mut cmd = if zip {
+        let mut c = Command::new("python3");
+        c.args([
+            "-I",
+            "-c",
+            "import sys,zipfile,io; z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); \
+             assert z.testzip() is None; sys.stdout.buffer.write(z.read(sys.argv[1]))",
+            path,
+        ]);
+        c
+    } else {
+        let mut c = Command::new("tar");
+        c.args(["-xOf", "-", path]);
+        c
+    };
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("extract tool");
+    let mut stdin = child.stdin.take().unwrap();
+    let data = archive.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&data));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().ok();
+    assert!(
+        out.status.success(),
+        "extract {path}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+#[test]
+fn a_content_filter_replaces_the_blob_in_tar_tar_gz_and_zip() {
+    let Some(e) = env() else { return };
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = std::sync::Arc::clone(&seen);
+    let filter: rgit::ArchiveFilter = std::sync::Arc::new(move |path, blob| {
+        log.lock().unwrap().push(path.to_string());
+        Ok(match path.to_string().as_str() {
+            // Longer than the blob, so a header that kept the old size
+            // would cut it.
+            "README.md" => Some(b"# a much longer replacement of the pointer\n".repeat(50)),
+            "data.bin" => Some(Vec::new()),
+            "run.sh" => {
+                assert_eq!(blob, b"#!/bin/sh\necho hi\n");
+                None
+            }
+            _ => None,
+        })
+    });
+    let long = b"# a much longer replacement of the pointer\n".repeat(50);
+    for (format, zip) in [
+        (ArchiveFormat::Tar, false),
+        (ArchiveFormat::TarGz { level: 6 }, false),
+        (ArchiveFormat::Zip { level: 6 }, true),
+    ] {
+        let plain = e.lib(&e.commit, &ArchiveOptions::new(format));
+        let out = e.lib(
+            &e.commit,
+            &ArchiveOptions::new(format)
+                .prefix("p/")
+                .content_filter(std::sync::Arc::clone(&filter)),
+        );
+        let out = if matches!(format, ArchiveFormat::TarGz { .. }) {
+            gunzip(&out)
+        } else {
+            out
+        };
+        assert_ne!(plain, out);
+        assert_eq!(extract(&out, zip, "p/README.md"), long, "{format:?}");
+        assert_eq!(extract(&out, zip, "p/data.bin"), b"", "{format:?}");
+        assert_eq!(extract(&out, zip, "p/src/lib.rs"), b"pub fn f() {}\n");
+        assert_eq!(extract(&out, zip, "p/run.sh"), b"#!/bin/sh\necho hi\n");
+    }
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|p| p == "src/main.rs"));
+    // Not the symlink, not what export-ignore leaves out.
+    assert!(!seen.iter().any(|p| p == "link-to-readme"));
+    assert!(
+        !seen
+            .iter()
+            .any(|p| p == "ignored.txt" || p.starts_with("docs/private"))
+    );
+}
+
+#[test]
+fn a_filter_that_returns_none_changes_nothing_and_an_error_stops_the_archive() {
+    let Some(e) = env() else { return };
+    let none: rgit::ArchiveFilter = std::sync::Arc::new(|_, _| Ok(None));
+    for format in [ArchiveFormat::Tar, ArchiveFormat::Zip { level: 6 }] {
+        assert_eq!(
+            e.lib(
+                &e.commit,
+                &ArchiveOptions::new(format).content_filter(none.clone())
+            ),
+            e.lib(&e.commit, &ArchiveOptions::new(format)),
+        );
+    }
+    let failing: rgit::ArchiveFilter = std::sync::Arc::new(|path, _| {
+        if path == "src/lib.rs" {
+            Err(Error::InvalidArgument {
+                argument: path.to_string(),
+                message: "no lfs object".to_owned(),
+            })
+        } else {
+            Ok(None)
+        }
+    });
+    let mut out = Vec::new();
+    let err = e
+        .repo
+        .archive(
+            &e.commit,
+            &ArchiveOptions::new(ArchiveFormat::Tar).content_filter(failing),
+            &mut out,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidArgument { message, .. } if message == "no lfs object"),
+        "{err:?}"
+    );
+}
+
+/// What git does with `filter.<name>.smudge` and `text eol=crlf` in an
+/// archive, against the library (conversions of the attributes) and the
+/// command line.
+#[test]
+fn smudge_and_eol_conversion_against_git() {
+    let fx = Fixture::new();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .git(["init", "-q", "-b", "main"])
+        .git(["config", "filter.x.smudge", "sed s/hello/HELLO/"])
+        .git(["config", "filter.x.clean", "cat"])
+        .write(".gitattributes", "*.f filter=x\n*.t text eol=crlf\n")
+        .write("a.f", "hello\n")
+        .write("b.t", "l1\nl2\n")
+        .git(["add", "-A"])
+        .tick()
+        .git(["commit", "-q", "-m", "c"]);
+    let repo = OpenOptions::isolated()
+        .env_var("TZ", "UTC")
+        .open(fx.work_dir())
+        .unwrap();
+    let head = repo.rev_parse("HEAD").unwrap();
+    let mut lib = Vec::new();
+    repo.archive(&head, &ArchiveOptions::new(ArchiveFormat::Tar), &mut lib)
+        .unwrap();
+    let git = fx.git_stdout(["archive", "--format=tar", "HEAD"]);
+    // Git converts the line endings; the library does the same.
+    assert_eq!(extract(&git, false, "b.t"), b"l1\r\nl2\r\n");
+    assert_eq!(extract(&lib, false, "b.t"), b"l1\r\nl2\r\n");
+    // Git runs the smudge driver, the library never starts one.
+    assert_eq!(extract(&git, false, "a.f"), b"HELLO\n");
+    assert_eq!(extract(&lib, false, "a.f"), b"hello\n");
+    // A content filter takes its place.
+    let filter: rgit::ArchiveFilter = std::sync::Arc::new(|_, blob| {
+        Ok(Some(
+            String::from_utf8_lossy(blob).to_uppercase().into_bytes(),
+        ))
+    });
+    let mut filtered = Vec::new();
+    repo.archive(
+        &head,
+        &ArchiveOptions::new(ArchiveFormat::Tar).content_filter(filter),
+        &mut filtered,
+    )
+    .unwrap();
+    assert_eq!(extract(&filtered, false, "a.f"), b"HELLO\n");
+    // The conversion of the attributes still applies to its result.
+    assert_eq!(extract(&filtered, false, "b.t"), b"L1\r\nL2\r\n");
+}

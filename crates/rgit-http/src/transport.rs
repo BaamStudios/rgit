@@ -38,6 +38,7 @@ pub fn transport_for(
     let parsed = Url::parse(url).map_err(other)?;
     let mut opts = HttpOptions::load(settings.config, &parsed, settings.env).map_err(other)?;
     apply_remote_proxy(&mut opts, settings.config, url, settings.env);
+    opts.resolver = settings.resolver.clone();
     for w in &opts.warnings {
         settings.sink.warning(w);
     }
@@ -75,6 +76,7 @@ pub(crate) fn session_for(
     let parsed = Url::parse(url)?;
     let mut opts = HttpOptions::load(settings.config, &parsed, settings.env)?;
     apply_remote_proxy(&mut opts, settings.config, url, settings.env);
+    opts.resolver = settings.resolver.clone();
     for w in &opts.warnings {
         settings.sink.warning(w);
     }
@@ -88,7 +90,8 @@ pub(crate) fn session_for(
 /// URI), with the `http.*` settings and credential helpers of `settings`.
 pub fn download(url: &str, settings: &rgit_transport::Settings<'_>) -> TResult<Vec<u8>> {
     let parsed = Url::parse(url).map_err(other)?;
-    let opts = HttpOptions::load(settings.config, &parsed, settings.env).map_err(other)?;
+    let mut opts = HttpOptions::load(settings.config, &parsed, settings.env).map_err(other)?;
+    opts.resolver = settings.resolver.clone();
     let credentials = ProviderAdapter::new(settings);
     let mut session = SmartHttp::new(url, opts)
         .map_err(other)?
@@ -105,7 +108,8 @@ pub fn download_stream(
     settings: &rgit_transport::Settings<'_>,
 ) -> crate::Result<crate::RpcResponse> {
     let parsed = Url::parse(url)?;
-    let opts = HttpOptions::load(settings.config, &parsed, settings.env)?;
+    let mut opts = HttpOptions::load(settings.config, &parsed, settings.env)?;
+    opts.resolver = settings.resolver.clone();
     let credentials = ProviderAdapter::new(settings);
     let mut session = SmartHttp::new(url, opts)?.with_credentials(credentials);
     session.set_diagnostics(diagnostics_to(&settings.sink));

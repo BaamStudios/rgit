@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use bstr::{BStr, BString, ByteSlice};
 use rgit_hash::ObjectId;
@@ -48,6 +49,21 @@ pub enum GrepSource {
     /// Paths are relative to it; attributes do not apply and `.gitignore`
     /// files only with [`GrepOptions::exclude_standard`].
     Directory(PathBuf),
+}
+
+/// Why a [`Repository::grep`] ended before every file was searched
+/// ([`GrepMatches::stopped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GrepStop {
+    /// [`GrepOptions::max_files`] files with matches were handed out.
+    MaxFiles,
+    /// [`GrepOptions::max_matches`] matching lines were found.
+    MaxMatches,
+    /// [`GrepOptions::max_bytes`] bytes of files were searched.
+    MaxBytes,
+    /// [`GrepOptions::time_budget`] was used up.
+    TimeBudget,
 }
 
 /// What to search for and where, for [`Repository::grep`].
@@ -99,6 +115,11 @@ pub struct GrepOptions {
     show_function: bool,
     function_context: bool,
     max_depth: Option<usize>,
+    max_files: Option<usize>,
+    max_matches: Option<usize>,
+    max_bytes: Option<u64>,
+    time_budget: Option<Duration>,
+    resume_after: Option<BString>,
 }
 
 impl GrepOptions {
@@ -252,6 +273,57 @@ impl GrepOptions {
     #[must_use]
     pub fn cancel(mut self, cancel: Cancel) -> GrepOptions {
         self.cancel = Some(cancel);
+        self
+    }
+
+    /// Stop after `n` files with matches were handed out. The iterator
+    /// then ends and [`GrepMatches::stopped`] says
+    /// [`GrepStop::MaxFiles`]; continue with
+    /// [`resume_after`](GrepOptions::resume_after).
+    #[must_use]
+    pub fn max_files(mut self, n: usize) -> GrepOptions {
+        self.max_files = Some(n);
+        self
+    }
+
+    /// Stop once `n` matching lines were found in the files handed out
+    /// (the file that reaches `n` is handed out whole; this counts the
+    /// lines [`GrepFile::match_count`] counts, so
+    /// [`max_count`](GrepOptions::max_count) applies first).
+    /// [`GrepMatches::stopped`] then says [`GrepStop::MaxMatches`].
+    #[must_use]
+    pub fn max_matches(mut self, n: usize) -> GrepOptions {
+        self.max_matches = Some(n);
+        self
+    }
+
+    /// Stop once files of `n` bytes in all were read and searched (the
+    /// file that crosses `n` is searched whole, as are the files with no
+    /// match). [`GrepMatches::stopped`] then says [`GrepStop::MaxBytes`].
+    #[must_use]
+    pub fn max_bytes(mut self, n: u64) -> GrepOptions {
+        self.max_bytes = Some(n);
+        self
+    }
+
+    /// Stop between two files once `budget` has passed since
+    /// [`Repository::grep`] was called ([`GrepStop::TimeBudget`]). A file
+    /// that is being searched is searched to its end.
+    #[must_use]
+    pub fn time_budget(mut self, budget: Duration) -> GrepOptions {
+        self.time_budget = Some(budget);
+        self
+    }
+
+    /// Continue a search that stopped early: skip every file whose path
+    /// (below the searched top, as [`GrepFile::path`] shows it) sorts at
+    /// or before `cursor`, in byte order. Pass the [`GrepMatches::cursor`]
+    /// of the search that stopped, with the same options otherwise. Files
+    /// come in path order, so the continuation has exactly the files the
+    /// stopped search did not reach.
+    #[must_use]
+    pub fn resume_after(mut self, cursor: impl AsRef<[u8]>) -> GrepOptions {
+        self.resume_after = Some(cursor.as_ref().into());
         self
     }
 
@@ -532,6 +604,58 @@ pub struct GrepMatches<'r> {
     /// first.
     held: Option<(Vec<u8>, Vec<u8>)>,
     cancel: Option<Cancel>,
+    limits: Limits,
+}
+
+/// The caps of a search, what it has used and where it stopped.
+struct Limits {
+    max_files: Option<usize>,
+    max_matches: Option<usize>,
+    max_bytes: Option<u64>,
+    time_budget: Option<Duration>,
+    started: Instant,
+    after: Option<Vec<u8>>,
+    files: usize,
+    matches: usize,
+    bytes: u64,
+    cursor: Option<Vec<u8>>,
+    stopped: Option<GrepStop>,
+}
+
+impl Limits {
+    fn new(options: &GrepOptions) -> Limits {
+        Limits {
+            max_files: options.max_files,
+            max_matches: options.max_matches,
+            max_bytes: options.max_bytes,
+            time_budget: options.time_budget,
+            started: Instant::now(),
+            after: options.resume_after.as_ref().map(|c| c.to_vec()),
+            files: 0,
+            matches: 0,
+            bytes: 0,
+            cursor: options.resume_after.as_ref().map(|c| c.to_vec()),
+            stopped: None,
+        }
+    }
+
+    /// Whether a cap is reached, before the next file is read.
+    fn reached(&self) -> Option<GrepStop> {
+        if self.max_files.is_some_and(|n| self.files >= n) {
+            Some(GrepStop::MaxFiles)
+        } else if self.max_matches.is_some_and(|n| self.matches >= n) {
+            Some(GrepStop::MaxMatches)
+        } else if self.max_bytes.is_some_and(|n| self.bytes >= n) {
+            Some(GrepStop::MaxBytes)
+        } else if self
+            .time_budget
+            .is_some_and(|b| self.started.elapsed() >= b)
+        {
+            Some(GrepStop::TimeBudget)
+        } else {
+            None
+        }
+    }
 }
 
 impl std::fmt::Debug for GrepMatches<'_> {
@@ -595,6 +719,7 @@ impl Repository {
     /// [`Error::Config`] for a driver pattern that does not compile,
     /// [`Error::Cancelled`].
     pub fn grep(&self, options: GrepOptions) -> Result<GrepMatches<'_>> {
+        let limits = Limits::new(&options);
         let (expr, patterns) = rgit_porcelain::grep::pattern::parse(&options.tokens)
             .map_err(|message| invalid(String::new(), message))?;
         let syntax = match options.syntax {
@@ -732,6 +857,7 @@ impl Repository {
             untracked: None,
             held: None,
             cancel: options.cancel,
+            limits,
         };
         let walk = match walk {
             Walk::Files { root, .. } => {
@@ -846,7 +972,8 @@ impl Repository {
 impl GrepMatches<'_> {
     /// Whether `path` (below the searched top) is to be searched.
     fn wanted(&self, path: &[u8]) -> bool {
-        self.pathspec.match_path(path).is_some()
+        self.limits.after.as_deref().is_none_or(|a| path > a)
+            && self.pathspec.match_path(path).is_some()
             && self.max_depth.is_none_or(|d| {
                 within_depth(&self.pathspec, path, i32::try_from(d).unwrap_or(i32::MAX))
             })
@@ -933,8 +1060,10 @@ impl GrepMatches<'_> {
             let odb = &repo.odb;
             let pathspec = &self.pathspec;
             let max_depth = self.max_depth;
+            let after = self.limits.after.as_deref();
             let wanted = |p: &[u8]| {
-                pathspec.match_path(p).is_some()
+                after.is_none_or(|a| p > a)
+                    && pathspec.match_path(p).is_some()
                     && max_depth.is_none_or(|d| {
                         within_depth(pathspec, p, i32::try_from(d).unwrap_or(i32::MAX))
                     })
@@ -1219,6 +1348,11 @@ impl Iterator for GrepMatches<'_> {
                     return Some(Err(e.into()));
                 }
             }
+            if let Some(why) = self.limits.reached() {
+                self.limits.stopped = Some(why);
+                self.stop();
+                return None;
+            }
             let (path, data) = match self.next_file()? {
                 Ok(file) => file,
                 Err(e) => {
@@ -1226,8 +1360,14 @@ impl Iterator for GrepMatches<'_> {
                     return Some(Err(e));
                 }
             };
+            self.limits.bytes += data.len() as u64;
+            self.limits.cursor = Some(path.clone());
             match self.search(path, data) {
-                Ok(Some(file)) => return Some(Ok(file)),
+                Ok(Some(file)) => {
+                    self.limits.files += 1;
+                    self.limits.matches += file.match_count();
+                    return Some(Ok(file));
+                }
                 Ok(None) => {}
                 Err(e) => {
                     self.stop();
@@ -1235,6 +1375,27 @@ impl Iterator for GrepMatches<'_> {
                 }
             }
         }
+    }
+}
+
+impl GrepMatches<'_> {
+    /// Why the search ended before every file was looked at: `None` while
+    /// it runs and when it went through all files. Set by the call of
+    /// `next` that returned `None`; the search may still have found
+    /// nothing more if it stopped on the last files.
+    #[must_use]
+    pub fn stopped(&self) -> Option<GrepStop> {
+        self.limits.stopped
+    }
+
+    /// The cursor to continue from: the path of the last file that was
+    /// read and searched (whether it had matches or not), or the
+    /// [`resume_after`](GrepOptions::resume_after) cursor when no file was
+    /// searched yet. Opaque to callers; pass it to
+    /// [`GrepOptions::resume_after`].
+    #[must_use]
+    pub fn cursor(&self) -> Option<&BStr> {
+        self.limits.cursor.as_deref().map(<[u8]>::as_bstr)
     }
 }
 
