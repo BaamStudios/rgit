@@ -34,3 +34,9 @@ fn forge_primitive_types_are_send() {
     send::<rgit::Streams>();
     send::<std::sync::Arc<dyn rgit::Connector>>();
 }
+
+#[test]
+fn proc_receive_types_are_send() {
+    send::<rgit::serve::ProcReceiveOutcome>();
+    send::<rgit::serve::ProcReceiveOk>();
+}

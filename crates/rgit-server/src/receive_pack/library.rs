@@ -11,13 +11,16 @@
 //! directory and its own object database over it, and references change
 //! only through the transactions of the [`RefStore`].
 //!
-//! What a library push does not do: `proc-receive`, `receive.denyCurrentBranch
+//! `proc-receive` (`receive.procReceiveRefs`) is answered by the
+//! [`ReceiveHooks::proc_receive`] callback.
+//!
+//! What a library push does not do: `receive.denyCurrentBranch
 //! =updateInstead` (the push is refused), push certificates, `receive.autogc`
 //! and `receive.updateServerInfo` (the embedding program runs maintenance when
 //! it likes; see [`Backend::after_push`]).
 
 use std::collections::HashSet;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use rgit_hash::{HashKind, ObjectId};
@@ -28,7 +31,7 @@ use rgit_refs::{NoHooks, RefHooks, RefStore};
 use super::ingest::{IngestEnv, ingest};
 use super::messages as m;
 use super::refs::{self, RefsView};
-use super::{Backend, HookCall, IngestOptions, RefChange, RefFailure, Sink};
+use super::{Backend, HookCall, IngestOptions, ProcReceive, RefChange, RefFailure, Sink};
 
 /// One reference a push changes, as the hooks see it. The null id stands
 /// for "does not exist": `old` of a creation, `new` of a deletion.
@@ -49,6 +52,72 @@ pub enum HookVerdict {
     Accept,
     /// Refuse (the hook explains why with [`HookContext::message`]).
     Refuse,
+}
+
+/// The answer of [`ReceiveHooks::proc_receive`] for one command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProcReceiveOutcome {
+    /// The command was handled (`ok`). The fields rewrite what the client
+    /// is told (`report-status-v2` `option` lines; a client without v2
+    /// only sees the plain `ok`).
+    Ok(ProcReceiveOk),
+    /// The command is refused (`ng <ref> <reason>`).
+    Ng(String),
+    /// The hook does not handle the command: it is applied directly, as
+    /// if the reference did not match `receive.procReceiveRefs`.
+    FallThrough,
+}
+
+/// What an accepted command of [`ProcReceiveOutcome::Ok`] reports.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProcReceiveOk {
+    /// The reference the hook actually changed, instead of the one named
+    /// by the client (`option refname`).
+    pub refname: Option<String>,
+    /// Its old value (`option old-oid`).
+    pub old: Option<ObjectId>,
+    /// Its new value (`option new-oid`).
+    pub new: Option<ObjectId>,
+    /// The update was not a fast-forward (`option forced-update`).
+    pub forced_update: bool,
+}
+
+impl ProcReceiveOk {
+    /// An `ok` that changes nothing in the report.
+    #[must_use]
+    pub fn new() -> ProcReceiveOk {
+        ProcReceiveOk::default()
+    }
+
+    /// Reports the reference `name` instead of the client's.
+    #[must_use]
+    pub fn refname(mut self, name: impl Into<String>) -> ProcReceiveOk {
+        self.refname = Some(name.into());
+        self
+    }
+
+    /// Reports `old` as the old value.
+    #[must_use]
+    pub fn old(mut self, old: ObjectId) -> ProcReceiveOk {
+        self.old = Some(old);
+        self
+    }
+
+    /// Reports `new` as the new value.
+    #[must_use]
+    pub fn new_oid(mut self, new: ObjectId) -> ProcReceiveOk {
+        self.new = Some(new);
+        self
+    }
+
+    /// Reports a forced update.
+    #[must_use]
+    pub fn forced(mut self) -> ProcReceiveOk {
+        self.forced_update = true;
+        self
+    }
 }
 
 /// What a hook can see and say.
@@ -89,6 +158,29 @@ pub trait ReceiveHooks: Sync {
     fn update(&self, ctx: &HookContext<'_>, update: &HookUpdate) -> HookVerdict {
         let _ = (ctx, update);
         HookVerdict::Accept
+    }
+
+    /// Whether [`ReceiveHooks::proc_receive`] is implemented. Without it
+    /// a push to a reference matching `receive.procReceiveRefs` is refused
+    /// as git does when it finds no `proc-receive` hook.
+    fn has_proc_receive(&self) -> bool {
+        false
+    }
+
+    /// `proc-receive`: the commands on references that match
+    /// `receive.procReceiveRefs`, after `pre-receive` accepted. The
+    /// objects are readable through `ctx.objects` (they were moved from
+    /// the quarantine into the repository by now); the references of the
+    /// commands are not touched. Return one outcome per command, in the
+    /// order given; a missing one counts as `proc-receive failed to report
+    /// status`. Implement [`ReceiveHooks::has_proc_receive`] as well.
+    fn proc_receive(
+        &self,
+        ctx: &HookContext<'_>,
+        commands: &[HookUpdate],
+    ) -> Vec<ProcReceiveOutcome> {
+        let _ = (ctx, commands);
+        Vec::new()
     }
 
     /// `post-receive`: the references that changed, after the transaction
@@ -430,6 +522,30 @@ impl Backend for LibraryBackend<'_> {
         }
     }
 
+    fn start_proc_receive<'b>(
+        &'b mut self,
+        _env: &[(String, String)],
+        sink: &'b dyn Sink,
+    ) -> Option<Box<dyn ProcReceive + 'b>> {
+        if !self.hooks.has_proc_receive() {
+            return None;
+        }
+        let hash = self.cfg.hash;
+        let hooks = self.hooks;
+        self.odb();
+        let odb = self.odb.as_ref().expect("opened above");
+        Some(Box::new(CallbackProc {
+            hash,
+            hooks,
+            odb,
+            sink,
+            written: Vec::new(),
+            reply: Vec::new(),
+            pos: 0,
+            stage: 0,
+        }))
+    }
+
     fn migrate_quarantine(&mut self) -> Result<(), String> {
         let Some(q) = self.quarantine.take() else {
             return Ok(());
@@ -471,5 +587,164 @@ impl Backend for LibraryBackend<'_> {
 
     fn after_push(&mut self, _auto_gc: bool, _update_server_info: bool, _sink: &dyn Sink) {
         self.remove_keep();
+    }
+}
+
+/// The `proc-receive` hook program's side of the pkt-line exchange,
+/// played by [`ReceiveHooks::proc_receive`]: what the server writes is
+/// collected, and once a stage is complete the next read produces the
+/// answer.
+struct CallbackProc<'b> {
+    hash: HashKind,
+    hooks: &'b dyn ReceiveHooks,
+    odb: &'b ObjectDatabase,
+    sink: &'b dyn Sink,
+    /// Everything the server wrote.
+    written: Vec<u8>,
+    /// The answer being read, and how far.
+    reply: Vec<u8>,
+    pos: usize,
+    /// 0: waiting for the version, 1: waiting for the commands.
+    stage: u8,
+}
+
+/// The groups of data packets (each ended by a flush) in `buf`; `None`
+/// for a malformed packet. The last group may be unfinished: only the
+/// complete ones are returned.
+fn pkt_groups(buf: &[u8]) -> Option<Vec<Vec<Vec<u8>>>> {
+    let mut groups = Vec::new();
+    let mut current = Vec::new();
+    let mut i = 0;
+    while i + 4 <= buf.len() {
+        let len = usize::from_str_radix(std::str::from_utf8(&buf[i..i + 4]).ok()?, 16).ok()?;
+        if len == 0 {
+            groups.push(std::mem::take(&mut current));
+            i += 4;
+            continue;
+        }
+        if len < 4 || i + len > buf.len() {
+            break;
+        }
+        current.push(buf[i + 4..i + len].to_vec());
+        i += len;
+    }
+    Some(groups)
+}
+
+fn pkt(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(format!("{:04x}", text.len() + 4).as_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+impl CallbackProc<'_> {
+    fn advance(&mut self) {
+        let Some(groups) = pkt_groups(&self.written) else {
+            self.stage = 2;
+            return;
+        };
+        if self.stage == 0 && !groups.is_empty() {
+            pkt(&mut self.reply, "version=1\0push-options\n");
+            self.reply.extend_from_slice(b"0000");
+            self.stage = 1;
+        } else if self.stage == 1 && groups.len() >= 3 {
+            self.answer(&groups[1], &groups[2]);
+            self.stage = 2;
+        }
+    }
+
+    fn answer(&mut self, commands: &[Vec<u8>], options: &[Vec<u8>]) {
+        let lines: Vec<String> = commands
+            .iter()
+            .map(|c| {
+                String::from_utf8_lossy(c)
+                    .trim_end_matches('\n')
+                    .to_string()
+            })
+            .collect();
+        let updates = parse_updates(self.hash, lines.join("\n").as_bytes());
+        let options: Vec<String> = options
+            .iter()
+            .map(|o| {
+                String::from_utf8_lossy(o)
+                    .trim_end_matches('\n')
+                    .to_string()
+            })
+            .collect();
+        let ctx = HookContext {
+            push_options: &options,
+            objects: self.odb,
+            sink: self.sink,
+        };
+        let outcomes = self.hooks.proc_receive(&ctx, &updates);
+        for (u, outcome) in updates.iter().zip(outcomes) {
+            match outcome {
+                ProcReceiveOutcome::Ng(reason) => {
+                    pkt(&mut self.reply, &format!("ng {} {reason}\n", u.name))
+                }
+                ProcReceiveOutcome::FallThrough => {
+                    pkt(&mut self.reply, &format!("ok {}\n", u.name));
+                    pkt(&mut self.reply, "option fall-through\n");
+                }
+                ProcReceiveOutcome::Ok(ok) => {
+                    pkt(&mut self.reply, &format!("ok {}\n", u.name));
+                    if let Some(n) = &ok.refname {
+                        pkt(&mut self.reply, &format!("option refname {n}\n"));
+                    }
+                    if let Some(o) = &ok.old {
+                        pkt(&mut self.reply, &format!("option old-oid {}\n", o.to_hex()));
+                    }
+                    if let Some(n) = &ok.new {
+                        pkt(&mut self.reply, &format!("option new-oid {}\n", n.to_hex()));
+                    }
+                    if ok.forced_update {
+                        pkt(&mut self.reply, "option forced-update\n");
+                    }
+                }
+            }
+        }
+        self.reply.extend_from_slice(b"0000");
+    }
+}
+
+impl Write for CallbackProc<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for CallbackProc<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.reply.len() {
+            self.reply.clear();
+            self.pos = 0;
+            self.advance();
+        }
+        let n = buf.len().min(self.reply.len() - self.pos);
+        buf[..n].copy_from_slice(&self.reply[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl ProcReceive for CallbackProc<'_> {
+    fn input(&mut self) -> &mut dyn Write {
+        self
+    }
+
+    fn output(&mut self) -> &mut dyn Read {
+        self
+    }
+
+    fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
+        None
+    }
+
+    fn finish(&mut self) -> i32 {
+        0
     }
 }
