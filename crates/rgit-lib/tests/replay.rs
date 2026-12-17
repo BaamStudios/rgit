@@ -619,3 +619,95 @@ fn types_are_send() {
     send::<rgit::Replayed>();
     send::<rgit::ReplayConflict>();
 }
+
+#[test]
+fn replay_signs_with_the_configured_ssh_key() {
+    let Some(env) = skip_or(Env::new()) else {
+        return;
+    };
+    let dir = env.home.join("keys");
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("key");
+    let made = Command::new("ssh-keygen")
+        .args([
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "cee@example.com",
+            "-f",
+        ])
+        .arg(&key)
+        .output();
+    let Ok(made) = made else {
+        eprintln!("no ssh-keygen: skipped");
+        return;
+    };
+    assert!(made.status.success());
+    let pubkey = std::fs::read_to_string(dir.join("key.pub")).unwrap();
+    let allowed = dir.join("allowed");
+    std::fs::write(&allowed, format!("cee@example.com {pubkey}")).unwrap();
+
+    let commits = five(&env);
+    let main = env.id("main");
+    env.git(&["config", "gpg.format", "ssh"]);
+    env.git(&["config", "user.signingkey", key.to_str().unwrap()]);
+    env.git(&[
+        "config",
+        "gpg.ssh.allowedSignersFile",
+        allowed.to_str().unwrap(),
+    ]);
+    let repo = OpenOptions::isolated().open(&env.work).unwrap();
+
+    let plain = repo
+        .replay(&commits, &main, &ReplayOptions::new(committer()))
+        .unwrap();
+    let (ok, _) = env.try_git(&["verify-commit", &plain.tip.to_string()]);
+    assert!(!ok, "unsigned replay must not verify");
+
+    let out = repo
+        .replay(
+            &commits,
+            &main,
+            &ReplayOptions::new(committer()).sign_with_key(None),
+        )
+        .unwrap();
+    assert!(out.is_complete());
+    for r in &out.replayed {
+        let id = r.new.unwrap().to_string();
+        let (ok, _) = env.try_git(&["verify-commit", &id]);
+        assert!(ok, "{id} is not signed");
+    }
+    // The signature does not change the trees or the parents.
+    assert_eq!(
+        env.tree_of(&out.tip.to_string()),
+        env.tree_of(&plain.tip.to_string())
+    );
+
+    // commit.gpgSign is read only on request.
+    env.git(&["config", "commit.gpgsign", "true"]);
+    let repo = OpenOptions::isolated().open(&env.work).unwrap();
+    let off = repo
+        .replay(&commits, &main, &ReplayOptions::new(committer()))
+        .unwrap();
+    assert!(!env.try_git(&["verify-commit", &off.tip.to_string()]).0);
+    let on = repo
+        .replay(
+            &commits,
+            &main,
+            &ReplayOptions::new(committer()).config_signing(true),
+        )
+        .unwrap();
+    assert!(env.try_git(&["verify-commit", &on.tip.to_string()]).0);
+
+    // A callback wins and its failure is reported.
+    let failing: rgit::ReplaySigner = std::sync::Arc::new(|_| Err("no way".to_owned()));
+    let err = repo.replay(
+        &commits,
+        &main,
+        &ReplayOptions::new(committer()).sign(failing),
+    );
+    assert!(matches!(err, Err(Error::Refused { .. })), "{err:?}");
+}

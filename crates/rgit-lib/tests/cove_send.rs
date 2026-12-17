@@ -26,6 +26,7 @@ fn forge_primitive_types_are_send() {
     send::<rgit::PickTreeOptions>();
     send::<rgit::PickTree>();
     send::<rgit::ReplayOptions>();
+    send::<rgit::ReplaySigner>();
     send::<rgit::ReplayOutcome>();
     // rgit-cove #72
     send::<rgit::TreeApplyOutcome>();

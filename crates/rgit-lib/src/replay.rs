@@ -85,13 +85,36 @@ impl PickTree {
 /// let options = rgit::ReplayOptions::new(who).keep_empty(true);
 /// # let _ = options;
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct ReplayOptions {
     committer: Signature,
     cancel: Option<Cancel>,
     keep_empty: bool,
     strategy_options: Vec<String>,
+    signer: Option<ReplaySigner>,
+    program_key: Option<Option<String>>,
+    config_signing: bool,
+}
+
+/// Signs the commits of [`Repository::replay`] for [`ReplayOptions::sign`]:
+/// gets the bytes of a commit object and returns the signature (an
+/// ASCII-armored OpenPGP, SSH or X.509 signature). Shared between clones
+/// of the options, so it must be callable from several threads.
+pub type ReplaySigner =
+    std::sync::Arc<dyn Fn(&[u8]) -> std::result::Result<Vec<u8>, String> + Send + Sync>;
+
+impl std::fmt::Debug for ReplayOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplayOptions")
+            .field("committer", &self.committer)
+            .field("keep_empty", &self.keep_empty)
+            .field("strategy_options", &self.strategy_options)
+            .field("signed", &self.signer.is_some())
+            .field("program_key", &self.program_key)
+            .field("config_signing", &self.config_signing)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ReplayOptions {
@@ -105,7 +128,42 @@ impl ReplayOptions {
             cancel: None,
             keep_empty: false,
             strategy_options: Vec::new(),
+            signer: None,
+            program_key: None,
+            config_signing: false,
         }
+    }
+
+    /// Sign every new commit with `signer` (as `git rebase -S`): it gets
+    /// the commit object and returns the signature, which goes into the
+    /// `gpgsig` header. To sign with the configured programs instead see
+    /// [`ReplayOptions::sign_with_key`] and
+    /// [`ReplayOptions::config_signing`].
+    #[must_use]
+    pub fn sign(mut self, signer: ReplaySigner) -> ReplayOptions {
+        self.signer = Some(signer);
+        self
+    }
+
+    /// Sign every new commit with the program of `gpg.format`
+    /// (`gpg`, `ssh-keygen`, `gpgsm`) and `key` (`-S<key>`; `None`:
+    /// `user.signingKey`, else the committer identity, for SSH the key
+    /// of `gpg.ssh.defaultKeyCommand`). A [`ReplayOptions::sign`]
+    /// callback takes precedence.
+    #[must_use]
+    pub fn sign_with_key(mut self, key: Option<&str>) -> ReplayOptions {
+        self.program_key = Some(key.map(str::to_owned));
+        self
+    }
+
+    /// Whether to read `commit.gpgSign`: if it is true and neither
+    /// [`ReplayOptions::sign`] nor [`ReplayOptions::sign_with_key`] is
+    /// given, the commits are signed with the configured program and
+    /// `user.signingKey`. Off by default.
+    #[must_use]
+    pub fn config_signing(mut self, yes: bool) -> ReplayOptions {
+        self.config_signing = yes;
+        self
     }
 
     /// Stop with [`Error::Cancelled`] once `cancel` is cancelled; the
@@ -368,6 +426,22 @@ impl Repository {
     ) -> Result<ReplayOutcome> {
         let mut tip = *onto;
         let mut tip_tree = self.replay_tree_of(onto)?;
+        let program_key = options.program_key.clone().or_else(|| {
+            (options.config_signing
+                && self.config.bool("commit.gpgsign").ok().flatten() == Some(true))
+            .then_some(None)
+        });
+        let program = match (&options.signer, program_key) {
+            (None, Some(key)) => Some(std::sync::Arc::new(self.program_signer(
+                key,
+                format!(
+                    "{} <{}>",
+                    String::from_utf8_lossy(&options.committer.name),
+                    String::from_utf8_lossy(&options.committer.email)
+                ),
+            )?)),
+            _ => None,
+        };
         let mut replayed = Vec::with_capacity(commits.len());
         for id in commits {
             crate::cancel::check(options.cancel.as_ref())?;
@@ -410,7 +484,22 @@ impl Repository {
             if let Some(e) = loaded.commit.encoding() {
                 new = new.encoding(e.to_vec());
             }
-            let written = self.commit_tree(new)?;
+            if let Some(f) = &options.signer {
+                let f = f.clone();
+                new = new.sign(Box::new(move |payload: &[u8]| f(payload)));
+            } else if let Some(p) = &program {
+                let p = p.clone();
+                new = new.sign(Box::new(move |payload: &[u8]| p.sign(payload)));
+            }
+            let written = match self.commit_tree(new) {
+                Ok(w) => w,
+                Err(e) => {
+                    return Err(program
+                        .as_ref()
+                        .and_then(|p| p.error(rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT))
+                        .unwrap_or(e));
+                }
+            };
             tip = written;
             tip_tree = picked.tree;
             replayed.push(Replayed {

@@ -21,7 +21,7 @@ pub(crate) struct ProgramSigner {
     key: Option<String>,
     ident: String,
     /// Why the last signature failed, for [`ProgramSigner::error`].
-    failure: RefCell<Option<SignError>>,
+    failure: std::sync::Mutex<Option<SignError>>,
 }
 
 impl ProgramSigner {
@@ -39,14 +39,20 @@ impl ProgramSigner {
             rgit_porcelain::signing::sign_buffer(&self.settings, payload, &key, &mut said)
         });
         done.map_err(|e| {
-            *self.failure.borrow_mut() = Some(e);
+            *self
+                .failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
             String::new()
         })
     }
 
     /// Whether a signature failed.
     pub(crate) fn failed(&self) -> bool {
-        self.failure.borrow().is_some()
+        self.failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     /// The error for a failed signature: `failed` (git's message of the
@@ -57,13 +63,20 @@ impl ProgramSigner {
         let diagnostics = |said: Vec<rgit_porcelain::Diagnostic>| -> Vec<Diagnostic> {
             said.into_iter().map(crate::branch::diagnostic).collect()
         };
-        Some(match self.failure.borrow_mut().take()? {
-            SignError::Failed(said) => Error::Refused {
-                message: failed.to_owned(),
-                diagnostics: diagnostics(said),
+        Some(
+            match self
+                .failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()?
+            {
+                SignError::Failed(said) => Error::Refused {
+                    message: failed.to_owned(),
+                    diagnostics: diagnostics(said),
+                },
+                SignError::Fatal(text, _) => Error::Config { message: text },
             },
-            SignError::Fatal(text, _) => Error::Config { message: text },
-        })
+        )
     }
 }
 
@@ -83,7 +96,7 @@ impl Repository {
             settings,
             key,
             ident,
-            failure: RefCell::new(None),
+            failure: std::sync::Mutex::new(None),
         })
     }
 }
