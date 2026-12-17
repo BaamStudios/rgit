@@ -579,8 +579,13 @@ impl State<'_, '_> {
             return Ok(());
         }
 
+        // A `HEAD` named by an update that does not follow it (`HEAD` is
+        // re-pointed in this very transaction) is not touched because its
+        // old branch changes: moving `HEAD` and deleting the branch it
+        // pointed to go together.
         if q.name != "HEAD"
             && !q.parents.iter().any(|p| p == "HEAD")
+            && !updates.iter().any(|x| x.name == "HEAD" && x.no_deref)
             && self.head_referent.as_deref() == Some(q.name.as_str())
         {
             self.occupy("HEAD", Origin::ViaReferent(q.name.clone()))?;

@@ -705,3 +705,40 @@ fn hooks_run_only_when_asked() {
         ["rt preparing", "rt prepared", "rt committed", "pc 1"]
     );
 }
+
+/// Moving `HEAD` and deleting the branch it pointed to in one
+/// transaction (either order) works; `git update-ref --stdin` cannot
+/// express it ("multiple updates for ..."), so the result is checked
+/// with git's readers.
+#[test]
+fn transaction_moves_head_and_deletes_its_old_branch() {
+    for delete_first in [false, true] {
+        let fx = fixture();
+        if fx.is_skipped() {
+            return;
+        }
+        let repo = open(&fx);
+        let log_before = git(&fx, &["reflog", "show", "--format=%gs", "HEAD"]);
+        let tx = repo.transaction().message("moving");
+        let tx = if delete_first {
+            tx.delete("refs/heads/main", Expected::Any)
+                .symbolic("HEAD", "refs/heads/side")
+        } else {
+            tx.symbolic("HEAD", "refs/heads/side")
+                .delete("refs/heads/main", Expected::Any)
+        };
+        tx.commit().unwrap();
+        assert_eq!(
+            git(&fx, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/side"
+        );
+        assert!(!git(&fx, &["branch", "--list", "main"]).contains("main"));
+        assert!(git(&fx, &["fsck", "--no-dangling"]).is_empty());
+        // The reflog of HEAD gained one entry: the move, as for a lone
+        // `git symbolic-ref -m`, none for the deleted branch.
+        assert_eq!(
+            git(&fx, &["reflog", "show", "--format=%gs", "HEAD"]),
+            format!("moving\n{log_before}")
+        );
+    }
+}
