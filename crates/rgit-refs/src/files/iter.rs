@@ -179,7 +179,7 @@ impl FilesStore {
                 inner: Inner::Listed(self.iter(options)?.into_iter()),
             });
         }
-        let packed = self.packed_snapshot()?;
+        let packed = self.packed_snapshot_below(&options.prefix)?;
         let prefix = options.prefix.clone();
         let pos = packed
             .refs()

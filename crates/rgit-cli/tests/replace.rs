@@ -264,3 +264,57 @@ fn other_objects_and_ref_base() {
         .env("GIT_REPLACE_REF_BASE", "refs/other/")
         .run();
 }
+
+/// Replace refs in `packed-refs` (found without parsing the whole file)
+/// and the switches that turn replacing off.
+#[test]
+fn packed_replace_refs() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = fx.git(["-C", "r", "replace", "c2", "c4"]).git([
+        "-C",
+        "r",
+        "pack-refs",
+        "--all",
+        "--prune",
+    ]);
+    for args in [
+        &["-C", "r", "log", "--format=%s", "c5"][..],
+        &["-C", "r", "log", "--format=%s", "c3"],
+        &[
+            "-C",
+            "r",
+            "--no-replace-objects",
+            "log",
+            "--format=%s",
+            "c5",
+        ],
+        &[
+            "-C",
+            "r",
+            "-c",
+            "core.useReplaceRefs=false",
+            "log",
+            "--format=%s",
+            "c5",
+        ],
+        &["-C", "r", "replace", "-l"],
+        &[
+            "-C",
+            "r",
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/replace/",
+        ],
+    ] {
+        fx.compare(args)
+            .checks([rgit_difftest::Check::ExitCode, rgit_difftest::Check::Stdout])
+            .run();
+    }
+    fx = fx.env("GIT_NO_REPLACE_OBJECTS", "1");
+    fx.compare(["-C", "r", "log", "--format=%s", "c5"])
+        .checks([rgit_difftest::Check::ExitCode, rgit_difftest::Check::Stdout])
+        .run();
+}

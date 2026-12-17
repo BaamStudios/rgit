@@ -362,7 +362,9 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
                     &it.name,
                 )));
             }
-            let loaded = self.load(&next).ok_or_else(|| self.missing(it))?;
+            let loaded = self
+                .load(&next)
+                .ok_or_else(|| Error::fatal(msg::missing_object(&next.to_hex(), &it.name)))?;
             if loaded.kind != claimed {
                 self.sink.error(
                     &msg::not_a_commit(&next.to_hex(), claimed.name())
@@ -495,6 +497,23 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
                 return Ok(Value::empty());
             }
             Kind::Objectname(a) if !deref => return Ok(Value::text(self.abbrev(&it.oid, *a))),
+            // `*objectname` of a tag the store peeled already (packed-refs).
+            // Both objects must exist (headers only), else the slow path
+            // reports what is missing.
+            Kind::Objectname(a)
+                if deref
+                    && it.peeled.is_some_and(|p| {
+                        self.objects.kind(&it.oid).is_some()
+                            && (p == it.oid || self.objects.kind(&p).is_some())
+                    }) =>
+            {
+                let p = it.peeled.expect("checked");
+                return Ok(if p == it.oid {
+                    Value::empty()
+                } else {
+                    Value::text(self.abbrev(&p, *a))
+                });
+            }
             // The type alone needs no contents (the default format).
             Kind::Objecttype if !deref && cache.object.get().is_none() => {
                 if let Some(kind) = self.objects.kind(&it.oid) {
