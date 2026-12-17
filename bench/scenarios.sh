@@ -45,6 +45,7 @@ sc log-oneline -- -C "$WT" log --oneline
 sc log-p-200 -- -C "$WT" log -p -n 200
 sc log-L -- -C "$WT" log "-L$LINES:$FILE"
 sc rev-list-objects -- -C "$WT" rev-list --all --objects
+sc fsck-connectivity -- -C "$WT" fsck --connectivity-only
 sc cat-file-batch-check -- -C "$WT" cat-file --batch-all-objects --batch-check
 sc diff-stat -- -C "$WT" diff --stat "$A" "$B"
 sc blame -- -C "$WT" blame -- "$FILE"

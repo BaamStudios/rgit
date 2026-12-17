@@ -536,3 +536,48 @@ fn dangling_order() {
         .normalize_stdout(sorted())
         .run();
 }
+
+/// A pack big enough to be read by several threads with
+/// `--connectivity-only`.
+#[test]
+fn connectivity_only_large_pack() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let fx = fixture().git(["init", "-q"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let mut stream = String::new();
+    for i in 1..=5000 {
+        stream += &format!(
+            "commit refs/heads/main\nmark :{i}\ncommitter A <a@b> {} +0000\ndata 2\nc\n",
+            1000 + i
+        );
+        if i > 1 {
+            stream += &format!("from :{}\n", i - 1);
+        }
+        for j in 0..3 {
+            let d = format!("x{i}-{j}");
+            stream += &format!("M 100644 inline d{}/f{j}\ndata {}\n{d}\n", i % 7, d.len());
+        }
+    }
+    let mut child = Command::new(fx.reference_git())
+        .args(["fast-import", "--quiet"])
+        .current_dir(fx.work_dir())
+        .env("HOME", fx.home_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("git fast-import");
+    child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(stream.as_bytes())
+        .expect("stream");
+    assert!(child.wait().expect("wait").success());
+    let fx = fx.git(["repack", "-adq"]);
+    let mut fx = fx;
+    same_all(&mut fx, &[&["--connectivity-only"], &[]]);
+}
