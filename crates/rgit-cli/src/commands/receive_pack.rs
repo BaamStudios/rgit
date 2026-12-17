@@ -122,7 +122,15 @@ impl Write for RawStdout {
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
-    let mut opts = rp::Options::default();
+    let mut opts = rp::Options {
+        stderr: Some(rp::StderrSink(std::sync::Arc::new(|data| {
+            use std::io::Write as _;
+            let mut e = std::io::stderr();
+            let _ = e.write_all(data);
+            let _ = e.flush();
+        }))),
+        ..Default::default()
+    };
     let mut dir: Option<String> = None;
     let mut reject_thin = false;
     let mut only_args = false;

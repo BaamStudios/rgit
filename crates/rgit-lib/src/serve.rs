@@ -337,6 +337,7 @@ pub fn receive_pack<R: Read, W: Write + Send>(
         session_id: options.session_id.clone(),
         push_cert_nonce: options.push_cert_nonce.clone(),
         cancel: Some(cancel.clone()),
+        stderr: None,
     };
     let result = rp::serve(&mut backend, &settings, &opts, input, output);
     drop(backend);
