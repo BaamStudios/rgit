@@ -415,21 +415,30 @@ impl Log<'_> {
     }
 }
 
+/// The commit `id` with the content `data`.
+pub(crate) fn commit_from_data(
+    hash: rgit_hash::HashKind,
+    id: &ObjectId,
+    data: &[u8],
+) -> Result<Commit> {
+    let bad = |_| Error::corrupt_message(messages::bad_commit(id));
+    let commit = rgit_object::Commit::parse(hash, data).map_err(bad)?;
+    Ok(Commit {
+        id: *id,
+        tree: commit.tree().map_err(bad)?,
+        parents: commit.parents().map_err(bad)?,
+        author: Signature::parse(commit.author()),
+        committer: Signature::parse(commit.committer()),
+        encoding: commit.encoding().map(BString::from),
+        message: commit.message().into(),
+    })
+}
+
 impl Repository {
     /// Commit `id`, parsed.
     pub(crate) fn parse_commit(&self, id: &ObjectId) -> Result<Commit> {
         let data = self.read_kind(id, ObjectKind::Commit)?;
-        let bad = |_| Error::corrupt_message(messages::bad_commit(id));
-        let commit = rgit_object::Commit::parse(self.object_format(), &data).map_err(bad)?;
-        Ok(Commit {
-            id: *id,
-            tree: commit.tree().map_err(bad)?,
-            parents: commit.parents().map_err(bad)?,
-            author: Signature::parse(commit.author()),
-            committer: Signature::parse(commit.committer()),
-            encoding: commit.encoding().map(BString::from),
-            message: commit.message().into(),
-        })
+        commit_from_data(self.object_format(), id, &data)
     }
 
     /// Walk the history as `git log` does: from the revisions of

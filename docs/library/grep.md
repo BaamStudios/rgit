@@ -112,6 +112,45 @@ says) is handed out with `is_binary()` and no lines, where git prints
 `cancel` takes a `rgit::Cancel`; the iterator then returns
 `Error::Cancelled` before the next file and ends.
 
+## Caps, a time budget and paging
+
+For a forge that must answer in bounded time, `max_files(n)`,
+`max_matches(n)`, `max_bytes(n)` and `time_budget(d)` end the search early.
+Files come in path order, so the search can be continued: after the
+iterator returned `None`, `GrepMatches::stopped()` says why it ended
+(`None`: it went through all files) and `GrepMatches::cursor()` is the path
+of the last file searched. Pass it to `resume_after` of the next call with
+the same options. The caps are checked between files: the file at hand is
+searched whole.
+
+```rust,no_run
+use rgit::{GrepOptions, GrepSource};
+
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut options = GrepOptions::new()
+            .pattern("TODO")
+            .source(GrepSource::Tree("HEAD".into()))
+            .path("src")
+            .max_files(100);
+        if let Some(c) = &cursor {
+            options = options.resume_after(c);
+        }
+        let mut matches = repo.grep(options)?;
+        for file in matches.by_ref() {
+            println!("{}", file?.path());
+        }
+        match matches.stopped() {
+            Some(_) => cursor = matches.cursor().map(|c| c.to_string()),
+            None => break,
+        }
+    }
+    Ok(())
+}
+```
+
 ## Untracked files and plain directories
 
 `untracked(true)` adds the untracked files of the work tree (`git grep

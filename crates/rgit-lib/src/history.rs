@@ -398,7 +398,7 @@ fn reach_error(e: revision::Error, id: &ObjectId) -> Error {
 }
 
 /// The commit `id` names (a commit, or a tag pointing at one).
-fn commit_of(resolver: &Resolver<'_>, id: &ObjectId) -> Result<ObjectId> {
+pub(crate) fn commit_of(resolver: &Resolver<'_>, id: &ObjectId) -> Result<ObjectId> {
     resolver.peel_to_commit(id).map_err(|e| match e {
         revision::Error::NotFound if resolver.repo().objects.kind(id).ok().flatten().is_some() => {
             Error::corrupt_message(messages::not_a(id, "commit"))
@@ -442,7 +442,17 @@ impl Repository {
     /// # Errors
     /// As [`Repository::merge_base`].
     pub fn merge_bases(&self, one: &ObjectId, others: &[ObjectId]) -> Result<Vec<ObjectId>> {
-        self.with_resolver(|resolver| {
+        self.merge_bases_on(&self.odb, one, others)
+    }
+
+    /// [`Repository::merge_bases`] over the object database `odb`.
+    pub(crate) fn merge_bases_on(
+        &self,
+        odb: &rgit_odb::ObjectDatabase,
+        one: &ObjectId,
+        others: &[ObjectId],
+    ) -> Result<Vec<ObjectId>> {
+        self.with_resolver_on(odb, |resolver| {
             let first = commit_of(resolver, one)?;
             let rest = others
                 .iter()
@@ -460,7 +470,17 @@ impl Repository {
     /// # Errors
     /// As [`Repository::merge_base`].
     pub fn is_ancestor(&self, ancestor: &ObjectId, descendant: &ObjectId) -> Result<bool> {
-        self.with_resolver(|resolver| {
+        self.is_ancestor_on(&self.odb, ancestor, descendant)
+    }
+
+    /// [`Repository::is_ancestor`] over the object database `odb`.
+    pub(crate) fn is_ancestor_on(
+        &self,
+        odb: &rgit_odb::ObjectDatabase,
+        ancestor: &ObjectId,
+        descendant: &ObjectId,
+    ) -> Result<bool> {
+        self.with_resolver_on(odb, |resolver| {
             let a = commit_of(resolver, ancestor)?;
             let d = commit_of(resolver, descendant)?;
             resolver

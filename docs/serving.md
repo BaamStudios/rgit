@@ -180,6 +180,20 @@ pub fn receive_pack<R: Read, W: Write + Send>(
   (`ng`, `unpack failed`) is reported to the client and is `Ok` for the
   call.
 
+### The objects of a push in quarantine
+
+A callback that judges the new commits before they are stored builds a
+`rgit::serve::QuarantineView::new(&repo, ctx)` from the `HookContext` it
+gets (in `pre_receive` and `update`; the repository is the one the push
+goes to). The view reads through the quarantine: `commit` and `tag`
+(parsed, with author, committer or tagger), `commit_signature` and
+`tag_signature` (signature and signed payload), `is_ancestor`,
+`merge_base` and `merge_bases` (force-push detection; the generation
+numbers of the commit-graph cut the walk, the new commits are read from
+the quarantine), `new_objects` (what the push brought, with types),
+`rev_list_objects` and `lfs_pointers` (the objects of a range, see the
+history guide). The `ReceiveHooks` signatures are not changed by it.
+
 ### Concurrency and cancellation
 
 `Repository` is `Send + Sync`: one handle serves any number of fetches

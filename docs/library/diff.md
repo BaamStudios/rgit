@@ -11,6 +11,18 @@ The machinery is the command line's: `rgit diff`, `diff-files`,
 `rgit_porcelain::diff::core` and write patches with `rgit_diff`, and so
 does the library.
 
+
+## Diff of two buffers
+
+`rgit::diff_text(old, new, &TextDiffOptions::new())` is the line diff of
+two byte strings, without a repository: the hunks as `git diff` prints
+them (`TextDiff::as_bytes`), as unified text with `---`/`+++` lines
+(`TextDiff::unified`), or as data (`TextDiff::hunks`, the same `Hunk` and
+`DiffLine` types as `Patch::hunks`). The options are the algorithm
+(`DiffAlgorithm`), the context lines, the inter-hunk context, the indent
+heuristic and the whitespace rules (`-w`, `-b`, at end of line, CR at end
+of line, blank lines).
+
 ## Choosing the sides
 
 | Constructor | `git` equivalent |

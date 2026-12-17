@@ -238,8 +238,10 @@ mod messages;
 mod name_rev;
 mod notes;
 mod object;
+mod object_walk;
 mod pretty;
 mod progress;
+mod quarantine;
 mod ref_filter;
 mod reflog;
 mod refs;
@@ -252,6 +254,7 @@ mod shortlog;
 mod signature;
 mod signing;
 mod status;
+mod text_diff;
 mod tree_editor;
 mod worktree_content;
 
@@ -278,7 +281,7 @@ pub use diff::{
     FileStats, Hunk, HunkLines, Hunks, LineOrigin, Patch, StatOptions, WordDiff,
 };
 pub use error::{Diagnostic, Error, Level, Result, Source};
-pub use grep::{GrepFile, GrepLine, GrepLines, GrepMatches, GrepOptions, GrepSource};
+pub use grep::{GrepFile, GrepLine, GrepLines, GrepMatches, GrepOptions, GrepSource, GrepStop};
 pub use history::{
     Blame, BlameHunk, BlameLine, BlameOptions, DescribeOptions, Description, PatternSyntax,
 };
@@ -312,6 +315,7 @@ pub use notes::{Note, NoteOptions};
 pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
 };
+pub use object_walk::{LfsPointer, LfsPointers, ListedObject, RevListObjects};
 pub use pretty::CommitFormat;
 pub use progress::Sink;
 pub use ref_filter::{FormattedRef, FormattedRefs, RefFilterOptions, RefQuoting};
@@ -340,6 +344,7 @@ pub use status::{
     RenameSource, Renames, State, Status, StatusEntry, StatusOptions, SubmoduleStatus,
     UntrackedFiles, UpstreamStatus,
 };
+pub use text_diff::{TextDiff, TextDiffOptions, diff_text};
 pub use tree_editor::{TreeConflict, TreeEdit, TreeEditor, TreePathProblem};
 pub use worktree_content::{
     AttrState, AttrValue, AttributeChecker, AttributeSource, ContentConverter,

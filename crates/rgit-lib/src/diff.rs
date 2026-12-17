@@ -2271,6 +2271,10 @@ pub struct Patch {
 }
 
 impl Patch {
+    pub(crate) fn from_text(text: Vec<u8>) -> Patch {
+        Patch { text }
+    }
+
     /// The patch text: `diff --git` header, extended headers, `---`/`+++`
     /// lines and hunks (empty when the entry shows nothing, such as an
     /// entry whose differences are all ignored).

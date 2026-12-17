@@ -42,3 +42,20 @@ fn proc_receive_types_are_send() {
     send::<rgit::serve::ProcReceiveOutcome>();
     send::<rgit::serve::ProcReceiveOk>();
 }
+
+#[test]
+fn text_diff_types_are_send() {
+    send::<rgit::TextDiffOptions>();
+    send::<rgit::TextDiff>();
+}
+
+#[test]
+fn quarantine_and_object_walk_types_are_send() {
+    send::<rgit::ListedObject>();
+    send::<rgit::LfsPointer>();
+    send::<rgit::RevListObjects<'static>>();
+    send::<rgit::LfsPointers<'static>>();
+    send::<rgit::serve::NewObject>();
+    send::<rgit::serve::NewObjects<'static>>();
+    send::<rgit::serve::QuarantineView<'static>>();
+}
