@@ -1289,7 +1289,11 @@ impl Repository {
 
     /// The repository as `rgit_fetch` reads and writes it, with
     /// configuration `config` and messages to `sink`.
-    fn local_repo(&self, config: ConfigSet, sink: Sink) -> Result<rgit_fetch::LocalRepo> {
+    pub(crate) fn local_repo(
+        &self,
+        config: ConfigSet,
+        sink: Sink,
+    ) -> Result<rgit_fetch::LocalRepo> {
         let mut repo =
             rgit_fetch::LocalRepo::open(&self.setup, config, self.repo.object_dirs_env(), sink)
                 .map_err(fetch_error)?;

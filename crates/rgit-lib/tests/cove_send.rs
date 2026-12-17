@@ -35,4 +35,5 @@ fn forge_primitive_types_are_send() {
     send::<std::sync::Arc<dyn rgit::Connector>>();
     // rgit-cove #994
     send::<rgit::Resolver>();
+    send::<rgit::PoolMove>();
 }

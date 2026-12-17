@@ -175,3 +175,16 @@ on a thread of the same process, through in-memory pipes. No
 `git-upload-pack` (or `--upload-pack` / `remote.<name>.uploadpack`
 program) is started. Pushes to local paths still run `git-receive-pack`.
 The command line is not affected.
+
+## Alternates and pool repositories
+
+`alternates()` lists the directories of `objects/info/alternates`,
+`add_alternate(dir)` and `remove_alternate(dir)` edit the file.
+`dissociate()` copies what the alternates supply into a pack of the
+repository and removes the file, as `git clone --dissociate` does (it
+repacks like `git repack -a -d`: objects that no reference reaches go with
+the old packs). `move_objects_to_pool(&pool)` is for networks of forks:
+every pack and loose object of the repository is hard-linked into the
+pool (copied across file systems), the pool becomes an alternate and the
+local copies are removed, so forks share one copy. A `Repository` opened
+before the change keeps the old alternates; open it again.
