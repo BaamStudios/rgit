@@ -293,6 +293,16 @@ impl PackedIndex {
         rgit_bstr::from_bytes(&line[..end])
     }
 
+    /// Whether some reference name starts with `prefix`.
+    pub fn has_prefix(&self, prefix: &str) -> bool {
+        let i = self
+            .lines
+            .partition_point(|&l| rgit_bstr::cmp(&self.name_at(l), prefix).is_lt());
+        self.lines
+            .get(i)
+            .is_some_and(|&l| self.name_at(l).starts_with(prefix))
+    }
+
     /// The object of the reference `name`, as [`PackedRefs::find`] has it.
     pub fn find(&self, name: &str) -> Option<ObjectId> {
         let i = self
@@ -337,6 +347,10 @@ mod tests {
         );
         let parsed = PackedRefs::parse(file.as_bytes(), HashKind::Sha1).unwrap();
         let index = PackedIndex::new(file.into_bytes(), HashKind::Sha1).unwrap();
+        assert!(index.has_prefix("refs/tags/"));
+        assert!(index.has_prefix("refs/heads/a"));
+        assert!(!index.has_prefix("refs/replace/"));
+        assert!(!index.has_prefix("refs/tags/v"));
         for name in [
             "refs/heads/a",
             "refs/tags/t",

@@ -484,3 +484,55 @@ fn reachability_failure_and_warning_order() {
         }
     }
 }
+
+/// `%(*objectname)` of packed references whose objects are missing: a
+/// peeled line does not stand in for reading the objects.
+#[test]
+fn deref_of_missing_objects_in_packed_refs() {
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx.git(["commit", "-q", "--allow-empty", "-m", "one"]);
+    let head = String::from_utf8(fx.git_stdout(["rev-parse", "HEAD"])).unwrap();
+    let head = head.trim().to_owned();
+    let ghost = "1".repeat(head.len());
+    let ghost_peeled = "2".repeat(head.len());
+    let gone = "4".repeat(head.len());
+    let tag = format!("object {gone}\ntype commit\ntag dangling\ntagger a <a@b> 1 +0000\n\nmsg\n");
+    let mut fx = fx.write("tagfile", tag);
+    let dangling = String::from_utf8(fx.git_stdout([
+        "hash-object",
+        "-t",
+        "tag",
+        "-w",
+        "--literally",
+        "tagfile",
+    ]))
+    .unwrap();
+    let dangling = dangling.trim();
+    let header = "# pack-refs with: peeled fully-peeled sorted \n";
+    let cases: [(&str, String); 3] = [
+        (
+            "ghost",
+            format!("{header}{ghost} refs/tags/ghost\n^{ghost_peeled}\n"),
+        ),
+        (
+            "dangling",
+            format!("{header}{dangling} refs/tags/dangling\n^{gone}\n"),
+        ),
+        ("plain", format!("{header}{head} refs/tags/lw\n")),
+    ];
+    for (_, packed) in cases {
+        fx = fx.write(".git/packed-refs", packed);
+        for fmt in [
+            "%(*objectname)",
+            "%(refname) %(*objectname:short) %(*objecttype)",
+        ] {
+            let format = format!("--format={fmt}");
+            all_same(&mut fx, &[&["for-each-ref", &format, "refs/tags"]]);
+        }
+    }
+}

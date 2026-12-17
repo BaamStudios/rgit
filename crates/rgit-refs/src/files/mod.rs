@@ -373,6 +373,61 @@ impl FilesStore {
         Ok(refs)
     }
 
+    /// [`FilesStore::packed_snapshot`] for listing the references below
+    /// `prefix`: when the file is not parsed yet and no entry has the
+    /// prefix (no replace refs, mostly), it is not parsed at all.
+    fn packed_snapshot_below(&self, prefix: &str) -> Result<Arc<PackedRefs>, Error> {
+        if prefix.is_empty() {
+            return self.packed_snapshot();
+        }
+        let path = self.packed_refs_path();
+        let stamp = match std::fs::metadata(&path) {
+            Ok(meta) => PackedStamp::of(&meta),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.forget_packed();
+                return Ok(Arc::default());
+            }
+            Err(source) => return Err(Error::Io { path, source }),
+        };
+        let parsed = self
+            .packed_cache
+            .lock()
+            .ok()
+            .is_some_and(|c| c.as_ref().is_some_and(|(s, _)| *s == stamp))
+            || SHARED_PACKED.lock().ok().is_some_and(|list| {
+                list.iter()
+                    .any(|e| e.path == path && e.kind == self.kind && e.stamp == stamp)
+            });
+        if parsed {
+            return self.packed_snapshot();
+        }
+        let cached = self.packed_index.lock().ok().and_then(|cache| {
+            cache
+                .as_ref()
+                .filter(|(s, _)| *s == stamp)
+                .map(|(_, index)| index.clone())
+        });
+        let index = match cached {
+            Some(index) => index,
+            None => {
+                let data = match std::fs::read(&path) {
+                    Ok(data) => data,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Arc::default()),
+                    Err(source) => return Err(Error::Io { path, source }),
+                };
+                let index = PackedIndex::new(data, self.kind).map(Arc::new);
+                if let Ok(mut cache) = self.packed_index.lock() {
+                    *cache = Some((stamp, index.clone()));
+                }
+                index
+            }
+        };
+        match index {
+            Some(index) if !index.has_prefix(prefix) => Ok(Arc::default()),
+            _ => self.packed_snapshot(),
+        }
+    }
+
     /// The object of the packed reference `name`. A file read only for
     /// such lookups is not parsed as a whole ([`PackedIndex`]); one parsed
     /// already answers.
@@ -700,7 +755,7 @@ impl RefStore for FilesStore {
         if self.reftable {
             return self.rt_iter(options);
         }
-        let packed = self.packed_snapshot()?;
+        let packed = self.packed_snapshot_below(&options.prefix)?;
         let prefix = options.prefix.as_str();
         let mut loose = BTreeMap::new();
         // Walk only the directory that can contain the prefix.
