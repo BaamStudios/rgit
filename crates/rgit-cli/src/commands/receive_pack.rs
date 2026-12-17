@@ -799,11 +799,11 @@ impl Backend for CliBackend {
         }
     }
 
-    fn start_proc_receive(
-        &mut self,
+    fn start_proc_receive<'b>(
+        &'b mut self,
         env: &[(String, String)],
-        sink: &dyn Sink,
-    ) -> Option<Box<dyn ProcReceive>> {
+        sink: &'b dyn Sink,
+    ) -> Option<Box<dyn ProcReceive + 'b>> {
         let hook = self.hooks.find("proc-receive").ok()?.into_iter().next()?;
         let mut cmd = match &hook.source {
             rgit_hook::Source::Configured { command, .. } => {

@@ -203,7 +203,12 @@ fn read_request(stream: &mut TcpStream) -> (String, Option<String>) {
 }
 
 /// Serves connections on one shared repository until `stop` is set.
-fn serve_loop(repo: &Repository, listener: &TcpListener, stop: &AtomicBool) {
+fn serve_loop(
+    repo: &Repository,
+    hooks: &dyn serve::ReceiveHooks,
+    listener: &TcpListener,
+    stop: &AtomicBool,
+) {
     listener.set_nonblocking(true).unwrap();
     std::thread::scope(|scope| {
         while !stop.load(Ordering::Relaxed) {
@@ -224,7 +229,7 @@ fn serve_loop(repo: &Repository, listener: &TcpListener, stop: &AtomicBool) {
                             "git-receive-pack" => {
                                 let mut o = ReceivePackOptions::default();
                                 o.protocol = protocol;
-                                serve::receive_pack(repo, &o, &AcceptAll, reader, &stream, &cancel)
+                                serve::receive_pack(repo, &o, hooks, reader, &stream, &cancel)
                             }
                             other => panic!("service {other}"),
                         };
@@ -245,6 +250,15 @@ fn serve_loop(repo: &Repository, listener: &TcpListener, stop: &AtomicBool) {
 
 /// Runs `body(url)` while a server thread serves `repo`.
 fn with_server<T>(repo: &Repository, body: impl FnOnce(&str) -> T) -> T {
+    with_hooked_server(repo, &AcceptAll, body)
+}
+
+/// [`with_server`] with the hooks of the pushes.
+fn with_hooked_server<T>(
+    repo: &Repository,
+    hooks: &dyn serve::ReceiveHooks,
+    body: impl FnOnce(&str) -> T,
+) -> T {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
         "git://127.0.0.1:{}/srv.git",
@@ -260,7 +274,7 @@ fn with_server<T>(repo: &Repository, body: impl FnOnce(&str) -> T) -> T {
         }
     }
     std::thread::scope(|scope| {
-        let server = scope.spawn(|| serve_loop(repo, &listener, &stop));
+        let server = scope.spawn(|| serve_loop(repo, hooks, &listener, &stop));
         let guard = Stop(&stop);
         let r = body(&url);
         drop(guard);
@@ -618,4 +632,150 @@ fn cancelled_fetch_stops_the_pack() {
     let mut out = Vec::new();
     serve::upload_pack(&repo, &o, request.as_slice(), &mut out, &Cancel::new()).unwrap();
     assert!(out.len() > 1_000_000);
+}
+
+/// An AGit-style hook: `refs/for/main` becomes `refs/pull/1/head`,
+/// `refs/for/reject` is refused, `refs/for/direct` falls through.
+struct Agit {
+    /// Per command: name, push options, whether the new commit was readable.
+    seen: std::sync::Mutex<Vec<(String, Vec<String>, bool)>>,
+}
+
+impl serve::ReceiveHooks for Agit {
+    fn has_proc_receive(&self) -> bool {
+        true
+    }
+
+    fn proc_receive(
+        &self,
+        ctx: &serve::HookContext<'_>,
+        commands: &[serve::HookUpdate],
+    ) -> Vec<serve::ProcReceiveOutcome> {
+        use serve::{ProcReceiveOk, ProcReceiveOutcome as O};
+        commands
+            .iter()
+            .map(|c| {
+                self.seen.lock().unwrap().push((
+                    c.name.clone(),
+                    ctx.push_options.to_vec(),
+                    ctx.objects.contains(&c.new),
+                ));
+                match c.name.as_str() {
+                    "refs/for/main" => O::Ok(
+                        ProcReceiveOk::new()
+                            .refname("refs/pull/1/head")
+                            .old(c.old)
+                            .new_oid(c.new),
+                    ),
+                    "refs/for/reject" => O::Ng("not today".into()),
+                    _ => O::FallThrough,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The program version of the same hook, for real `git receive-pack`.
+#[cfg(unix)]
+const AGIT_SCRIPT: &str = r#"#!/bin/sh
+rd() { while :; do l=$(head -c4); [ "$l" = 0000 ] && break; n=$((0x$l - 4)); head -c $n >/dev/null; done; }
+p() { printf '%04x%s\n' $((${#1} + 5)) "$1"; }
+rd
+printf '001bversion=1\000push-options\n0000'
+rd
+rd
+p 'ok refs/for/main'
+p 'option refname refs/pull/1/head'
+p 'ng refs/for/reject not today'
+p 'ok refs/for/direct'
+p 'option fall-through'
+printf '0000'
+"#;
+
+/// What the client printed, without what differs by transport.
+fn push_report(out: &Output, url: &str) -> String {
+    String::from_utf8_lossy(&out.stderr)
+        .replace(url, "URL")
+        .lines()
+        .filter(|l| !l.contains("rgit") && !l.starts_with("hint"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn proc_receive_callback_matches_a_hook_program() {
+    let w = World::new();
+    let seed = w.seed();
+    let refs = [
+        "HEAD:refs/for/main",
+        "HEAD:refs/for/reject",
+        "HEAD:refs/for/direct",
+    ];
+    let new = w.commit(&seed, "d", 100);
+    let setup = |path: &Path| {
+        w.git(path, &["config", "receive.procReceiveRefs", "refs/for"]);
+        w.git(path, &["config", "receive.advertisePushOptions", "true"]);
+    };
+    setup(&w.srv());
+    let repo = w.open();
+    let hooks = Agit {
+        seen: Default::default(),
+    };
+    let ours = with_hooked_server(&repo, &hooks, |url| {
+        let mut args = vec!["push", url, "-o", "ticket=7"];
+        args.extend(refs);
+        push_report(&w.run(&seed, &args), url)
+    });
+    assert!(ours.contains("refs/for/reject"), "{ours}");
+    assert!(ours.contains("not today"), "{ours}");
+    let seen = hooks.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3);
+    for (_, options, readable) in &seen {
+        assert_eq!(options, &vec!["ticket=7".to_string()]);
+        assert!(readable);
+    }
+    // The fall-through command was applied directly; the others were not.
+    assert_eq!(w.git(&w.srv(), &["rev-parse", "refs/for/direct"]), new);
+    assert!(
+        !w.run(&w.srv(), &["rev-parse", "-q", "--verify", "refs/for/main"])
+            .status
+            .success()
+    );
+    assert!(
+        !w.run(
+            &w.srv(),
+            &["rev-parse", "-q", "--verify", "refs/for/reject"]
+        )
+        .status
+        .success()
+    );
+    w.fsck();
+    assert_eq!(w.leftovers(), Vec::<PathBuf>::new());
+
+    // The same with git's own receive-pack and a hook program.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let real = w.dir.path().join("real.git");
+        w.git(
+            w.dir.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                w.srv().to_str().unwrap(),
+                "real.git",
+            ],
+        );
+        w.git(&real, &["update-ref", "-d", "refs/for/direct"]);
+        setup(&real);
+        let hook = real.join("hooks/proc-receive");
+        std::fs::write(&hook, AGIT_SCRIPT).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let url = real.to_str().unwrap().to_string();
+        let mut args = vec!["push", url.as_str(), "-o", "ticket=7"];
+        args.extend(refs);
+        let theirs = push_report(&w.run(&seed, &args), &url);
+        assert_eq!(ours, theirs);
+    }
 }

@@ -85,7 +85,8 @@ use rgit_server::receive_pack as rp;
 use rgit_server::upload_pack as up;
 
 pub use rgit_server::receive_pack::{
-    AcceptAll, HookContext, HookUpdate, HookVerdict, ReceiveHooks,
+    AcceptAll, HookContext, HookUpdate, HookVerdict, ProcReceiveOk, ProcReceiveOutcome,
+    ReceiveHooks,
 };
 
 use crate::{Cancel, Error, Repository, Result};

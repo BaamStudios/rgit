@@ -45,8 +45,8 @@ use rgit_protocol::sideband::{self, SidebandMode};
 use rgit_refs::name::{RefNameFlags, check_refname_format};
 
 pub use library::{
-    AcceptAll, HookContext, HookUpdate, HookVerdict, LibraryBackend, LibraryConfig, ReceiveHooks,
-    RefHooksFactory,
+    AcceptAll, HookContext, HookUpdate, HookVerdict, LibraryBackend, LibraryConfig, ProcReceiveOk,
+    ProcReceiveOutcome, ReceiveHooks, RefHooksFactory,
 };
 use messages as m;
 pub use proc_receive::ProcReceive;
@@ -223,11 +223,11 @@ pub trait Backend {
     /// one); `None` if there is no such hook.
     fn run_hook(&mut self, name: &str, call: &HookCall<'_>, sink: &dyn Sink) -> Option<i32>;
     /// Starts the `proc-receive` hook; `None` if there is none.
-    fn start_proc_receive(
-        &mut self,
+    fn start_proc_receive<'b>(
+        &'b mut self,
         env: &[(String, String)],
-        sink: &dyn Sink,
-    ) -> Option<Box<dyn ProcReceive>> {
+        sink: &'b dyn Sink,
+    ) -> Option<Box<dyn ProcReceive + 'b>> {
         let _ = (env, sink);
         None
     }
