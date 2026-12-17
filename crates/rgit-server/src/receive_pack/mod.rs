@@ -52,6 +52,20 @@ use messages as m;
 pub use proc_receive::ProcReceive;
 pub use settings::{Deny, Settings};
 
+/// Receives the bytes receive-pack writes to its own standard error (see
+/// [`Options::stderr`]).
+#[derive(Clone)]
+pub struct StderrSink(pub std::sync::Arc<StderrFn>);
+
+/// The function inside a [`StderrSink`].
+pub type StderrFn = dyn Fn(&[u8]) + Send + Sync;
+
+impl std::fmt::Debug for StderrSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StderrSink")
+    }
+}
+
 /// Command-line options of `receive-pack`.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -78,6 +92,11 @@ pub struct Options {
     /// as `unpack failed` and the quarantine is removed. Nothing is
     /// changed in the repository.
     pub cancel: Option<rgit_progress::callback::Cancel>,
+    /// Receives the messages (hook output, `error:` and `warning:` lines)
+    /// that go to receive-pack's own standard error when the client asked
+    /// for no sideband. `None` drops them; the command line writes them to
+    /// the process's standard error.
+    pub stderr: Option<StderrSink>,
 }
 
 /// A fatal error: `fatal: <msg>`, exit 128.
@@ -371,6 +390,7 @@ struct Requested {
 struct Out<W: Write> {
     writer: Mutex<Writer<W>>,
     sideband: Option<SidebandMode>,
+    stderr: Option<StderrSink>,
 }
 
 impl<W: Write + Send> Sink for Out<W> {
@@ -386,9 +406,9 @@ impl<W: Write + Send> Sink for Out<W> {
                 let _ = w.flush_io();
             }
             None => {
-                let mut e = std::io::stderr();
-                let _ = e.write_all(data);
-                let _ = e.flush();
+                if let Some(sink) = &self.stderr {
+                    (sink.0)(data);
+                }
             }
         }
     }
@@ -451,6 +471,7 @@ pub fn serve<B: Backend, R: Read, W: Write + Send>(
         out: Out {
             writer: Mutex::new(writer),
             sideband: None,
+            stderr: opts.stderr.clone(),
         },
         hash,
         req: Requested::default(),

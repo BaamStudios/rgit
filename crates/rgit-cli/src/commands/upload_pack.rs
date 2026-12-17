@@ -249,6 +249,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.on_diagnostic = Some(Box::new(|level, text| {
         eprintln!("{}", rgit_messages::prefixed(level, text))
     }));
+    opts.on_stderr = Some(Box::new(|data| {
+        use std::io::Write as _;
+        let _ = std::io::stderr().write_all(data);
+    }));
     opts.message_dir = std::env::current_dir().ok();
     super::pack_objects::tune_allocator();
     // Whether a pack may fetch missing promisor objects: only in a partial
