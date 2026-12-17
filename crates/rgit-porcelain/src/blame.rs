@@ -257,6 +257,61 @@ pub struct Scoreboard<'r> {
     /// subtrees of a nested path are mostly the same from commit to
     /// commit, so only the trees that changed are read.
     lookups: RefCell<HashMap<Vec<u8>, HashMap<ObjectId, Found>>>,
+    /// Origins holding contents they were handed or loaded as a parent
+    /// (cost in bytes, and the origins ordered by the time of their commit,
+    /// the one needed last first). A long history leaves thousands of
+    /// commits waiting with a version of the file each; over
+    /// [`HELD_BUDGET`] the ones needed last are dropped (and read again if
+    /// they are ever needed).
+    held: RefCell<Held>,
+    /// The line ids of versions dropped by [`Scoreboard::trim_held`]: hashing
+    /// the lines of a big file again is what costs most when the version
+    /// is read back (at most [`IDS_BUDGET`] bytes).
+    kept_ids: RefCell<(usize, HashMap<usize, Vec<u32>>)>,
+}
+
+/// Bytes of line ids kept for dropped versions at most.
+const IDS_BUDGET: usize = 256 << 20;
+
+/// What [`Scoreboard::held`] counts: the bytes kept, the origins ordered by
+/// time, and how many origins share each version (by address): a version
+/// handed down a long chain of commits that did not touch the file is one
+/// copy in memory and is counted once.
+#[derive(Default)]
+struct Held {
+    bytes: usize,
+    order: BinaryHeap<Reverse<(i64, usize)>>,
+    users: HashMap<usize, usize>,
+}
+
+impl Held {
+    fn add(&mut self, blob: &Rc<Blob>) {
+        let n = self.users.entry(Rc::as_ptr(blob) as usize).or_insert(0);
+        *n += 1;
+        if *n == 1 {
+            self.bytes += blob_cost(blob);
+        }
+    }
+
+    fn remove(&mut self, blob: &Rc<Blob>) {
+        let key = Rc::as_ptr(blob) as usize;
+        if let Some(n) = self.users.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                self.users.remove(&key);
+                self.bytes = self.bytes.saturating_sub(blob_cost(blob));
+            }
+        }
+    }
+}
+
+/// Bytes of file versions kept for waiting commits at most (see
+/// [`Scoreboard::held`]).
+const HELD_BUDGET: usize = 192 << 20;
+
+/// What a version of the file takes in memory.
+fn blob_cost(b: &Blob) -> usize {
+    b.data.len() + b.bounds.len() * 20
 }
 
 /// A [`Scoreboard::lookup`] result: mode and blob id of the file, if any.
@@ -314,6 +369,8 @@ impl<'r> Scoreboard<'r> {
             reverse_start: None,
             dense: RefCell::new((0, Vec::new())),
             lookups: RefCell::new(HashMap::new()),
+            held: RefCell::new(Held::default()),
+            kept_ids: RefCell::new((0, HashMap::new())),
         }
     }
 
@@ -450,9 +507,59 @@ impl<'r> Scoreboard<'r> {
             Some(conv) => conv(&origin.path, data),
             None => data,
         };
-        let blob = Rc::new(Blob::new(data));
-        let _ = origin.content.set(blob.clone());
+        let blob = Blob::new(data);
+        let kept = self.kept_ids.borrow_mut().1.remove(&o);
+        if let Some(ids) = kept {
+            let mut k = self.kept_ids.borrow_mut();
+            k.0 = k.0.saturating_sub(ids.len() * 4);
+            if ids.len() == blob.len() {
+                let _ = blob.ids.set(ids);
+            }
+        }
+        let blob = Rc::new(blob);
+        self.hold(o, &blob);
         Ok(blob)
+    }
+
+    /// Keep `blob` as the contents of origin `o` (if it has none yet).
+    fn hold(&self, o: usize, blob: &Rc<Blob>) {
+        let origin = &self.origins[o];
+        if origin.content.set(blob.clone()).is_err() || self.nodes[origin.commit].id.is_null() {
+            return;
+        }
+        let mut held = self.held.borrow_mut();
+        held.add(blob);
+        held.order
+            .push(Reverse((self.nodes[origin.commit].time, o)));
+    }
+
+    /// Drop the contents kept for the commits that are needed last while
+    /// more than [`HELD_BUDGET`] is kept.
+    fn trim_held(&mut self) {
+        while self.held.borrow().bytes > HELD_BUDGET {
+            let Some(Reverse((_, o))) = self.held.borrow_mut().order.pop() else {
+                break;
+            };
+            if let Some(c) = self.origins[o].content.take() {
+                self.held.borrow_mut().remove(&c);
+                // (A version shared with other origins stays in memory
+                // with its ids; they are copied for this origin.)
+                if let Some(ids) = c.ids.get() {
+                    let mut k = self.kept_ids.borrow_mut();
+                    if k.0 + ids.len() * 4 <= IDS_BUDGET {
+                        k.0 += ids.len() * 4;
+                        k.1.insert(o, ids.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Forget the contents of origin `o` (its lines have moved on).
+    fn release(&mut self, o: usize) {
+        if let Some(c) = self.origins[o].content.take() {
+            self.held.borrow_mut().remove(&c);
+        }
     }
 
     /// `-S <revs-file>`: more grafts (commits and their parents).
@@ -556,12 +663,13 @@ impl<'r> Scoreboard<'r> {
             }
             for (o, es) in groups.into_iter().rev() {
                 self.pass_blame(n, o, es)?;
+                self.trim_held();
                 // Its lines have moved on: the contents are needed again
                 // only if more arrive (then they are read again), so they
                 // do not pile up over the history. The pseudo commit's
                 // contents cannot be read again and stay.
                 if !self.nodes[self.origins[o].commit].id.is_null() {
-                    self.origins[o].content.take();
+                    self.release(o);
                 }
             }
         }
@@ -603,7 +711,7 @@ impl<'r> Scoreboard<'r> {
                 if (same_path || self.textconv.is_none())
                     && let Some(c) = self.origins[o].content.get().cloned()
                 {
-                    let _ = self.origins[po].content.set(c);
+                    self.hold(po, &c);
                 }
                 let moved = entries
                     .into_iter()
