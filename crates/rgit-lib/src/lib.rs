@@ -281,7 +281,7 @@ pub use diff::{
     FileStats, Hunk, HunkLines, Hunks, LineOrigin, Patch, StatOptions, WordDiff,
 };
 pub use error::{Diagnostic, Error, Level, Result, Source};
-pub use grep::{GrepFile, GrepLine, GrepLines, GrepMatches, GrepOptions, GrepSource};
+pub use grep::{GrepFile, GrepLine, GrepLines, GrepMatches, GrepOptions, GrepSource, GrepStop};
 pub use history::{
     Blame, BlameHunk, BlameLine, BlameOptions, DescribeOptions, Description, PatternSyntax,
 };
