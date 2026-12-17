@@ -34,3 +34,9 @@ fn forge_primitive_types_are_send() {
     send::<rgit::Streams>();
     send::<std::sync::Arc<dyn rgit::Connector>>();
 }
+
+#[test]
+fn text_diff_types_are_send() {
+    send::<rgit::TextDiffOptions>();
+    send::<rgit::TextDiff>();
+}

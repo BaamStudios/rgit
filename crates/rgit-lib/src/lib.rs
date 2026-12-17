@@ -252,6 +252,7 @@ mod shortlog;
 mod signature;
 mod signing;
 mod status;
+mod text_diff;
 mod tree_editor;
 mod worktree_content;
 
@@ -340,6 +341,7 @@ pub use status::{
     RenameSource, Renames, State, Status, StatusEntry, StatusOptions, SubmoduleStatus,
     UntrackedFiles, UpstreamStatus,
 };
+pub use text_diff::{TextDiff, TextDiffOptions, diff_text};
 pub use tree_editor::{TreeConflict, TreeEdit, TreeEditor, TreePathProblem};
 pub use worktree_content::{
     AttrState, AttrValue, AttributeChecker, AttributeSource, ContentConverter,
