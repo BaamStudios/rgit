@@ -579,13 +579,15 @@ impl State<'_, '_> {
             return Ok(());
         }
 
-        // A `HEAD` named by an update that does not follow it (`HEAD` is
-        // re-pointed in this very transaction) is not touched because its
-        // old branch changes: moving `HEAD` and deleting the branch it
-        // pointed to go together.
+        // Library extension (`RefUpdate::head_moves_with_branch`): a `HEAD`
+        // that the transaction re-points itself is not touched again
+        // because its old branch changes, so moving `HEAD` and deleting
+        // the branch it pointed to go together. git refuses that.
         if q.name != "HEAD"
             && !q.parents.iter().any(|p| p == "HEAD")
-            && !updates.iter().any(|x| x.name == "HEAD" && x.no_deref)
+            && !updates
+                .iter()
+                .any(|x| x.name == "HEAD" && x.no_deref && x.head_moves_with_branch)
             && self.head_referent.as_deref() == Some(q.name.as_str())
         {
             self.occupy("HEAD", Origin::ViaReferent(q.name.clone()))?;
