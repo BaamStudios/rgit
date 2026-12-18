@@ -362,7 +362,9 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
                     &it.name,
                 )));
             }
-            let loaded = self.load(&next).ok_or_else(|| self.missing(it))?;
+            let loaded = self
+                .load(&next)
+                .ok_or_else(|| Error::fatal(msg::missing_object(&next.to_hex(), &it.name)))?;
             if loaded.kind != claimed {
                 self.sink.error(
                     &msg::not_a_commit(&next.to_hex(), claimed.name())

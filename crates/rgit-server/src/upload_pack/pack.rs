@@ -253,12 +253,26 @@ fn relay_events<R: Read, W: Write>(
                         let mut res = send_uri_sections(&mut s.out, &lines);
                         for p in early_progress.drain(..) {
                             res = res.and_then(|()| {
-                                Ok(relay(&mut s.out.writer, mode, BAND_PROGRESS, &p)?)
+                                Ok(relay(
+                                    &mut s.out.writer,
+                                    s.opts.on_stderr.as_ref(),
+                                    mode,
+                                    BAND_PROGRESS,
+                                    &p,
+                                )?)
                             });
                         }
                         let mut rest = rest;
                         held = rest.pop();
-                        res.and_then(|()| Ok(relay(&mut s.out.writer, mode, BAND_DATA, &rest)?))
+                        res.and_then(|()| {
+                            Ok(relay(
+                                &mut s.out.writer,
+                                s.opts.on_stderr.as_ref(),
+                                mode,
+                                BAND_DATA,
+                                &rest,
+                            )?)
+                        })
                     }
                 }
             }
@@ -275,11 +289,23 @@ fn relay_events<R: Read, W: Write>(
                 chunk.extend(held.take());
                 chunk.extend_from_slice(&data);
                 held = last;
-                relay(&mut s.out.writer, mode, BAND_DATA, &chunk).map_err(Error::from)
+                relay(
+                    &mut s.out.writer,
+                    s.opts.on_stderr.as_ref(),
+                    mode,
+                    BAND_DATA,
+                    &chunk,
+                )
+                .map_err(Error::from)
             }
-            Some(Event::Progress(data)) => {
-                relay(&mut s.out.writer, mode, BAND_PROGRESS, &data).map_err(Error::from)
-            }
+            Some(Event::Progress(data)) => relay(
+                &mut s.out.writer,
+                s.opts.on_stderr.as_ref(),
+                mode,
+                BAND_PROGRESS,
+                &data,
+            )
+            .map_err(Error::from),
             // Quiet for a while: an empty data packet.
             None => s.out.writer.write_data(&[BAND_DATA]).map_err(Error::from),
         }
@@ -299,7 +325,13 @@ fn finish_ok<R: Read, W: Write>(
     held: Option<u8>,
 ) -> Result<()> {
     if let Some(last) = held {
-        relay(&mut s.out.writer, request.band, BAND_DATA, &[last])?;
+        relay(
+            &mut s.out.writer,
+            s.opts.on_stderr.as_ref(),
+            request.band,
+            BAND_DATA,
+            &[last],
+        )?;
     }
     Ok(())
 }
@@ -310,7 +342,13 @@ fn finish_failed<R: Read, W: Write>(s: &mut Session<'_, R, W>, request: &PackReq
     s.opts
         .diagnostic(rgit_messages::Level::Error, msg::PACK_OBJECTS_DIED);
     let w = &mut s.out.writer;
-    let _ = relay(w, request.band, BAND_ERROR, msg::ABORTING_PACKET.as_bytes());
+    let _ = relay(
+        w,
+        s.opts.on_stderr.as_ref(),
+        request.band,
+        BAND_ERROR,
+        msg::ABORTING_PACKET.as_bytes(),
+    );
     let _ = w.flush_io();
     Error::fatal(msg::ABORTING)
 }
@@ -619,9 +657,10 @@ fn send_uri_sections<W: Write>(out: &mut super::serve::Output<W>, lines: &[Strin
 }
 
 /// Send `data` on `band`; without a sideband the pack goes out as it is
-/// and everything else to our standard error.
+/// and everything else to `stderr` (see [`Options::on_stderr`](super::Options::on_stderr)).
 fn relay<W: Write>(
     w: &mut rgit_protocol::Writer<W>,
+    stderr: Option<&super::StderrSink>,
     mode: Option<SidebandMode>,
     band: u8,
     data: &[u8],
@@ -635,7 +674,9 @@ fn relay<W: Write>(
             Ok(())
         }
         None => {
-            let _ = std::io::stderr().write_all(data);
+            if let Some(sink) = stderr {
+                sink(data);
+            }
             Ok(())
         }
     }

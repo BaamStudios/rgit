@@ -108,6 +108,9 @@ pub type Activity = Box<dyn Fn() + Send + Sync>;
 /// A callback, see [`Options::on_diagnostic`].
 pub type Diagnostics = Box<dyn Fn(Level, &str) + Send + Sync>;
 
+/// A callback, see [`Options::on_stderr`].
+pub type StderrSink = Box<dyn Fn(&[u8]) + Send + Sync>;
+
 /// How to serve.
 pub struct Options {
     /// The protocol version the client asked for (`GIT_PROTOCOL`).
@@ -137,6 +140,11 @@ pub struct Options {
     /// without prefix or newline. `None` drops them. The command line
     /// prints them with [`rgit_messages::prefixed`].
     pub on_diagnostic: Option<Diagnostics>,
+    /// Receives what git's upload-pack writes to its own standard error
+    /// when the client asked for no sideband: the progress and error text
+    /// of the pack. `None` drops it. The command line writes it to the
+    /// process's standard error.
+    pub on_stderr: Option<StderrSink>,
     /// The directory configuration files are named relative to in
     /// messages (git names them relative to its current directory).
     /// `None` names them as they were loaded.
@@ -184,6 +192,7 @@ impl Options {
             sideband_all: None,
             namespace: None,
             on_diagnostic: None,
+            on_stderr: None,
             message_dir: None,
             cancel: None,
             release_memory: None,

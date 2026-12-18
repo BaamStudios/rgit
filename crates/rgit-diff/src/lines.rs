@@ -105,9 +105,17 @@ pub fn split_lines(data: &[u8]) -> Vec<&[u8]> {
 
 /// Gives every distinct line an id, across any number of texts (for
 /// [`crate::diff_interned`]).
+///
+/// An open-addressing table of ids; the bytes of all distinct lines live
+/// in one buffer and every line is hashed once (lookup and insertion share
+/// the hash, the table grows from the stored hashes).
 #[derive(Default)]
 pub struct Interner {
-    map: FastMap<Vec<u8>, u32>,
+    /// Id + 1 per slot (0: empty); the length is a power of two.
+    table: Vec<u32>,
+    /// Hash and byte range in `bytes` of every id.
+    entries: Vec<(u64, usize, u32)>,
+    bytes: Vec<u8>,
 }
 
 impl Interner {
@@ -117,17 +125,56 @@ impl Interner {
 
     /// The id of `line`.
     pub fn id(&mut self, line: &[u8]) -> u32 {
-        if let Some(&id) = self.map.get(line) {
-            return id;
+        let mut hasher = LineHasher::default();
+        hasher.write(line);
+        let h = hasher.finish();
+        // The multiplication leaves the best bits at the top.
+        let spread = |h: u64| (h ^ (h >> 32)) as usize;
+        if !self.table.is_empty() {
+            let mask = self.table.len() - 1;
+            let mut at = spread(h) & mask;
+            loop {
+                let slot = self.table[at];
+                if slot == 0 {
+                    break;
+                }
+                let (eh, start, len) = self.entries[slot as usize - 1];
+                if eh == h
+                    && len as usize == line.len()
+                    && &self.bytes[start..start + line.len()] == line
+                {
+                    return slot - 1;
+                }
+                at = (at + 1) & mask;
+            }
         }
-        let id = self.map.len() as u32;
-        self.map.insert(line.to_vec(), id);
+        let id = self.entries.len() as u32;
+        if (self.entries.len() + 1) * 2 > self.table.len() {
+            let size = (self.table.len() * 2).max(1024);
+            self.table = vec![0; size];
+            let mask = size - 1;
+            for (i, &(eh, _, _)) in self.entries.iter().enumerate() {
+                let mut at = spread(eh) & mask;
+                while self.table[at] != 0 {
+                    at = (at + 1) & mask;
+                }
+                self.table[at] = i as u32 + 1;
+            }
+        }
+        let mask = self.table.len() - 1;
+        let mut at = spread(h) & mask;
+        while self.table[at] != 0 {
+            at = (at + 1) & mask;
+        }
+        self.table[at] = id + 1;
+        self.entries.push((h, self.bytes.len(), line.len() as u32));
+        self.bytes.extend_from_slice(line);
         id
     }
 
     /// One more than the largest id handed out.
     pub fn classes(&self) -> usize {
-        self.map.len()
+        self.entries.len()
     }
 }
 

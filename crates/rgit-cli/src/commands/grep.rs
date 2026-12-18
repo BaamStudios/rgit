@@ -33,8 +33,10 @@
 //!   the submodule's path; pathspecs apply to those full paths.
 //! - Replace refs (`core.useReplaceRefs`) apply per repository.
 //!
-//! Not implemented yet: the built-in function name patterns of `diff=<language>` drivers (#147); threads (`--threads`
-//! is validated and otherwise ignored).
+//! Not implemented yet: the built-in function name patterns of `diff=<language>` drivers (#147).
+//!
+//! Work tree, index and tree searches run on `--threads` / `grep.threads` workers (default: the
+//! number of cores, at most 8); the output stays in path order.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};

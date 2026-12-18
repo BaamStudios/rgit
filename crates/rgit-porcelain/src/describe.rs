@@ -59,7 +59,7 @@ pub fn collect_names<S: RefStore + ?Sized>(
     opts: &Names<'_>,
 ) -> Result<OidMap<Name>, String> {
     let listed = store
-        .iter(&IterOptions {
+        .iter_streaming(&IterOptions {
             // Without `--all` only tags are candidates.
             prefix: if opts.all {
                 String::new()
@@ -71,7 +71,9 @@ pub fn collect_names<S: RefStore + ?Sized>(
         .map_err(|e| e.to_string())?;
     let filtered = !opts.patterns.is_empty() || !opts.excludes.is_empty();
     let mut names: OidMap<Name> = OidMap::default();
+    names.reserve(512);
     for item in listed {
+        let item = item.map_err(|e| e.to_string())?;
         let IterItem::Ref(r) = item else { continue };
         let Some(oid) = r.oid else { continue };
         let refname = r.name.as_str();
@@ -211,7 +213,7 @@ pub fn search(
     commit: &ObjectId,
     s: &Search,
 ) -> Result<Outcome, ObjectId> {
-    search_cached(objects, names, commit, s, &mut OidMap::default())
+    search_with(objects, names, commit, s, None)
 }
 
 /// [`search`] with the commits it reads kept in `cache`, for many searches
@@ -226,6 +228,16 @@ pub fn search_cached(
     commit: &ObjectId,
     s: &Search,
     cache: &mut OidMap<CommitInfo>,
+) -> Result<Outcome, ObjectId> {
+    search_with(objects, names, commit, s, Some(cache))
+}
+
+fn search_with(
+    objects: &dyn ObjectLookup,
+    names: &OidMap<Name>,
+    commit: &ObjectId,
+    s: &Search,
+    cache: Option<&mut OidMap<CommitInfo>>,
 ) -> Result<Outcome, ObjectId> {
     let use_of = |id: &ObjectId| {
         names.get(id).map(|n| {
@@ -254,13 +266,13 @@ pub fn search_cached(
 /// commit-graph when there is one.
 struct CachedCommits<'a> {
     objects: &'a dyn ObjectLookup,
-    cache: &'a mut OidMap<CommitInfo>,
+    cache: Option<&'a mut OidMap<CommitInfo>>,
 }
 
 impl CommitSource for CachedCommits<'_> {
     type Error = ObjectId;
     fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ObjectId> {
-        if let Some(c) = self.cache.get(id) {
+        if let Some(c) = self.cache.as_ref().and_then(|c| c.get(id)) {
             return Ok(c.clone());
         }
         let info = match self.objects.commit_summary(id) {
@@ -273,7 +285,9 @@ impl CommitSource for CachedCommits<'_> {
             }
             .load(id)?,
         };
-        self.cache.insert(*id, info.clone());
+        if let Some(cache) = self.cache.as_mut() {
+            cache.insert(*id, info.clone());
+        }
         Ok(info)
     }
 }

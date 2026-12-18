@@ -11,8 +11,8 @@ use rgit_odb::{LooseOptions, LooseStore};
 use rgit_pack::{DeltaBaseCache, PackSet};
 
 use super::{
-    Checker, ERROR_OBJECT, ERROR_PACK, Emit, Event, HAS, KIND_SHIFT, PROMISOR, Step, USED,
-    kind_code, messages as msg, severity_of,
+    Checker, ERROR_OBJECT, ERROR_PACK, Emit, Event, HAS, KIND_SHIFT, NUM_MASK, PROMISOR, Step,
+    USED, code_kind, kind_code, messages as msg, num_in, severity_of,
 };
 use crate::Repo;
 
@@ -21,6 +21,15 @@ use crate::Repo;
 /// mostly close before them, a cache of a sixth of the usual size reads
 /// git.git as fast and keeps 120 MB less.
 const SCAN_DELTA_BASE_CACHE_LIMIT: usize = 16 << 20;
+
+/// Most threads reading one pack with `connectivity_only`.
+const MAX_SCAN_THREADS: usize = 4;
+/// Objects per unit of work of those threads.
+const SCAN_CHUNK: usize = 4096;
+/// How many chunks may be read ahead of the one being entered.
+const SCAN_LOOKAHEAD: usize = 12;
+/// A link code whose target is not among the numbered objects yet.
+const UNNUMBERED: u32 = NUM_MASK;
 
 /// Largest `.gitattributes` blob git parses (100 MiB).
 const MAX_ATTRIBUTES_SIZE: usize = 100 << 20;
@@ -74,7 +83,7 @@ fn loose_ids(dir: &Path, hash: HashKind) -> Vec<(ObjectId, PathBuf)> {
 #[derive(Default)]
 pub(super) struct LinkBuf {
     links: Vec<(ObjectId, ObjectKind)>,
-    nums: Vec<u32>,
+    codes: Vec<u32>,
     /// With `name_objects`: the paths of tree entries (`name` or
     /// `name/`), ending at `ends[i]`.
     paths: Vec<u8>,
@@ -84,7 +93,7 @@ pub(super) struct LinkBuf {
 impl LinkBuf {
     fn clear(&mut self) {
         self.links.clear();
-        self.nums.clear();
+        self.codes.clear();
         self.paths.clear();
         self.ends.clear();
     }
@@ -361,6 +370,15 @@ impl Checker {
         });
         let promisor = pack.is_promisor();
         let hash = self.hash;
+        if self.opts.connectivity_only && !promisor && !self.opts.name_objects {
+            let threads = std::thread::available_parallelism()
+                .map_or(1, std::num::NonZero::get)
+                .min(MAX_SCAN_THREADS);
+            if threads > 1 && entries.len() >= 4 * SCAN_CHUNK {
+                self.scan_pack_parallel(pack, &entries, threads, emit);
+                return;
+            }
+        }
         for (i, (offset, pos)) in entries.into_iter().enumerate() {
             if i % 256 == 0 && self.cancelled() {
                 return;
@@ -446,6 +464,109 @@ impl Checker {
                 }
             }
         }
+    }
+
+    /// `connectivity_only` over one pack: threads read the objects and look
+    /// up the numbers of their links, this thread enters the objects in
+    /// the order git does.
+    fn scan_pack_parallel(
+        &mut self,
+        pack: &rgit_pack::Pack,
+        entries: &[(u64, u32)],
+        threads: usize,
+        emit: &mut Emit<'_>,
+    ) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Condvar, Mutex};
+
+        struct Slots {
+            ready: Vec<Option<ChunkOut>>,
+            consumed: usize,
+        }
+        let hash = self.hash;
+        let chunks: Vec<&[(u64, u32)]> = entries.chunks(SCAN_CHUNK).collect();
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let slots = Mutex::new(Slots {
+            ready: (0..chunks.len()).map(|_| None).collect(),
+            consumed: 0,
+        });
+        let changed = Condvar::new();
+        let (fan, ids) = (self.fan.clone(), self.ids.clone());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    let mut cache = DeltaBaseCache::new(SCAN_DELTA_BASE_CACHE_LIMIT);
+                    let mut numbers = vec![None; 1 << 14].into_boxed_slice();
+                    let mut links = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= chunks.len() {
+                            return;
+                        }
+                        {
+                            let mut g = slots.lock().expect("no panic while locked");
+                            while i >= g.consumed + SCAN_LOOKAHEAD && !stop.load(Ordering::Relaxed)
+                            {
+                                g = changed.wait(g).expect("no panic while locked");
+                            }
+                        }
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let out = scan_chunk(
+                            pack,
+                            chunks[i],
+                            hash,
+                            &fan,
+                            &ids,
+                            &mut cache,
+                            &mut numbers,
+                            &mut links,
+                        );
+                        slots.lock().expect("no panic while locked").ready[i] = Some(out);
+                        changed.notify_all();
+                    }
+                });
+            }
+            for c in 0..chunks.len() {
+                if self.cancelled() {
+                    break;
+                }
+                let mut out = {
+                    let mut g = slots.lock().expect("no panic while locked");
+                    while g.ready[c].is_none() {
+                        g = changed.wait(g).expect("no panic while locked");
+                    }
+                    g.consumed = c + 1;
+                    changed.notify_all();
+                    g.ready[c].take().expect("checked above")
+                };
+                let mut start = 0usize;
+                let mut missing = out.missing.iter();
+                let items = std::mem::take(&mut out.items);
+                for item in items {
+                    let end = item.links_end as usize;
+                    for code in &mut out.codes[start..end] {
+                        if *code & NUM_MASK == UNNUMBERED {
+                            let id = missing.next().expect("a missing id per unnumbered link");
+                            *code = self.number(id) | (*code & !NUM_MASK);
+                        }
+                    }
+                    self.apply_object(
+                        &item.oid,
+                        item.kind,
+                        &out.codes[start..end],
+                        item.broken.as_deref(),
+                        None,
+                        emit,
+                    );
+                    start = end;
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            changed.notify_all();
+        });
     }
 
     fn mark_promisor(&mut self, id: &ObjectId) {
@@ -539,7 +660,29 @@ impl Checker {
                 ObjectKind::Blob => {}
             }
         }
-        if let Some(cause) = &broken {
+        buf.codes.clear();
+        for i in 0..buf.links.len() {
+            let (lid, lkind) = buf.links[i];
+            let t = self.number(&lid);
+            buf.codes
+                .push(t | u32::from(kind_code(lkind)) << KIND_SHIFT);
+        }
+        let paths = names.then_some((&buf.paths[..], &buf.ends[..]));
+        self.apply_object(oid, kind, &buf.codes, broken.as_deref(), paths, emit);
+    }
+
+    /// Enter an object into the table with its links (`codes`: the numbers
+    /// of the targets with their types, see [`KIND_SHIFT`]).
+    fn apply_object(
+        &mut self,
+        oid: &ObjectId,
+        kind: ObjectKind,
+        codes: &[u32],
+        broken: Option<&str>,
+        paths: Option<(&[u8], &[u32])>,
+        emit: &mut Emit<'_>,
+    ) {
+        if let Some(cause) = broken {
             emit(Event::TreeError { id: oid, cause });
             if !self.opts.connectivity_only {
                 emit(Event::BrokenLinks { id: oid, kind });
@@ -549,16 +692,14 @@ impl Checker {
         // An object is known with one type; a link that wants another one
         // is broken.
         let mut mismatch = false;
-        for i in 0..buf.links.len() {
-            let (lid, lkind) = buf.links[i];
-            // With connectivity_only the objects enter git's table when the
-            // walk meets them.
-            let t = self.number(&lid);
-            buf.nums.push(t);
+        for &code in codes {
+            let t = code & NUM_MASK;
+            let lkind = code_kind((code >> KIND_SHIFT) as u8);
             self.flags[t as usize] |= USED;
             match self.kind_of(t) {
                 None => self.set_kind(t, lkind),
                 Some(k) if k != lkind => {
+                    let lid = *self.id(t);
                     emit(Event::TypeMismatch {
                         id: &lid,
                         is: k,
@@ -592,16 +733,15 @@ impl Checker {
         self.set_kind(n, kind);
         self.objects += 1;
         self.link_start[n as usize] = self.links.len() as u32;
-        self.link_len[n as usize] = buf.nums.len() as u32;
-        for (i, &t) in buf.nums.iter().enumerate() {
-            self.links
-                .push(t | u32::from(kind_code(buf.links[i].1)) << KIND_SHIFT);
+        self.link_len[n as usize] = codes.len() as u32;
+        for &code in codes {
+            self.links.push(code);
         }
-        if names {
+        if let Some((bytes, ends)) = paths {
             let base = self.path_bytes.len() as u32;
-            self.path_bytes.extend_from_slice(&buf.paths);
-            let mut ends = buf.ends.iter();
-            for _ in 0..buf.nums.len() {
+            self.path_bytes.extend_from_slice(bytes);
+            let mut ends = ends.iter();
+            for _ in 0..codes.len() {
                 let end = ends.next().copied().unwrap_or(0);
                 self.link_path_end.push(base + end);
             }
@@ -738,6 +878,133 @@ impl Checker {
             }
         }
     }
+}
+
+/// What was found for one packed object by [`scan_chunk`].
+struct Scanned {
+    oid: ObjectId,
+    kind: ObjectKind,
+    broken: Option<String>,
+    /// The end of its link codes in [`ChunkOut::codes`].
+    links_end: u32,
+}
+
+/// The objects of one chunk of a pack, in the order of the chunk.
+#[derive(Default)]
+struct ChunkOut {
+    items: Vec<Scanned>,
+    /// Link codes ([`KIND_SHIFT`]); [`UNNUMBERED`] for targets that are not
+    /// among the objects found on disk.
+    codes: Vec<u32>,
+    /// The ids of those targets, in the order of their codes.
+    missing: Vec<ObjectId>,
+}
+
+/// Read the objects at `entries` (offset, index position) and look up the
+/// numbers of their links. Does what `Checker::note_object` does with
+/// `connectivity_only`, up to entering the object.
+#[allow(clippy::too_many_arguments)]
+fn scan_chunk(
+    pack: &rgit_pack::Pack,
+    entries: &[(u64, u32)],
+    hash: HashKind,
+    fan: &[u32],
+    ids: &[ObjectId],
+    cache: &mut DeltaBaseCache,
+    numbers: &mut [Option<(ObjectId, u32)>],
+    links: &mut Vec<(ObjectId, ObjectKind)>,
+) -> ChunkOut {
+    let index = pack.index();
+    let mut out = ChunkOut::default();
+    out.items.reserve(entries.len());
+    for &(offset, pos) in entries {
+        let oid = index.id_at(pos);
+        let Ok((kind, _)) = pack.object_info(offset) else {
+            continue;
+        };
+        let mut broken = None;
+        let kind = if kind == ObjectKind::Blob {
+            kind
+        } else {
+            let Ok(o) = pack.read_at(offset, cache, &mut |_| None) else {
+                continue;
+            };
+            links.clear();
+            broken = extract_links(hash, o.kind, &o.data, links);
+            for &(lid, lkind) in links.iter() {
+                let b = lid.as_bytes();
+                let slot = (usize::from(b[2]) << 8 | usize::from(b[3])) & (numbers.len() - 1);
+                let t = match numbers[slot] {
+                    Some((cached, n)) if cached == lid => Some(n),
+                    _ => {
+                        let n = num_in(fan, ids, &lid);
+                        if let Some(n) = n {
+                            numbers[slot] = Some((lid, n));
+                        }
+                        n
+                    }
+                };
+                let t = t.unwrap_or_else(|| {
+                    out.missing.push(lid);
+                    UNNUMBERED
+                });
+                out.codes
+                    .push(t | u32::from(kind_code(lkind)) << KIND_SHIFT);
+            }
+            o.kind
+        };
+        out.items.push(Scanned {
+            oid,
+            kind,
+            broken,
+            links_end: out.codes.len() as u32,
+        });
+    }
+    out
+}
+
+/// The links of an object for `connectivity_only`; the error of a tree
+/// that cannot be read to its end.
+fn extract_links(
+    hash: HashKind,
+    kind: ObjectKind,
+    data: &[u8],
+    out: &mut Vec<(ObjectId, ObjectKind)>,
+) -> Option<String> {
+    match kind {
+        ObjectKind::Tree => {
+            for e in TreeIter::new(hash, data) {
+                match e {
+                    Ok(e) => match e.mode_bits & 0o170000 {
+                        0o040000 => out.push((e.oid, ObjectKind::Tree)),
+                        // Submodule commits live elsewhere.
+                        0o160000 => {}
+                        _ => out.push((e.oid, ObjectKind::Blob)),
+                    },
+                    Err(err) => return Some(err.to_string()),
+                }
+            }
+        }
+        ObjectKind::Commit => {
+            if let Ok(c) = rgit_object::CommitScan::scan(hash, data) {
+                if let Ok(t) = rgit_object::Commit::tree_of_data(hash, data) {
+                    out.push((t, ObjectKind::Tree));
+                }
+                for p in c.parents.as_deref().unwrap_or_default() {
+                    out.push((*p, ObjectKind::Commit));
+                }
+            }
+        }
+        ObjectKind::Tag => {
+            if let Ok(t) = rgit_object::Tag::parse(hash, data) {
+                if let (Ok(target), Ok(k)) = (t.object(), t.target_kind()) {
+                    out.push((target, k));
+                }
+            }
+        }
+        ObjectKind::Blob => {}
+    }
+    None
 }
 
 /// The ids an object refers to (for promisor objects).

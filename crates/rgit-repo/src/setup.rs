@@ -288,6 +288,16 @@ struct Candidate {
     abs: PathBuf,
     /// The repository configuration file, as messages show it.
     config_display: PathBuf,
+    /// `abs` with symbolic links resolved, looked up once.
+    real: std::cell::OnceCell<PathBuf>,
+}
+
+impl Candidate {
+    /// [`path::real_path_lossy`] of `abs`, resolved on the first call.
+    fn real(&self, cwd: &Path) -> &Path {
+        self.real
+            .get_or_init(|| path::real_path_lossy(&self.abs, cwd))
+    }
 }
 
 fn explicit(opts: &SetupOptions, given: &Path) -> Result<Setup, Error> {
@@ -303,6 +313,7 @@ fn explicit(opts: &SetupOptions, given: &Path) -> Result<Setup, Error> {
             display: target.clone(),
             config_display: rgit_fs::path::join(&target, "config"),
             abs: target,
+            real: Default::default(),
         }
     } else {
         if given.as_os_str().is_empty() || !layout::is_git_directory(&abs, cwd, &ov) {
@@ -312,6 +323,7 @@ fn explicit(opts: &SetupOptions, given: &Path) -> Result<Setup, Error> {
             display: given.to_path_buf(),
             config_display: rgit_fs::path::join(given, "config"),
             abs,
+            real: Default::default(),
         }
     };
     let format = read_format(opts, &cand)?;
@@ -354,7 +366,7 @@ fn configured_work_tree(
         return Ok(WorkTree::Conflict);
     }
     let value = layout::bytes_to_path(cfg.as_bytes());
-    let base = path::real_path_lossy(&cand.abs, &opts.cwd);
+    let base = cand.real(&opts.cwd).to_path_buf();
     // git enters the directory, so it must exist.
     let resolved = rgit_fs::path::canonicalize(rgit_fs::path::join(&base, &value)).and_then(|p| {
         if p.is_dir() {
@@ -408,7 +420,7 @@ fn read_format(opts: &SetupOptions, cand: &Candidate) -> Result<RepositoryFormat
     // unless `extensions.worktreeConfig` is on: then they apply to every
     // worktree and its own `config.worktree` can override them
     // (git-worktree(1), CONFIGURATION FILE).
-    let own_dir = path::real_path_lossy(&cand.abs, &opts.cwd);
+    let own_dir = cand.real(&opts.cwd).to_path_buf();
     if format.worktree_config {
         let file = rgit_fs::path::join(&own_dir, "config.worktree");
         if let Ok(data) = std::fs::read(&file) {
@@ -440,11 +452,7 @@ fn finish(
     let cwd = &opts.cwd;
     let (git_dir, new_cwd, prefix) = match &work_tree {
         Some(wt) => match path::prefix_of(cwd, wt) {
-            Some(prefix) => (
-                path::real_path_lossy(&cand.abs, cwd),
-                wt.clone(),
-                Some(prefix),
-            ),
+            Some(prefix) => (cand.real(cwd).to_path_buf(), wt.clone(), Some(prefix)),
             None => (cand.display, cwd.clone(), None),
         },
         None => (cand.display, cwd.clone(), None),
@@ -536,6 +544,7 @@ fn search(
                     display: gitdir.clone(),
                     config_display: rgit_fs::path::join(&gitdir, "config"),
                     abs: gitdir.clone(),
+                    real: Default::default(),
                 },
                 None => Candidate {
                     display: if dir == *cwd {
@@ -545,6 +554,7 @@ fn search(
                     },
                     config_display: PathBuf::from(".git/config"),
                     abs: gitdir.clone(),
+                    real: Default::default(),
                 },
             };
             let format = read_format(opts, &cand)?;
@@ -599,6 +609,7 @@ fn search(
                 },
                 config_display: PathBuf::from("./config"),
                 abs: dir.clone(),
+                real: Default::default(),
             };
             let format = read_format(opts, &cand)?;
             let mut warnings = own_warnings;

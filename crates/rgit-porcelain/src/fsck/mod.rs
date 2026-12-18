@@ -409,6 +409,35 @@ const KIND_BITS: u8 = 5;
 const KIND_SHIFT: u32 = 30;
 const NUM_MASK: u32 = (1 << KIND_SHIFT) - 1;
 
+/// The number of `id` among the sorted `ids` (`fan` as in
+/// [`Checker::set_ids`]), if it is one of them.
+fn num_in(fan: &[u32], ids: &[ObjectId], id: &ObjectId) -> Option<u32> {
+    let b = id.as_bytes();
+    let p = usize::from(b[0]) << 8 | usize::from(b[1]);
+    let (mut lo, mut hi) = (fan[p] as usize, fan[p + 1] as usize);
+    // Compare the leading eight bytes as a number first (ids are
+    // sorted, so their leading bytes are too).
+    let lead = |b: &[u8]| u64::from_be_bytes(b[..8].try_into().expect("ids are longer"));
+    let want = lead(b);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let have = ids[mid].as_bytes();
+        let order = match lead(have).cmp(&want) {
+            std::cmp::Ordering::Equal => have.cmp(b),
+            other => other,
+        };
+        match order {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal if ids[mid].kind() == id.kind() => {
+                return Some(mid as u32);
+            }
+            std::cmp::Ordering::Equal => break,
+        }
+    }
+    None
+}
+
 fn kind_code(kind: ObjectKind) -> u8 {
     match kind {
         ObjectKind::Commit => 0,
@@ -441,10 +470,10 @@ pub struct Checker {
     /// `.gitattributes` / `.gitmodules` blobs named by trees.
     special: Vec<(ObjectId, SpecialFile)>,
     /// The objects found on disk, sorted: their numbers.
-    ids: Vec<ObjectId>,
+    ids: std::sync::Arc<Vec<ObjectId>>,
     /// `fan[p]`: the first number whose id starts with more than the
     /// 16-bit prefix `p - 1`.
-    fan: Vec<u32>,
+    fan: std::sync::Arc<Vec<u32>>,
     /// Objects only referred to, numbered after `ids`.
     extra: rgit_hash::OidMap<u32>,
     extra_ids: Vec<ObjectId>,
@@ -534,8 +563,8 @@ impl Checker {
             max_pathname_len: cfg.max_pathname_len,
             big_file_threshold: repo.odb.big_file_threshold(),
             special: Vec::new(),
-            ids: Vec::new(),
-            fan: Vec::new(),
+            ids: std::sync::Arc::new(Vec::new()),
+            fan: std::sync::Arc::new(Vec::new()),
             extra: rgit_hash::OidMap::default(),
             extra_ids: Vec::new(),
             num_cache: vec![None; 256].into_boxed_slice(),
@@ -605,8 +634,8 @@ impl Checker {
         for i in 1..fan.len() {
             fan[i] += fan[i - 1];
         }
-        self.fan = fan;
-        self.ids = ids;
+        self.fan = std::sync::Arc::new(fan);
+        self.ids = std::sync::Arc::new(ids);
         self.flags = vec![0; n];
         self.link_start = vec![0; n];
         self.link_len = vec![0; n];
@@ -617,30 +646,7 @@ impl Checker {
 
     /// The number of `id`, if it has one.
     fn num(&self, id: &ObjectId) -> Option<u32> {
-        let b = id.as_bytes();
-        let p = usize::from(b[0]) << 8 | usize::from(b[1]);
-        let (mut lo, mut hi) = (self.fan[p] as usize, self.fan[p + 1] as usize);
-        // Compare the leading eight bytes as a number first (ids are
-        // sorted, so their leading bytes are too).
-        let lead = |b: &[u8]| u64::from_be_bytes(b[..8].try_into().expect("ids are longer"));
-        let want = lead(b);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let have = self.ids[mid].as_bytes();
-            let order = match lead(have).cmp(&want) {
-                std::cmp::Ordering::Equal => have.cmp(b),
-                other => other,
-            };
-            match order {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal if self.ids[mid].kind() == id.kind() => {
-                    return Some(mid as u32);
-                }
-                std::cmp::Ordering::Equal => break,
-            }
-        }
-        self.extra.get(id).copied()
+        num_in(&self.fan, &self.ids, id).or_else(|| self.extra.get(id).copied())
     }
 
     /// The number of `id`, given one if it has none.

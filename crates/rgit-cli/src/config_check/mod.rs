@@ -54,6 +54,12 @@ pub(crate) struct Rule {
 /// Whether the canonical entry `name` is the rule key `key` (`x` stands
 /// for any subsection).
 fn key_matches(key: &str, name: &str) -> bool {
+    // Every form below starts with the section: most rules fail on its
+    // first byte, which spares the dot searches (this runs for each
+    // configuration entry against each rule).
+    if key.as_bytes().first() != name.as_bytes().first() {
+        return false;
+    }
     let (Some(first), Some(last)) = (name.find('.'), name.rfind('.')) else {
         return false;
     };
@@ -70,15 +76,48 @@ fn key_matches(key: &str, name: &str) -> bool {
     rs == &name[..first] && rk == &name[last + 1..]
 }
 
+/// The positions of the rules by the first byte of their key, in rule
+/// order: an entry is compared with the few rules of its section's initial
+/// only (built on first use).
+struct ByInitial {
+    rules: Vec<Vec<u16>>,
+    crules: Vec<Vec<u16>>,
+}
+
+fn by_initial() -> &'static ByInitial {
+    static INDEX: std::sync::OnceLock<ByInitial> = std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut rules = vec![Vec::new(); 256];
+        let mut crules = vec![Vec::new(); 256];
+        for (i, r) in rules::RULES.iter().enumerate() {
+            if let Some(&b) = r.key.as_bytes().first() {
+                rules[b as usize].push(i as u16);
+            }
+        }
+        for (i, r) in crules::CRULES.iter().enumerate() {
+            if let Some(&b) = r.key.as_bytes().first() {
+                crules[b as usize].push(i as u16);
+            }
+        }
+        ByInitial { rules, crules }
+    })
+}
+
 /// The rule for a canonical entry name, if any.
 fn rule_for(name: &str) -> Option<&'static Rule> {
-    rules::RULES.iter().find(|r| key_matches(r.key, name))
+    let b = *name.as_bytes().first()?;
+    by_initial().rules[b as usize]
+        .iter()
+        .map(|&i| &rules::RULES[i as usize])
+        .find(|r| key_matches(r.key, name))
 }
 
 /// The value rule for a canonical entry name, if any.
 fn crule_for(name: &str, command: &str) -> Option<&'static custom::CRule> {
-    crules::CRULES
+    let b = *name.as_bytes().first()?;
+    by_initial().crules[b as usize]
         .iter()
+        .map(|&i| &crules::CRULES[i as usize])
         .find(|r| key_matches(r.key, name) && r.cmds.has(command))
 }
 
