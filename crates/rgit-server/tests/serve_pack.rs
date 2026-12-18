@@ -380,3 +380,130 @@ fn cancelled_generation_stops() {
     let err = generate(&repo, &request, &cancel, &mut lines, Vec::new()).unwrap_err();
     assert!(matches!(err, PackError::Cancelled), "{err}");
 }
+
+/// The `srv` repository of [`fixture`] with a reachability bitmap (and its
+/// name-hash cache) over everything.
+fn bitmapped() -> Fixture {
+    fixture().git(["-C", "srv", "repack", "-adbq"])
+}
+
+fn open_odb(fx: &Fixture) -> ObjectDatabase {
+    ObjectDatabase::open_with_packs(
+        fx.work_dir().join("srv/.git/objects"),
+        HashKind::Sha1,
+        LooseOptions::default(),
+        &rgit_odb::ObjectDirs::default(),
+    )
+}
+
+#[test]
+fn bitmap_listing_is_what_the_walk_finds() {
+    use rgit_pack::write::ListedObject;
+    use rgit_server::pack_gen::bitmap;
+    let fx = bitmapped();
+    if fx.is_skipped() {
+        return;
+    }
+    let odb = open_odb(&fx);
+    let env = bitmap::Env::QUIET;
+    let index = bitmap::open(odb.packs().unwrap().set(), &env).expect("a bitmap");
+    assert!(index.has_hash_cache(), "git writes the name-hash cache");
+    let id = |name: &str| {
+        rgit_hash::ObjectId::from_hex(HashKind::Sha1, rev(&fx, name).as_bytes()).unwrap()
+    };
+    for (wants, haves) in [
+        (vec![id("main")], vec![]),
+        (vec![id("main")], vec![id("main~1")]),
+        (vec![id("v1")], vec![id("main~2")]),
+        (vec![id("main"), id("v1")], vec![id("main~1")]),
+    ] {
+        let listed: Vec<ListedObject> =
+            bitmap::list(&index, &odb, HashKind::Sha1, &wants, &haves).expect("listed");
+        let walked = bitmap::walk(&odb, HashKind::Sha1, &wants, &haves, &env).expect("walked");
+        let ids: Vec<_> = listed.iter().map(|o| o.id).collect();
+        assert_eq!(ids, walked, "{wants:?} not {haves:?}");
+        // Kinds are the real ones, and the files carry the hash of their
+        // path (the commits and the trees of this history have none).
+        for o in &listed {
+            let (kind, _) = odb
+                .header(&o.id)
+                .unwrap()
+                .map(|h| (h.kind, h.size))
+                .unwrap();
+            assert_eq!(o.kind, kind);
+            let blob = o.kind == rgit_object::ObjectKind::Blob;
+            assert_eq!(o.name_hash != 0, blob, "{:?}", o.kind);
+        }
+        let hash = |name: &str| rgit_pack::bitmap::name_hash_v1(name.as_bytes());
+        for o in listed
+            .iter()
+            .filter(|o| o.kind == rgit_object::ObjectKind::Blob)
+        {
+            assert!(
+                ["one", "two", "three"]
+                    .iter()
+                    .any(|n| hash(n) == o.name_hash)
+            );
+        }
+    }
+    // Nothing asked for, nothing to answer.
+    assert!(bitmap::list(&index, &odb, HashKind::Sha1, &[], &[]).is_none());
+}
+
+#[test]
+fn fetches_from_a_bitmapped_repository() {
+    let fx = bitmapped();
+    if fx.is_skipped() {
+        return;
+    }
+    let (main, old) = (rev(&fx, "main"), rev(&fx, "main~1"));
+    let ask = |extra: &[&str], have: Option<&str>| {
+        let want = format!("want {main}");
+        let have = have.map(|h| format!("have {h}"));
+        let mut lines = vec!["command=fetch", "0001", &want, "ofs-delta"];
+        lines.extend_from_slice(extra);
+        if let Some(h) = &have {
+            lines.push(h);
+        }
+        lines.extend(["done", "0000"]);
+        serve(&fx, "", ProtocolVersion::V2, &request(&lines))
+    };
+    // A whole clone, with the options a clone may carry.
+    for (n, extra) in [&["include-tag"][..], &["thin-pack"][..], &[][..]]
+        .into_iter()
+        .enumerate()
+    {
+        let reply = ask(extra, None);
+        assert!(reply.progress.is_empty() || !reply.progress.contains("error"));
+        let dst = receive(&fx, &format!("dst{n}"), &reply.pack);
+        let (ok, text) = git(&fx, &dst, &["fsck", "--no-dangling"], b"");
+        assert!(ok, "fsck: {text}");
+        let (ok, text) = git(&fx, &dst, &["rev-list", "--objects", &main], b"");
+        assert!(ok, "{text}");
+        assert_eq!(text.lines().count(), 9);
+    }
+    // What the reader lacks, with the old history at hand.
+    let full = ask(&[], Some(&old));
+    let thin = ask(&["thin-pack"], Some(&old));
+    for (n, pack) in [full.pack, thin.pack].into_iter().enumerate() {
+        let history = serve(
+            &fx,
+            "",
+            ProtocolVersion::V2,
+            &request(&[
+                "command=fetch",
+                "0001",
+                &format!("want {old}"),
+                "done",
+                "0000",
+            ]),
+        );
+        let dst = receive(&fx, &format!("inc{n}"), &history.pack);
+        let (ok, text) = git(&fx, &dst, &["index-pack", "--stdin", "--fix-thin"], &pack);
+        assert!(ok, "{text}");
+        let (ok, text) = git(&fx, &dst, &["fsck", "--no-dangling"], b"");
+        assert!(ok, "fsck: {text}");
+        let (ok, text) = git(&fx, &dst, &["cat-file", "-e", &main], b"");
+        assert!(ok, "{text}");
+    }
+}

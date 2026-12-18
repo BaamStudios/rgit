@@ -405,16 +405,22 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     if let Some(release) = opts.release_memory {
         release();
     }
-    let mut reps = choose_representations(&listed, &index, &thin_index, packs, opts);
     let verbatim = opts
         .verbatim
         .as_ref()
         .map_or(0, |v| v.packs.len().min(listed.len()));
+    // The objects sent verbatim come first; their representation is
+    // looked up below, the others' here.
+    let mut reps = choose_representations(&listed, verbatim, &index, &thin_index, packs, opts);
     if let Some(v) = &opts.verbatim {
         for pos in 0..verbatim {
-            if let Some(rep) = verbatim_rep(&listed[pos].id, v.packs[pos], &index, packs) {
-                reps[pos] = rep;
-            }
+            reps[pos] = match verbatim_rep(&listed[pos].id, v.packs[pos], &index, packs) {
+                Some(rep) => rep,
+                None if opts.reuse_object => {
+                    choose_representation(&listed[pos].id, &index, &thin_index, packs, opts)
+                }
+                None => Rep::Whole,
+            };
         }
     }
     // Every entry header was read: let go of the pages of the packs.
@@ -1072,9 +1078,11 @@ fn effective_threads(requested: usize) -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
-/// Pick a stored representation for every object.
+/// Pick a stored representation for every object after the first `skip`
+/// ones (which get a placeholder).
 fn choose_representations(
     listed: &[ListedObject],
+    skip: usize,
     index: &OidMap<usize>,
     thin: &OidMap<usize>,
     packs: &[Arc<Pack>],
@@ -1083,6 +1091,8 @@ fn choose_representations(
     if !opts.reuse_object {
         return listed.iter().map(|_| Rep::Whole).collect();
     }
+    let (head, listed) = listed.split_at(skip.min(listed.len()));
+    let mut reps: Vec<Rep> = head.iter().map(|_| Rep::Whole).collect();
     // Every object is looked up on its own: by several threads for large
     // lists.
     const CHUNK: usize = 1 << 15;
@@ -1090,10 +1100,12 @@ fn choose_representations(
         .min(listed.len().div_ceil(CHUNK))
         .max(1);
     if threads == 1 {
-        return listed
-            .iter()
-            .map(|o| choose_representation(&o.id, index, thin, packs, opts))
-            .collect();
+        reps.extend(
+            listed
+                .iter()
+                .map(|o| choose_representation(&o.id, index, thin, packs, opts)),
+        );
+        return reps;
     }
     let chunk = listed.len().div_ceil(threads);
     std::thread::scope(|s| {
@@ -1118,11 +1130,11 @@ fn choose_representations(
                 })
             })
             .collect();
-        let mut out = Vec::with_capacity(listed.len());
+        reps.reserve(listed.len());
         for p in parts {
-            out.extend(p.join().expect("representation thread"));
+            reps.extend(p.join().expect("representation thread"));
         }
-        out
+        reps
     })
 }
 

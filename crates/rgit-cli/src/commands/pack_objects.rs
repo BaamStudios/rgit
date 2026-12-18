@@ -470,6 +470,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The walk reads many trees; a part of the usual cache serves it as
     // well (set back to the whole when the objects are ordered).
     let mut walk_cache = None;
+    let mut bitmap_listed = None;
+    let mut opened_bitmap = None;
     let (listed, bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
         let packs = crate::housekeeping::store::local_packs(&odb, &[]);
         let discarded = crate::housekeeping::cruft::read_pack_list(&mut input, &packs)?;
@@ -578,8 +580,34 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             bitmap_env: crate::bitmaps::env(),
             ..pack_gen::PackRepo::new(hash, &odb, &config)
         };
-        let found =
-            pack_gen::enumerate(&lib, &selection, None).map_err(|e| {
+        // With a reachability bitmap that is used for the whole pack
+        // (see `plan`), the bitmap names the objects and no walk is
+        // needed.
+        let bitmap_walk = revs.get()
+            && stdout.get()
+            && !cruft.get()
+            && !pack_loose_unreachable.get()
+            && !(local.get()
+                || incremental.get()
+                || unpacked.get()
+                || honor_pack_keep.get()
+                || !keep_pack.borrow().is_empty())
+            && match use_bitmap.get() {
+                -1 => config
+                    .bool("pack.usebitmaps")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(true),
+                v => v > 0,
+            };
+        let from_bitmap = if bitmap_walk {
+            pack_gen::enumerate_bitmap(&lib, &selection)
+        } else {
+            None
+        };
+        let found = match from_bitmap {
+            Some(found) => found,
+            None => pack_gen::enumerate(&lib, &selection, None).map_err(|e| {
                 // git names the unreadable parent first, then the commit.
                 if let pack_gen::PackError::Write(w) = &e {
                     if let Some(parent) = w.missing_parent() {
@@ -587,7 +615,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     }
                 }
                 Die::from_error(&e)
-            })?;
+            })?,
+        };
+        bitmap_listed = found.bitmap_listed;
+        opened_bitmap = found.bitmap;
         haves = found.haves;
         wants = found.wants;
         has_shallow = found.has_shallow;
@@ -733,6 +764,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             wants: &wants,
             has_shallow,
             walk_cache,
+            bitmap_listed,
+            bitmap: opened_bitmap,
             tags: &tags,
             use_bitmaps,
             stdout: stdout.get(),
