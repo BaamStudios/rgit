@@ -1301,9 +1301,27 @@ fn filters_with_trees_reachable_at_several_depths() {
         &["rev-parse", "HEAD~1^0"],
         &["rev-list", "HEAD~2"],
         &["log", "-1", "HEAD~3"],
+        // `cat-file` resolves names with its own parser.
+        &["cat-file", "-t", "HEAD~2"],
+        &["cat-file", "-s", "HEAD~2"],
+        &["cat-file", "-e", "HEAD~2"],
+        &["cat-file", "-p", "HEAD~2"],
+        &["cat-file", "commit", "HEAD~2"],
+        &["cat-file", "-t", "HEAD~1"],
+        &["cat-file", "-e", "HEAD~1"],
+        &["cat-file", "-t", "HEAD~1^"],
+        &["cat-file", "-t", "HEAD~1^0"],
+        &["cat-file", "-t", "HEAD~1~"],
+        &["cat-file", "-t", "HEAD~1^{tree}"],
     ] {
         fx.compare(argv)
-            .checks([Check::ExitCode, Check::Stderr])
+            .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+            .run();
+    }
+    for mode in ["--batch", "--batch-check"] {
+        fx.compare(["cat-file", mode])
+            .stdin("HEAD~2\nHEAD~1^\nHEAD~1\nHEAD~0\n")
+            .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
             .run();
     }
 }
