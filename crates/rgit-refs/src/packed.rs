@@ -241,19 +241,33 @@ pub struct PackedIndex {
     lines: Vec<u32>,
 }
 
+/// Which bytes are hexadecimal digits.
+const HEX: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = (i as u8).is_ascii_hexdigit();
+        i += 1;
+    }
+    table
+};
+
 impl PackedIndex {
     /// Indexes `data`; `None` when [`PackedRefs::parse`] would reject the
     /// file or reorder its entries (then only it gives the answer).
     pub fn new(data: Vec<u8>, kind: HashKind) -> Option<Self> {
         let hex_len = kind.hex_len();
-        let is_hex = |h: &[u8]| h.len() == hex_len && h.iter().all(u8::is_ascii_hexdigit);
-        let mut lines: Vec<u32> = Vec::new();
+        // Branch-free over the digits, a table instead of three range
+        // tests (a file of thousands of references is read per process).
+        let is_hex =
+            |h: &[u8]| h.len() == hex_len && h.iter().fold(true, |a, &b| a & HEX[b as usize]);
+        let mut lines: Vec<u32> = Vec::with_capacity(data.len() / 64);
         let mut sorted = false;
         // Whether the last line was a reference without a `^` line yet.
         let mut peelable = false;
         let mut pos = 0usize;
         while pos < data.len() {
-            let nl = pos + data[pos..].iter().position(|&b| b == b'\n')?;
+            let nl = pos + memchr::memchr(b'\n', &data[pos..])?;
             let line = &data[pos..nl];
             if pos == 0 {
                 if let Some(t) = line.strip_prefix(b"# pack-refs with:") {
