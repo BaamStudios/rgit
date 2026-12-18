@@ -3761,7 +3761,14 @@ fn user_settings(
         .filter(|&c| c > 0)
         .unwrap_or(80);
     Ok(Settings {
-        mailmap: mailmap::Mailmap::load(repo).0,
+        // The mailmap (a file read, a blob resolved) only for formats that
+        // show a mapped name or address.
+        mailmap: match pretty {
+            Pretty::User { format, .. } if !format.is_empty() && !format_maps_idents(format) => {
+                rgit_porcelain::pretty::Mailmap::default()
+            }
+            _ => mailmap::Mailmap::load(repo).0,
+        },
         date_mode,
         date_ctx: DateContext::from_env(),
         color,
@@ -4091,7 +4098,14 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         _ => None,
     };
     let style = Style {
-        mailmap: use_mailmap.then(|| mailmap::Mailmap::load(repo).0),
+        // A user format maps through its own settings; the style's mailmap
+        // is for the built-in formats and the author/committer filters.
+        mailmap: (use_mailmap
+            && match &pretty {
+                Pretty::User { format, .. } => format.is_empty() || ident_grep,
+                _ => true,
+            })
+        .then(|| mailmap::Mailmap::load(repo).0),
         pretty,
         date_mode: opts.date_mode.clone(),
         date_ctx: DateContext::from_env(),
@@ -5126,6 +5140,22 @@ fn settle_sources(
             add(&mut queue, &mut seen, p);
         }
     }
+}
+
+/// Whether a user format can show a name or address through the mailmap:
+/// `%aN`, `%aE`, `%aL`, the same for the committer, `%gN` and `%gE`, also
+/// behind the `+`, `-` and space modifiers.
+fn format_maps_idents(format: &[u8]) -> bool {
+    format.iter().enumerate().any(|(i, &b)| {
+        if b != b'%' {
+            return false;
+        }
+        let mut rest = &format[i + 1..];
+        if let [b'+' | b'-' | b' ', tail @ ..] = rest {
+            rest = tail;
+        }
+        matches!(rest, [b'a' | b'c' | b'g', b'N' | b'E' | b'L', ..])
+    })
 }
 
 /// Whether a user format can show decorations: `%d`, `%D` or `%(decorate...)`,

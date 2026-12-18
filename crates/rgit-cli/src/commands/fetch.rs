@@ -1021,12 +1021,17 @@ fn fetch_multiple(
     quiet: bool,
 ) -> CmdResult {
     let jobs = match args.jobs {
-        Some(0) => std::thread::available_parallelism().map_or(1, |n| n.get() as i64),
         Some(n) => n,
         None => {
             let config = repo::config(ctx, setup);
             config.int("fetch.parallel").ok().flatten().unwrap_or(1)
         }
+    };
+    // 0 (also from the configuration): as many as there are processors.
+    let jobs = if jobs == 0 {
+        std::thread::available_parallelism().map_or(1, |n| n.get() as i64)
+    } else {
+        jobs
     }
     .max(1);
     if args.write_fetch_head && !args.dry_run && !args.append {
@@ -1037,27 +1042,26 @@ fn fetch_multiple(
         trace_parallel(jobs.min(names.len() as i64));
     }
     let mut code = 0;
-    for name in names {
-        if !quiet && !args.porcelain {
-            crate::argv::outln(&msg::fetching(name));
-        }
-        let mut argv = vec!["fetch".to_owned()];
-        argv.extend(args.child_options());
-        if parallel {
-            argv.push("--end-of-options".into());
-        }
-        argv.push(name.clone());
-        let child = match run_with_reflog_action(ctx, &argv, None) {
-            Ok(c) => c,
-            Err(die) => die.emit(),
-        };
-        if child != 0 {
-            if parallel {
-                eprintln!("{}", msg::could_not_fetch_code(name, child));
-            } else {
-                eprintln!("error: {}", msg::could_not_fetch(name));
-            }
+    if parallel {
+        if !run_parallel(ctx, args, names, jobs as usize, quiet) {
             code = 1;
+        }
+    } else {
+        for name in names {
+            if !quiet && !args.porcelain {
+                crate::argv::outln(&msg::fetching(name));
+            }
+            let mut argv = vec!["fetch".to_owned()];
+            argv.extend(args.child_options());
+            argv.push(name.clone());
+            let child = match run_with_reflog_action(ctx, &argv, None) {
+                Ok(c) => c,
+                Err(die) => die.emit(),
+            };
+            if child != 0 {
+                eprintln!("error: {}", msg::could_not_fetch(name));
+                code = 1;
+            }
         }
     }
     if parallel {
@@ -1067,6 +1071,214 @@ fn fetch_multiple(
         maintenance(ctx, quiet, args.refetch);
     }
     Ok(code)
+}
+
+/// One child of [`run_parallel`] still running.
+struct Running {
+    task: usize,
+    child: std::process::Child,
+    /// Output received while another child owned the terminal.
+    buf: Vec<u8>,
+}
+
+/// Gives the terminal to the next occupied slot after the one that had it
+/// (`last`, wrapping around) when nobody has it, showing what that child
+/// printed so far.
+fn pick_owner(
+    slots: &mut [Option<Running>],
+    owner: &mut Option<usize>,
+    last: &mut usize,
+    write: &dyn Fn(&[u8]),
+) {
+    if owner.is_some() {
+        return;
+    }
+    let n = slots.len();
+    if let Some(i) = (1..=n)
+        .map(|k| (*last + k) % n)
+        .find(|&i| slots[i].is_some())
+    {
+        *owner = Some(i);
+        *last = i;
+        if let Some(r) = slots[i].as_mut() {
+            write(&std::mem::take(&mut r.buf));
+        }
+    }
+}
+
+/// What the reader threads tell the scheduler.
+enum Event {
+    Data(usize, Vec<u8>),
+    Eof(usize),
+}
+
+/// Fetches the remotes with up to `jobs` child processes at a time.
+/// Returns whether every child succeeded.
+///
+/// Output follows git: `Fetching <remote>` (standard output) appears when
+/// a child starts; the children's standard output and standard error go to
+/// standard error. The first child passes its output through live (then the next
+/// occupied slot after its own, wrapping around); the others are collected and shown once a child ends: that
+/// child's own output first, then the finished ones in the order they
+/// ended, then the next owner takes over.
+fn run_parallel(ctx: &Context, args: &Args, names: &[String], jobs: usize, quiet: bool) -> bool {
+    use crate::argv::CommandArgs as _;
+    use std::io::{Read as _, Write as _};
+    use std::process::Stdio;
+    let slots_n = jobs.min(names.len()).max(1);
+    let mut ok = true;
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
+        return false;
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<Event>();
+    let mut slots: Vec<Option<Running>> = (0..slots_n).map(|_| None).collect();
+    let mut owner: Option<usize> = None;
+    let mut last_owner = slots_n - 1;
+    // Output of finished children that did not own the terminal, in
+    // the order they ended.
+    let mut finished: Vec<u8> = Vec::new();
+    let mut next = 0;
+    let mut readers: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    let write_err = |bytes: &[u8]| {
+        let mut err = crate::argv::stderr();
+        let _ = err.write_all(bytes);
+        let _ = err.flush();
+    };
+    loop {
+        // The next occupied slot owns the terminal when nobody does
+        // (chosen before new children start; the scan goes on after the slot
+        // that had it last).
+        pick_owner(&mut slots, &mut owner, &mut last_owner, &write_err);
+        // Start children in the free slots, lowest first.
+        for slot in slots.iter_mut() {
+            if slot.is_some() || next >= names.len() {
+                continue;
+            }
+            let name = &names[next];
+            if !quiet && !args.porcelain {
+                crate::argv::outln(&msg::fetching(name));
+                let _ = rgit_fs::stdio::stdout().lock().flush();
+            }
+            let mut argv = vec!["fetch".to_owned()];
+            argv.extend(args.child_options());
+            argv.push("--end-of-options".into());
+            argv.push(name.clone());
+            let mut params: Vec<String> = ctx
+                .config_parameters_env()
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect();
+            params.push(format!(
+                "{}={}",
+                crate::context::sq_quote("fetch.bundleURI"),
+                crate::context::sq_quote("")
+            ));
+            let spawned = std::io::pipe().ok().and_then(|(reader, writer)| {
+                let w2 = writer.try_clone().ok()?;
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.raw_args(&argv)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::from(writer))
+                    .stderr(Stdio::from(w2));
+                for (k, v) in ctx.child_env() {
+                    cmd.env(k, v);
+                }
+                cmd.env("GIT_CONFIG_PARAMETERS", params.join(" "));
+                let child = cmd.spawn().ok()?;
+                Some((child, reader))
+            });
+            let task = next;
+            next += 1;
+            match spawned {
+                Some((child, mut reader)) => {
+                    let tx = tx.clone();
+                    readers.push(std::thread::spawn(move || {
+                        let mut chunk = vec![0u8; 16 * 1024];
+                        loop {
+                            match reader.read(&mut chunk) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if tx.send(Event::Data(task, chunk[..n].to_vec())).is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        let _ = tx.send(Event::Eof(task));
+                    }));
+                    *slot = Some(Running {
+                        task,
+                        child,
+                        buf: Vec::new(),
+                    });
+                }
+                None => {
+                    ok = false;
+                    let m = format!("{}\n", msg::could_not_fetch_code(name, 255));
+                    if owner.is_none() {
+                        write_err(m.as_bytes());
+                    } else {
+                        finished.extend_from_slice(m.as_bytes());
+                    }
+                }
+            }
+        }
+        pick_owner(&mut slots, &mut owner, &mut last_owner, &write_err);
+        if slots.iter().all(Option::is_none) && next >= names.len() {
+            if !finished.is_empty() {
+                write_err(&std::mem::take(&mut finished));
+            }
+            break;
+        }
+        let Ok(event) = rx.recv() else {
+            break;
+        };
+        let find = |slots: &[Option<Running>], task: usize| {
+            slots
+                .iter()
+                .position(|s| s.as_ref().is_some_and(|r| r.task == task))
+        };
+        match event {
+            Event::Data(task, bytes) => {
+                if let Some(i) = find(&slots, task) {
+                    if owner == Some(i) {
+                        write_err(&bytes);
+                    } else if let Some(r) = slots[i].as_mut() {
+                        r.buf.extend_from_slice(&bytes);
+                    }
+                }
+            }
+            Event::Eof(task) => {
+                let Some(i) = find(&slots, task) else {
+                    continue;
+                };
+                let Some(mut r) = slots[i].take() else {
+                    continue;
+                };
+                let code = r
+                    .child
+                    .wait()
+                    .map_or(255, |s| s.code().unwrap_or(255));
+                if code != 0 {
+                    ok = false;
+                    r.buf.extend_from_slice(
+                        format!("{}\n", msg::could_not_fetch_code(&names[task], code)).as_bytes(),
+                    );
+                }
+                if owner == Some(i) {
+                    write_err(&r.buf);
+                    write_err(&std::mem::take(&mut finished));
+                    owner = None;
+                } else {
+                    finished.extend_from_slice(&r.buf);
+                }
+            }
+        }
+    }
+    for h in readers {
+        let _ = h.join();
+    }
+    ok
 }
 
 /// The automatic maintenance after fetching (a `maintenance run --auto`
@@ -1317,6 +1529,7 @@ fn fetch_bundle_uri_once(repo: &LocalRepo, connect: &ConnectSettings<'_>) -> Res
         .ok()
         .flatten()
         .map(|v| v.to_str_lossy().into_owned())
+        .filter(|v| !v.is_empty())
     else {
         return Ok(());
     };

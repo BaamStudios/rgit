@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 crc32fast = "1.5.0"
 # zlib-rs: pure Rust zlib (Zlib license), as in rgit-odb and rgit-pack.
+memchr = "2.8"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 rgit-bstr = { path = "../rgit-bstr" }
 rgit-date = { path = "../rgit-date" }

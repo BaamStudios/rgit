@@ -23,7 +23,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rgit_commitgraph::{Graph, LoadOptions};
 use rgit_config::ConfigSet;
@@ -70,8 +70,14 @@ struct GraphSource {
     dirs: Vec<PathBuf>,
     options: LoadOptions,
     paranoid: bool,
+    /// Asked when the graph is first needed: `false` leaves it unused
+    /// (replace refs exist, which the graph does not know).
+    usable: Option<GraphGate>,
     graph: OnceLock<Option<Graph>>,
 }
+
+/// See [`GraphSource::usable`].
+type GraphGate = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// The parts of a repository that change the history the objects
 /// describe, shared by all walks: shallow boundaries, the graft file and
@@ -178,8 +184,25 @@ impl History {
             dirs,
             options,
             paranoid,
+            usable: None,
             graph: OnceLock::new(),
         });
+    }
+
+    /// [`History::use_commit_graph`], where `usable` is asked when the
+    /// graph is first needed: with `false` no commit is read from it
+    /// (see [`Objects::replacement_gate`]).
+    pub fn use_commit_graph_when(
+        &mut self,
+        dirs: Vec<PathBuf>,
+        options: LoadOptions,
+        paranoid: bool,
+        usable: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        self.use_commit_graph(dirs, options, paranoid);
+        if let Some(src) = self.graph.as_mut() {
+            src.usable = Some(Box::new(usable));
+        }
     }
 
     /// The commits the history ends at (`$GIT_DIR/shallow`).
@@ -238,6 +261,9 @@ impl History {
         let src = self.graph.as_ref()?;
         src.graph
             .get_or_init(|| {
+                if src.usable.as_ref().is_some_and(|usable| !usable()) {
+                    return None;
+                }
                 let (g, diags) = commit_graph::load(&src.dirs, src.options);
                 for d in diags {
                     self.report(d);
@@ -299,6 +325,39 @@ pub fn odb_error(e: rgit_odb::Error) -> LookupError {
     }
 }
 
+/// Reads the replace refs, see [`Objects::set_replacements_with`].
+type ReplaceLoader = Box<dyn FnOnce() -> HashMap<ObjectId, ObjectId> + Send>;
+
+/// The replace refs, read when first needed.
+#[derive(Default)]
+struct Replacements {
+    map: OnceLock<HashMap<ObjectId, ObjectId>>,
+    loader: Mutex<Option<ReplaceLoader>>,
+}
+
+impl Replacements {
+    fn loaded(map: HashMap<ObjectId, ObjectId>) -> Replacements {
+        Replacements {
+            map: OnceLock::from(map),
+            loader: Mutex::new(None),
+        }
+    }
+
+    fn lazy(load: ReplaceLoader) -> Replacements {
+        Replacements {
+            map: OnceLock::new(),
+            loader: Mutex::new(Some(load)),
+        }
+    }
+
+    fn get(&self) -> &HashMap<ObjectId, ObjectId> {
+        self.map.get_or_init(|| {
+            let load = self.loader.lock().ok().and_then(|mut l| l.take());
+            load.map(|f| f()).unwrap_or_default()
+        })
+    }
+}
+
 /// The objects of a repository for the revision parser and the history
 /// walk: an object database `D` and a [`History`] `H`, each owned or
 /// borrowed.
@@ -313,7 +372,7 @@ pub struct Objects<D = ObjectDatabase, H = History> {
     dir: PathBuf,
     count: OnceCell<u64>,
     /// Replacements (`refs/replace/<id>`), see [`Objects::set_replacements`].
-    replace: HashMap<ObjectId, ObjectId>,
+    replace: Arc<Replacements>,
     replacing: bool,
     /// Commits read last (a walk reads each one several times).
     recent: RefCell<Recent>,
@@ -328,7 +387,7 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> Objects<D, H> {
             history,
             dir,
             count: OnceCell::new(),
-            replace: HashMap::new(),
+            replace: Arc::new(Replacements::default()),
             replacing: false,
             recent: RefCell::new(Recent::new(1024, 4 << 20)),
         }
@@ -353,7 +412,18 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> Objects<D, H> {
     /// (`original -> replacement`, git-replace(1)).
     pub fn set_replacements(&mut self, map: HashMap<ObjectId, ObjectId>) {
         self.replacing = true;
-        self.replace = map;
+        self.replace = Arc::new(Replacements::loaded(map));
+    }
+
+    /// Like [`Objects::set_replacements`], with the map read by `load`
+    /// when the first object is looked up (or the replacements are asked
+    /// for): a command that reads no object never lists the replace refs.
+    pub fn set_replacements_with(
+        &mut self,
+        load: impl FnOnce() -> HashMap<ObjectId, ObjectId> + Send + 'static,
+    ) {
+        self.replacing = true;
+        self.replace = Arc::new(Replacements::lazy(Box::new(load)));
     }
 
     /// Whether replace refs are in use (see [`Objects::set_replacements`]).
@@ -363,18 +433,27 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> Objects<D, H> {
 
     /// The replacements given to [`Objects::set_replacements`].
     pub fn replacements(&self) -> &HashMap<ObjectId, ObjectId> {
-        &self.replace
+        self.replace.get()
+    }
+
+    /// For [`History::use_commit_graph_when`]: whether the commit-graph
+    /// may be used, which is when there are no replace refs. Reads them
+    /// (once) when asked.
+    pub fn replacement_gate(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let replace = Arc::clone(&self.replace);
+        move || replace.get().is_empty()
     }
 
     /// `oid` after following its replacements; `Err` with git's message
     /// when the chain is too long or loops.
     fn replaced<'a>(&'a self, oid: &'a ObjectId) -> Result<&'a ObjectId, String> {
         let mut cur = oid;
-        if self.replace.is_empty() {
+        let replace = self.replacements();
+        if replace.is_empty() {
             return Ok(cur);
         }
         for _ in 0..rgit_odb::MAX_REPLACE_DEPTH {
-            match self.replace.get(cur) {
+            match replace.get(cur) {
                 Some(next) => cur = next,
                 None => return Ok(cur),
             }
@@ -496,7 +575,7 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> Objects<D, H> {
         first: usize,
         enough: &mut dyn FnMut(&[u8], bool) -> bool,
     ) -> bool {
-        self.replace.is_empty() && self.odb().with_packed_head(oid, kind, first, enough)
+        self.replacements().is_empty() && self.odb().with_packed_head(oid, kind, first, enough)
     }
 }
 
@@ -810,4 +889,29 @@ pub fn options_lenient(
         o.push_default = p;
     }
     o
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn replacements_are_listed_when_first_needed() {
+        let a = ObjectId::from_hex(HashKind::Sha1, &[b'a'; 40]).unwrap();
+        let b = ObjectId::from_hex(HashKind::Sha1, &[b'b'; 40]).unwrap();
+        static LISTED: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join("rgit-no-such-objects");
+        let odb = ObjectDatabase::open(dir.clone(), HashKind::Sha1, Default::default());
+        let mut objects = Objects::new(odb, History::new(HashSet::new()), dir);
+        objects.set_replacements_with(move || {
+            LISTED.fetch_add(1, Ordering::SeqCst);
+            HashMap::from([(a, b)])
+        });
+        assert!(objects.replacing());
+        assert_eq!(LISTED.load(Ordering::SeqCst), 0);
+        assert_eq!(objects.replacements().get(&a), Some(&b));
+        assert_eq!(objects.replacements().len(), 1);
+        assert_eq!(LISTED.load(Ordering::SeqCst), 1);
+    }
 }

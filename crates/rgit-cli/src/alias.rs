@@ -10,9 +10,9 @@
 
 use crate::argv::CommandArgs as _;
 use bstr::ByteSlice;
-use rgit_config::sources::{self, RepoConfig, ScopeFilter};
-use rgit_config::{ConfigSet, LoadOptions, StaticRepoFacts, SystemEnv};
-use rgit_repo::{Setup, SetupOptions, StandardProtectedConfig};
+use rgit_config::sources::{RepoConfig, ScopeFilter};
+use rgit_config::{ConfigSet, LoadOptions, SystemEnv};
+use rgit_repo::{Setup, SetupOptions};
 
 use crate::messages::help as msg;
 use crate::{Context, Die, repo};
@@ -48,22 +48,19 @@ impl EarlyConfig {
             if ctx.bare {
                 opts.implicit_work_tree = false;
             }
-            let mut protected = StandardProtectedConfig::new(&env, repo::command_line(ctx));
-            rgit_repo::discover(&opts, &mut protected).ok()?.ok()
+            let mut protected = crate::shared_config::Protected::new(repo::command_line(ctx));
+            let setup = rgit_repo::discover(&opts, &mut protected).ok()?.ok()?;
+            repo::remember_discovery(&opts, &setup);
+            Some(setup)
         });
         let mut config = ConfigSet::new();
         let result = match &setup {
             Some(setup) => {
-                let git_dir = setup.absolute_git_dir();
-                let branch = rgit_refs::read_head_file(&git_dir).ok().and_then(|h| {
-                    h.strip_prefix(b"ref: refs/heads/")
-                        .map(|r| r.trim_ascii_end().into())
-                });
-                let facts = StaticRepoFacts {
-                    git_dir: Some(git_dir.clone()),
-                    worktree: setup.work_tree.as_ref().map(|w| setup.cwd.join(w)),
-                    branch,
-                };
+                let git_dir = repo::absolute_git_dir(setup);
+                let facts = crate::shared_config::LazyFacts::new(
+                    git_dir.clone(),
+                    setup.work_tree.as_ref().map(|w| setup.cwd.join(w)),
+                );
                 // Paths in messages as git shows them: relative while we
                 // are still in the directory they are relative to.
                 let here = rgit_fs::path::current_dir().is_ok_and(|d| d == setup.cwd);
@@ -71,12 +68,12 @@ impl EarlyConfig {
                     common_dir: if here {
                         setup.common_dir.clone()
                     } else {
-                        setup.absolute_common_dir()
+                        repo::absolute_common_dir(setup)
                     },
                     git_dir,
-                    worktree_config: None,
+                    worktree_config: Some(setup.format.worktree_config),
                 };
-                sources::load_standard(
+                crate::shared_config::load_standard(
                     LoadOptions {
                         env: &env,
                         repo: Some(&facts),
@@ -88,7 +85,7 @@ impl EarlyConfig {
                     &mut config,
                 )
             }
-            None => sources::load_standard(
+            None => crate::shared_config::load_standard(
                 LoadOptions {
                     env: &env,
                     repo: None,

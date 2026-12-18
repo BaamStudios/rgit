@@ -22,7 +22,7 @@ use rgit_config::sources::{self, RepoConfig, ScopeFilter};
 use rgit_config::value::{self, BoolOrInt, IntWidth};
 use rgit_config::{
     CommandLine, ConfigSet, Entry, Environment, Level, LoadOptions, Loader, Origin, Scope,
-    SourceSpec, StaticRepoFacts, SystemEnv, WriteError, write,
+    SourceSpec, SystemEnv, WriteError, write,
 };
 use rgit_fs::{LockOptions, Timeout};
 
@@ -759,7 +759,6 @@ fn join(dir: &Path, name: &str) -> PathBuf {
 /// Moves to the top of the work tree and returns the prefix of the
 /// original directory.
 fn discover(ctx: &Context) -> Result<(Option<Repo>, String), Die> {
-    let env = SystemEnv::default();
     let mut opts = rgit_repo::SetupOptions::from_process().map_err(crate::repo::die)?;
     if let Some(d) = &ctx.git_dir {
         opts.git_dir = Some(d.into());
@@ -776,8 +775,7 @@ fn discover(ctx: &Context) -> Result<(Option<Repo>, String), Die> {
         compat_object_format: true,
         reftable: true,
     };
-    let mut protected =
-        rgit_repo::StandardProtectedConfig::new(&env, crate::repo::command_line(ctx));
+    let mut protected = crate::shared_config::Protected::new(crate::repo::command_line(ctx));
     let setup = match rgit_repo::discover(&opts, &mut protected) {
         // `git --git-dir=<not a repository> config` still reads (and
         // writes) `<dir>/config` without complaint.
@@ -1040,13 +1038,13 @@ impl<'o> Cmd<'o> {
         }
     }
 
-    fn repo_facts(&self) -> Option<StaticRepoFacts> {
+    fn repo_facts(&self) -> Option<crate::shared_config::LazyFacts<'_>> {
         let repo = self.repo.as_ref()?;
-        Some(StaticRepoFacts {
-            git_dir: Some(rgit_config::include::absolute(&repo.git_dir, &self.env)),
-            worktree: repo.worktree.clone(),
-            branch: current_branch(&repo.git_dir),
-        })
+        Some(crate::shared_config::LazyFacts::with_branch(
+            Some(rgit_config::include::absolute(&repo.git_dir, &self.env)),
+            repo.worktree.clone(),
+            || current_branch(&repo.git_dir),
+        ))
     }
 
     /// Load the configuration to read. `strict`: a missing or unreadable
@@ -1066,7 +1064,7 @@ impl<'o> Cmd<'o> {
                     git_dir: r.git_dir.clone(),
                     worktree_config: None,
                 });
-                sources::load_standard(
+                crate::shared_config::load_standard(
                     opts,
                     repo_cfg.as_ref(),
                     &self.command_line,
@@ -1559,7 +1557,7 @@ impl<'o> Cmd<'o> {
             worktree_config: None,
         });
         let mut set = ConfigSet::new();
-        sources::load_standard(
+        crate::shared_config::load_standard(
             opts,
             repo_cfg.as_ref(),
             &self.command_line,

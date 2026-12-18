@@ -66,10 +66,22 @@ pub fn discover(
     required: bool,
 ) -> Result<Discovery, SetupError> {
     let mut protected = StandardProtectedConfig::new(env, overrides);
+    discover_with(options, &mut protected, required)
+}
+
+/// [`discover`] with the protected configuration read by `protected`.
+///
+/// # Errors
+/// As [`discover`].
+pub fn discover_with(
+    options: &SetupOptions,
+    protected: &mut dyn rgit_repo::ProtectedConfig,
+    required: bool,
+) -> Result<Discovery, SetupError> {
     if required {
-        return rgit_repo::setup(options, &mut protected).map(Discovery::Found);
+        return rgit_repo::setup(options, protected).map(Discovery::Found);
     }
-    match rgit_repo::discover(options, &mut protected) {
+    match rgit_repo::discover(options, protected) {
         // Like git's gentle setup: a repository of an unknown format is
         // ignored with a warning.
         Err(
