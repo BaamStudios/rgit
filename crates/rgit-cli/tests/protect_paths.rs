@@ -260,3 +260,133 @@ fn checkout_reports_every_invalid_path() {
         fx.compare(args).checks(STATE).run();
     }
 }
+
+/// The fixture with a commit tagged `odd` (a child of `HEAD`) that holds `paths` as `mode` entries. The tree is written as it is
+/// (`hash-object --literally`), which the index writers would refuse.
+fn with_odd_commit(mode: &str, paths: &[&str]) -> Option<Fixture> {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return None;
+    }
+    let blob = String::from_utf8(fx.git_stdout(["rev-parse", ":a"])).unwrap();
+    let raw: Vec<u8> = (0..blob.trim().len() / 2)
+        .map(|i| u8::from_str_radix(&blob.trim()[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    // `a` stays, so that the commit does not delete the tracked file.
+    let mut sorted: Vec<(&str, &str)> = paths.iter().map(|p| (*p, mode)).collect();
+    sorted.push(("a", "100644"));
+    sorted.sort_unstable();
+    let mut tree = Vec::new();
+    for (path, mode) in sorted {
+        // Only the first component is an entry of this tree.
+        let (name, below) = match path.split_once('/') {
+            Some((dir, _)) => (dir, true),
+            None => (path, false),
+        };
+        assert!(!below, "{path}: use a name without a directory");
+        tree.extend_from_slice(mode.as_bytes());
+        tree.push(b' ');
+        tree.extend_from_slice(name.as_bytes());
+        tree.push(0);
+        tree.extend_from_slice(&raw);
+    }
+    let fx = fx.write("../odd.tree", &tree);
+    let id = String::from_utf8(fx.git_stdout([
+        "hash-object",
+        "-w",
+        "-t",
+        "tree",
+        "--literally",
+        "../odd.tree",
+    ]))
+    .unwrap();
+    let commit = String::from_utf8(fx.git_stdout([
+        "commit-tree",
+        id.trim(),
+        "-p",
+        "HEAD",
+        "-m",
+        "odd paths",
+    ]))
+    .unwrap();
+    Some(fx.git(["tag", "odd", commit.trim()]))
+}
+
+#[test]
+fn restoring_from_a_tree_skips_what_git_skips() {
+    // The entry is named only when the pathspec matches it, and does not
+    // count as a match.
+    let paths = ["ok", ".git", "git~1", ".git ", "d\\.git"];
+    let cases: &[&[&str]] = &[
+        &["checkout", "odd", "--", "."],
+        &["checkout", "odd", "--", "ok"],
+        &["checkout", "odd", "--", "git~1"],
+        &["checkout", "odd", "--", ".git"],
+        &["checkout", "odd", "--", "ok", "git~1"],
+        &["restore", "--source=odd", "."],
+        &["restore", "--source=odd", "ok"],
+        &["restore", "--source=odd", "--staged", "."],
+        &["restore", "--source=odd", "--staged", "--worktree", "."],
+        &["restore", "--source=odd", "--", ".git "],
+        &["restore", "--source=odd", "--", "d\\.git"],
+    ];
+    for args in cases {
+        let Some(mut fx) = with_odd_commit("100644", &paths) else {
+            return;
+        };
+        fx.compare(with_setting(Some("core.protectNTFS=true"), args))
+            .checks(STATE)
+            .run();
+    }
+}
+
+#[test]
+fn a_symbolic_link_named_gitmodules_is_refused_when_applying() {
+    let cases: &[&[&str]] = &[
+        &["apply", "--index", "../odd.patch"],
+        &["apply", "--cached", "../odd.patch"],
+        &["apply", "../odd.patch"],
+        &["am", "../odd.mbox"],
+    ];
+    for (path, mode) in [
+        (".gitmodules", "120000"),
+        ("gitmod~1", "120000"),
+        (".git ", "100644"),
+        (".git", "100644"),
+        ("fine", "100644"),
+    ] {
+        for args in cases {
+            let Some(fx) = with_odd_commit(mode, &[path]) else {
+                return;
+            };
+            let patch = fx.git_stdout(["diff", "HEAD", "odd"]);
+            let mbox = fx.git_stdout(["format-patch", "--stdout", "-1", "odd"]);
+            let mut fx = fx
+                .write("../odd.patch", patch)
+                .write("../odd.mbox", mbox)
+                .git(["config", "user.name", "T"])
+                .git(["config", "user.email", "t@example.com"]);
+            let mut compare = fx.compare(with_setting(Some("core.protectNTFS=true"), args));
+            compare = compare.checks(STATE);
+            compare.run();
+        }
+    }
+}
+
+#[test]
+fn fetch_with_fsck_refuses_what_git_refuses() {
+    for path in [".git", ".GIT", "git~1", ".git ", ".git.", "fine"] {
+        for key in ["fetch.fsckObjects", "transfer.fsckObjects"] {
+            let Some(fx) = with_odd_commit("100644", &[path]) else {
+                return;
+            };
+            let fx = fx.git(["init", "-q", "sub"]);
+            let setting = format!("{key}=true");
+            let mut fx = fx;
+            fx.compare(["-c", &setting, "fetch", "-q", "..", "odd"])
+                .in_dir("sub")
+                .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+                .run();
+        }
+    }
+}

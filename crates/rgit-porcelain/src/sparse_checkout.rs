@@ -404,7 +404,14 @@ pub fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
 }
 
 /// Whether `dir` (relative to `root`) holds a file that is not ignored.
-pub fn has_untracked(root: &Path, dir: &[u8], ex: &mut Excludes) -> bool {
+/// With `tracked` (`core.ignoreCase`) a file that differs from an index entry
+/// only in case is that entry, not an untracked file.
+pub fn has_untracked(
+    root: &Path,
+    dir: &[u8],
+    ex: &mut Excludes,
+    tracked: Option<&rgit_index::NameHash>,
+) -> bool {
     let Ok(rd) = std::fs::read_dir(os_path(root, dir)) else {
         return false;
     };
@@ -429,7 +436,10 @@ pub fn has_untracked(root: &Path, dir: &[u8], ex: &mut Excludes) -> bool {
         {
             continue;
         }
-        if !is_dir || has_untracked(root, &rel, ex) {
+        if !is_dir && tracked.is_some_and(|n| n.has_file(&rel)) {
+            continue;
+        }
+        if !is_dir || has_untracked(root, &rel, ex, tracked) {
             return true;
         }
     }
@@ -444,14 +454,16 @@ pub fn remove_ignored_dirs(
     index: &Index,
     sparse: &Sparse,
     ex: &mut Excludes,
+    ignore_case: bool,
     warn: &mut dyn FnMut(String),
 ) {
+    let names = ignore_case.then(|| rgit_index::NameHash::new(index));
     for dir in sparse_dirs(index, sparse) {
         let full = os_path(root, &dir);
         if !std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        if has_untracked(root, &dir, ex) {
+        if has_untracked(root, &dir, ex, names.as_ref()) {
             let mut shown = dir.clone();
             shown.push(b'/');
             warn(msg::untracked_outside_cone(&lossy(&shown)));

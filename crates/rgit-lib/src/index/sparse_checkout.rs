@@ -219,9 +219,16 @@ impl Repository {
         if sparse.is_cone() {
             let mut ex = self.index_excludes(&top);
             let mut warnings = Vec::new();
-            ps::remove_ignored_dirs(&top, &index, sparse, &mut ex, &mut |w| {
-                warnings.push(Diagnostic::warning(w));
-            });
+            ps::remove_ignored_dirs(
+                &top,
+                &index,
+                sparse,
+                &mut ex,
+                self.ignore_case(),
+                &mut |w| {
+                    warnings.push(Diagnostic::warning(w));
+                },
+            );
             self.push_diagnostics(warnings);
         }
         Ok(())

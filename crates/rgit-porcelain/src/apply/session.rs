@@ -549,9 +549,17 @@ impl<'a, H: Host> Session<'a, H> {
         let check_paths = !self.s.unsafe_paths || self.s.index || self.s.cached;
         if check_paths {
             for p in patches.iter() {
-                for name in [&p.old_name, &p.new_name].into_iter().flatten() {
-                    // An empty name fails later, as a missing file.
-                    if !name.is_empty() && !rgit_index::verify_path(name, &self.s.paths) {
+                for (name, mode) in [(&p.old_name, p.old_mode), (&p.new_name, p.new_mode)] {
+                    let Some(name) = name else { continue };
+                    // An empty name fails later, as a missing file. A
+                    // symbolic link may not be named `.gitmodules`.
+                    if !name.is_empty()
+                        && !rgit_index::verify_path_with(
+                            name,
+                            mode.map(rgit_index::Mode),
+                            &self.s.paths,
+                        )
+                    {
                         return Err(Error::Input(msg::invalid_path(&lossy(name))));
                     }
                 }
