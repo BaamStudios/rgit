@@ -680,9 +680,9 @@ pub struct EnumerateOptions<'a> {
     /// See [`enumerate_with_edges_aggressive`].
     pub aggressive: bool,
     /// Leave out the objects this filter does not accept (`--filter`).
-    /// The tips themselves are always listed. The edge then only holds
-    /// what a reader that got its objects through the same filter has:
-    /// trees for the filters that keep all trees, else nothing.
+    /// The tips themselves are always listed. The edge is the same as
+    /// without a filter, as in git: the trees and blobs of the excluded
+    /// commits stay delta bases for the objects the filter lets through.
     pub filter: Option<&'a ObjectFilter>,
     /// Tips that nobody named: they come from a set of references
     /// (`--all`, `--reflog`, ...). The filter applies to the trees and
@@ -786,10 +786,6 @@ pub fn enumerate_with<S: ObjectSource + ?Sized>(
         opts.release,
         opts.cancel,
     )?;
-    if let Some(f) = &filter {
-        let trees = f.keeps_all_trees();
-        edges.retain(|e| trees && e.kind == ObjectKind::Tree);
-    }
     Ok((listed, edges))
 }
 

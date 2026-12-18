@@ -1164,3 +1164,70 @@ fn missing_parent_commit_messages() {
             .run();
     }
 }
+
+/// A thin pack with a `--filter` still uses the objects the receiver has
+/// (trees and blobs of the excluded commit) as delta bases, as git does:
+/// the same number of bases is appended by `index-pack --fix-thin` (#629).
+#[test]
+fn thin_packs_with_filters_use_bases() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let old = String::from_utf8(fx.git_stdout(["rev-parse", "HEAD~1"])).unwrap();
+    let mut fx = fx;
+    for (n, filter) in [
+        "tree:2",
+        "tree:3",
+        "blob:limit=100000",
+        "object:type=blob",
+        "combine:tree:2+blob:limit=100000",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let spec = format!("--filter={filter}");
+        let argv = [
+            "pack-objects",
+            "--revs",
+            "--thin",
+            "--stdout",
+            spec.as_str(),
+        ];
+        let Some(outcome) = fx
+            .compare(&argv)
+            .stdin("HEAD\n^HEAD~1\n")
+            .checks([Check::ExitCode, Check::Stderr])
+            .run()
+        else {
+            return;
+        };
+        let mut appended = Vec::new();
+        for (side, pack) in [("g", outcome.git.stdout), ("r", outcome.rgit.stdout)] {
+            let dir = format!("t{n}{side}.git");
+            fx = fx.git(["init", "-q", "--bare", &dir]).git([
+                "-C",
+                &dir,
+                "fetch",
+                "-q",
+                "..",
+                &format!("{}:refs/heads/old", old.trim()),
+            ]);
+            let out = git_with_input(&fx, &dir, &["index-pack", "--fix-thin", "--stdin"], &pack);
+            let name = String::from_utf8(out).unwrap();
+            let name = name.trim().strip_prefix("pack\t").unwrap().to_string();
+            let count = u32::from_be_bytes(pack[8..12].try_into().unwrap()) as usize;
+            let idx = format!("{dir}/objects/pack/pack-{name}.idx");
+            let listing = String::from_utf8(fx.git_stdout(["verify-pack", "-v", &idx])).unwrap();
+            let objects = listing
+                .lines()
+                .filter(|l| {
+                    l.split(' ')
+                        .any(|w| matches!(w, "commit" | "tree" | "blob"))
+                })
+                .count();
+            appended.push(objects - count);
+        }
+        assert_eq!(appended[0], appended[1], "bases appended for {filter}");
+    }
+}
