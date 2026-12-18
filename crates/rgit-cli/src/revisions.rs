@@ -92,15 +92,19 @@ impl Objects {
         }
         let base = crate::replace_objects::ref_base();
         let kind = self.odb().hash_kind();
-        let mut map = std::collections::HashMap::new();
-        let _ = refs.for_each_ref(&base, &mut |name, target| {
-            if let Some(hex) = name.strip_prefix(base.as_str()) {
-                if let Ok(id) = ObjectId::from_hex(kind, hex.as_bytes()) {
-                    map.insert(id, *target);
+        // Listed when the first object is read (as git does), not now.
+        let refs = refs.clone();
+        self.0.set_replacements_with(move || {
+            let mut map = std::collections::HashMap::new();
+            let _ = refs.for_each_ref(&base, &mut |name, target| {
+                if let Some(hex) = name.strip_prefix(base.as_str()) {
+                    if let Ok(id) = ObjectId::from_hex(kind, hex.as_bytes()) {
+                        map.insert(id, *target);
+                    }
                 }
-            }
+            });
+            map
         });
-        self.0.set_replacements(map);
     }
 
     /// Use the parents of the graft file (`$GIT_DIR/info/grafts`) of the
@@ -134,9 +138,6 @@ impl Objects {
         if !crate::commit_graph::enabled(config) {
             return;
         }
-        if self.replacing() && !self.replacements().is_empty() {
-            return;
-        }
         if !self.history().shallow().is_empty()
             || !crate::commit_graph::history_unchanged(
                 &setup.common_dir,
@@ -148,9 +149,14 @@ impl Objects {
         let kind = self.odb().hash_kind();
         let dirs = crate::commit_graph::object_dirs(self.dir());
         let options = crate::commit_graph::load_options(config, kind);
-        self.0
-            .history_mut()
-            .use_commit_graph(dirs, options, crate::commit_graph::paranoid());
+        // Not with replace refs, which are listed when first needed.
+        let gate = self.0.replacement_gate();
+        self.0.history_mut().use_commit_graph_when(
+            dirs,
+            options,
+            crate::commit_graph::paranoid(),
+            gate,
+        );
     }
 }
 
@@ -262,20 +268,23 @@ pub fn objects_dir(setup: &Setup) -> PathBuf {
 /// Load the configuration of the repository set up in `setup`
 /// (system, global, local, worktree, command line).
 pub fn load_config(ctx: &crate::Context, setup: &Setup) -> Result<ConfigSet, Die> {
-    use rgit_config::sources::{RepoConfig, ScopeFilter, load_standard};
+    use crate::shared_config::load_standard;
+    use rgit_config::sources::{RepoConfig, ScopeFilter};
     let env = rgit_config::SystemEnv::default();
     let abs = |p: &std::path::Path| std::path::absolute(p).ok();
-    let branch = FilesStore::new(&setup.git_dir, setup.format.object_format)
-        .read_raw("HEAD")
-        .ok()
-        .flatten()
-        .and_then(|t| t.as_symbolic().map(|s| s.to_string()))
-        .and_then(|s| s.strip_prefix("refs/heads/").map(|b| b.into()));
-    let facts = rgit_config::StaticRepoFacts {
-        git_dir: abs(&setup.git_dir),
-        worktree: setup.work_tree.clone(),
-        branch,
+    let branch = || {
+        FilesStore::new(&setup.git_dir, setup.format.object_format)
+            .read_raw("HEAD")
+            .ok()
+            .flatten()
+            .and_then(|t| t.as_symbolic().map(|s| s.to_string()))
+            .and_then(|s| s.strip_prefix("refs/heads/").map(|b| b.into()))
     };
+    let facts = crate::shared_config::LazyFacts::with_branch(
+        abs(&setup.git_dir),
+        setup.work_tree.clone(),
+        branch,
+    );
     let opts = rgit_config::LoadOptions {
         env: &env,
         repo: Some(&facts),
