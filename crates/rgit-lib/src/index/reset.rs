@@ -276,7 +276,7 @@ impl Repository {
             outside_sparse: patterns
                 .as_ref()
                 .map(|_| &outside as rgit_porcelain::index::PathTest<'_>),
-            paths: rgit_index::PathOptions::default(),
+            paths: self.index_path_options(),
         };
         rgit_porcelain::index::reset_entries(&mut cx, index, tree, wanted, false).map_err(|e| {
             let (kind, diagnostics) = e.into_parts();
@@ -625,7 +625,7 @@ impl Repository {
             root: &top,
             odb: &self.odb,
             checker: &work.checker,
-            paths: rgit_index::PathOptions::default(),
+            paths: self.index_path_options(),
             sink: &sink,
             submodules: submodules
                 .as_ref()
