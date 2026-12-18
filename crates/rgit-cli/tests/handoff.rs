@@ -190,3 +190,31 @@ fn alias_wins_over_missing_handoff() {
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert!(stdout(&o).starts_with("git version"), "{}", stdout(&o));
 }
+
+#[test]
+fn stdin_and_stdout_pass_through_to_the_program() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let env = Env::new();
+    write_exe(
+        &env.dir().join("bin/git-svn"),
+        "#!/bin/sh\nread line\necho \"got:$line\"\necho \"to-stderr\" >&2\nexit 0\n",
+    );
+    let mut child = Command::new(RGIT)
+        .arg("svn")
+        .current_dir(env.dir())
+        .env_clear()
+        .env("HOME", env.dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("PATH", env.dir().join("bin"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"hello\n").unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "got:hello\n");
+    assert_eq!(stderr(&o), "to-stderr\n");
+}
