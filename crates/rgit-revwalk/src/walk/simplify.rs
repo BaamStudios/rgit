@@ -448,6 +448,7 @@ impl<S: CommitSource> Walk<S> {
             }
         }
         let order = self.sort_topologically(list, super::Order::Topo, None);
+        let gens = self.generations();
         let in_list: HashSet<u32> = list.iter().copied().collect();
         // Commit -> what it is replaced by (None: removed).
         let mut simp: HashMap<u32, Option<ObjectId>> = HashMap::new();
@@ -497,7 +498,7 @@ impl<S: CommitSource> Walk<S> {
             if cand.len() > 1 {
                 for i in 0..cand.len() {
                     for j in 0..cand.len() {
-                        if i != j && !drop[j] && self.is_ancestor(&cand[i].0, &cand[j].0) {
+                        if i != j && !drop[j] && self.is_ancestor(&cand[i].0, &cand[j].0, &gens) {
                             drop[i] = true;
                             break;
                         }
@@ -581,8 +582,47 @@ impl<S: CommitSource> Walk<S> {
         }
     }
 
+    /// Generation numbers of all commits read (a root is 1, else one more
+    /// than the largest of its parents), from the parents as read.
+    fn generations(&self) -> Vec<u32> {
+        let n = self.nodes.len();
+        let mut gens = vec![0u32; n];
+        let mut stack: Vec<u32> = Vec::new();
+        for start in 0..n as u32 {
+            if gens[start as usize] != 0 {
+                continue;
+            }
+            stack.push(start);
+            while let Some(&u) = stack.last() {
+                let node = &self.nodes[u as usize];
+                let mut best = 0u32;
+                let mut pending = false;
+                for p in &node.parents {
+                    if let Some(&pn) = self.index.get(p) {
+                        let g = gens[pn as usize];
+                        if g == 0 {
+                            stack.push(pn);
+                            pending = true;
+                        } else {
+                            best = best.max(g);
+                        }
+                    }
+                }
+                if !pending {
+                    gens[u as usize] = best + 1;
+                    stack.pop();
+                }
+            }
+        }
+        gens
+    }
+
     /// `a` is an ancestor of `b` in the simplified graph.
-    fn is_ancestor(&self, a: &ObjectId, b: &ObjectId) -> bool {
+    ///
+    /// `gens` holds generation numbers ([`Walk::generations`]): a commit
+    /// with a lower number than `a` cannot reach it.
+    fn is_ancestor(&self, a: &ObjectId, b: &ObjectId, gens: &[u32]) -> bool {
+        let floor = self.index.get(a).map_or(0, |&n| gens[n as usize]);
         let mut stack = vec![*b];
         let mut seen = HashSet::new();
         while let Some(c) = stack.pop() {
@@ -592,6 +632,9 @@ impl<S: CommitSource> Walk<S> {
             let Some(&cn) = self.index.get(&c) else {
                 continue;
             };
+            if gens[cn as usize] <= floor {
+                continue;
+            }
             if seen.insert(cn) {
                 stack.extend(self.nodes[cn as usize].parents.iter().copied());
             }

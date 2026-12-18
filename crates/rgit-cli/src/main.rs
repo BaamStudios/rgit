@@ -939,6 +939,29 @@ fn command_name<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> Opti
     None
 }
 
+/// Whether a `log` command line limits the walk by count (`-<n>`,
+/// `-n <n>`, `--max-count`) or walks nothing (`--no-walk`). Nothing is
+/// allocated here.
+#[cfg(target_os = "linux")]
+fn limits_walk<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> bool {
+    for a in argv {
+        let Some(a) = a.to_str() else { continue };
+        if a == "--" {
+            return false;
+        }
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if a == "-n"
+            || a.starts_with("--max-count")
+            || a.starts_with("--no-walk")
+            || a.strip_prefix("-n").is_some_and(digits)
+            || a.strip_prefix('-').is_some_and(digits)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether the command line sets `core.packedGitLimit` or
 /// `core.packedGitWindowSize` with `-c`: the user wants the memory of the
 /// packs bounded, which huge pages (2 MiB granules, a few of them touched
@@ -967,7 +990,12 @@ fn tune_huge_pages<'a>(
     env_limits_pack_memory: bool,
 ) {
     let command = command_name(argv.clone());
-    let small = command.is_some_and(|c| SMALL_COMMANDS.contains(&c) || PACK_COMMANDS.contains(&c))
+    // `log` walks a whole history unless a count limits it: only then it
+    // is a small command (a full path-limited walk of git.git ran 20 %
+    // slower with huge pages off).
+    let small = command
+        .is_some_and(|c| (c != "log" && SMALL_COMMANDS.contains(&c)) || PACK_COMMANDS.contains(&c))
+        || (command == Some("log") && limits_walk(argv.clone()))
         || env_limits_pack_memory
         || limits_pack_memory(argv);
     #[cfg(feature = "mimalloc")]
