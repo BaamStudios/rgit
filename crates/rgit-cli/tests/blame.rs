@@ -514,3 +514,51 @@ fn blame_added_paragraph_before_long_tail() {
     compare(&mut fx, "blame", &["m"]);
     compare(&mut fx, "blame", &["--porcelain", "m"]);
 }
+
+/// Versions that differ in several places (changed, inserted and deleted
+/// runs, repeated blank lines, a last line without newline that gains one
+/// and loses it again): line ids and splitting are taken over from the
+/// version compared with, which must not misalign anything.
+#[test]
+fn blame_versions_with_several_changed_places() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let entry = |i: usize| format!("E{i}\nM:\tmaint {i}\nF:\tdir/{i}.c\n\n");
+    let mut text: Vec<String> = (0..80).map(entry).collect();
+    fx = fx.write("m", text.concat()).git(["add", "."]);
+    fx = commit(fx, "First", "first");
+    // Changes in three places.
+    text[5] = "E5\nM:\tchanged\nF:\tdir/5.c\n\n".into();
+    text[40] = String::new();
+    text.insert(60, "NEW\nM:\tnew\n\n\n\nF:\tnew.c\n\n".into());
+    fx = fx.write("m", text.concat());
+    fx = commit(fx, "Second", "second");
+    // A long deleted run, an insertion, and the last line without newline.
+    text.drain(10..45);
+    text.insert(3, "X\n\n\n\nY\n".into());
+    let mut last = text.concat();
+    last.pop();
+    fx = fx.write("m", last);
+    fx = commit(fx, "Third", "third");
+    // Whitespace changes in several places and the newline back.
+    let spaced = text
+        .concat()
+        .replace("M:\t", "M: ")
+        .replacen("dir", "dir ", 3);
+    fx = fx.write("m", spaced);
+    fx = commit(fx, "Fourth", "fourth");
+    // Everything moves up: a block copied from the end to the front.
+    let mut moved = text.clone();
+    let tail = moved.split_off(moved.len() - 6);
+    moved.splice(0..0, tail);
+    fx = fx.write("m", moved.concat());
+    fx = commit(fx, "Fifth", "fifth");
+    compare(&mut fx, "blame", &["m"]);
+    compare(&mut fx, "blame", &["-w", "m"]);
+    compare(&mut fx, "blame", &["-M", "m"]);
+    compare(&mut fx, "blame", &["--porcelain", "m"]);
+}

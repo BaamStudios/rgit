@@ -48,47 +48,62 @@ pub use setup::{
 /// The contents of one version of the file, split into lines.
 pub struct Blob {
     pub data: Vec<u8>,
-    /// Byte ranges of the lines (with their newline).
-    bounds: Vec<(usize, usize)>,
+    /// Where the lines start, and the length of the data at the end: line
+    /// `i` is `data[starts[i]..starts[i + 1]]` (with its newline).
+    starts: Vec<usize>,
     /// The interned ids of the lines (see [`Scoreboard::ids`]).
     ids: OnceCell<Vec<u32>>,
 }
 
 impl Blob {
     pub fn new(data: Vec<u8>) -> Blob {
-        let mut bounds = Vec::with_capacity(data.len() / 32 + 1);
-        let mut start = 0;
-        for p in memchr::memchr_iter(b'\n', &data) {
-            bounds.push((start, p + 1));
-            start = p + 1;
+        let mut starts = Vec::with_capacity(data.len() / 24 + 2);
+        if !data.is_empty() {
+            starts.push(0);
         }
-        if start < data.len() {
-            bounds.push((start, data.len()));
-        }
+        let n = data.len();
+        starts.extend(
+            memchr::memchr_iter(b'\n', &data)
+                .map(|p| p + 1)
+                .filter(|&s| s < n),
+        );
+        starts.push(n);
         Blob {
             data,
-            bounds,
+            starts,
             ids: OnceCell::new(),
         }
     }
 
     /// The number of lines.
     pub fn len(&self) -> usize {
-        self.bounds.len()
+        self.starts.len() - 1
     }
 
     /// The file is empty.
     pub fn is_empty(&self) -> bool {
-        self.bounds.is_empty()
+        self.data.is_empty()
+    }
+
+    /// Where line `i` starts (the length of the data for `i == len()`).
+    fn start(&self, i: usize) -> usize {
+        self.starts[i]
+    }
+
+    /// Where line `i` ends, after its newline.
+    fn end(&self, i: usize) -> usize {
+        self.starts[i + 1]
     }
 
     pub fn line(&self, i: usize) -> &[u8] {
-        let (a, b) = self.bounds[i];
-        &self.data[a..b]
+        &self.data[self.starts[i]..self.starts[i + 1]]
     }
 
     pub fn lines(&self) -> Vec<&[u8]> {
-        self.bounds.iter().map(|&(a, b)| &self.data[a..b]).collect()
+        self.starts
+            .windows(2)
+            .map(|w| &self.data[w[0]..w[1]])
+            .collect()
     }
 
     /// The bytes of lines `r`.
@@ -96,7 +111,7 @@ impl Blob {
         if r.is_empty() {
             return &[];
         }
-        &self.data[self.bounds[r.start].0..self.bounds[r.end - 1].1]
+        &self.data[self.starts[r.start]..self.starts[r.end]]
     }
 
     /// The number of lines of `r` that start within its first `len` bytes.
@@ -104,8 +119,8 @@ impl Blob {
         if r.is_empty() {
             return 0;
         }
-        let base = self.bounds[r.start].0;
-        self.bounds[r.clone()].partition_point(|&(s, _)| s - base < len)
+        let base = self.starts[r.start];
+        self.starts[r.start..r.end].partition_point(|&s| s - base < len)
     }
 
     /// The number of alphanumeric characters in lines `r` (the score of a
@@ -268,6 +283,10 @@ pub struct Scoreboard<'r> {
     /// the lines of a big file again is what costs most when the version
     /// is read back (at most [`IDS_BUDGET`] bytes).
     kept_ids: RefCell<(usize, HashMap<usize, Vec<u32>>)>,
+    /// The version whose line ids were used last: a version read again
+    /// (or never compared to a neighbour) takes the ids of the lines it
+    /// shares with it instead of hashing every line.
+    donor: RefCell<Option<Rc<Blob>>>,
 }
 
 /// Bytes of line ids kept for dropped versions at most.
@@ -311,7 +330,7 @@ const HELD_BUDGET: usize = 192 << 20;
 
 /// What a version of the file takes in memory.
 fn blob_cost(b: &Blob) -> usize {
-    b.data.len() + b.bounds.len() * 20
+    b.data.len() + b.starts.len() * 8
 }
 
 /// A [`Scoreboard::lookup`] result: mode and blob id of the file, if any.
@@ -371,6 +390,7 @@ impl<'r> Scoreboard<'r> {
             lookups: RefCell::new(HashMap::new()),
             held: RefCell::new(Held::default()),
             kept_ids: RefCell::new((0, HashMap::new())),
+            donor: RefCell::new(None),
         }
     }
 
@@ -507,8 +527,12 @@ impl<'r> Scoreboard<'r> {
             Some(conv) => conv(&origin.path, data),
             None => data,
         };
-        let blob = Blob::new(data);
         let kept = self.kept_ids.borrow_mut().1.remove(&o);
+        let donor = self.donor.borrow().clone();
+        let blob = match donor.as_deref() {
+            Some(d) if kept.is_none() && d.ids.get().is_some() => self.aligned(data, d),
+            _ => Blob::new(data),
+        };
         if let Some(ids) = kept {
             let mut k = self.kept_ids.borrow_mut();
             k.0 = k.0.saturating_sub(ids.len() * 4);
@@ -519,6 +543,100 @@ impl<'r> Scoreboard<'r> {
         let blob = Rc::new(blob);
         self.hold(o, &blob);
         Ok(blob)
+    }
+
+    /// The version `data`, split into lines and with line ids, taking both
+    /// from `d` (another version, its ids known) for the runs of equal
+    /// lines: only the lines that differ are searched for newlines and
+    /// hashed.
+    fn aligned(&self, data: Vec<u8>, d: &Blob) -> Blob {
+        const WINDOW: usize = 512;
+        let dids = d.ids.get().expect("the donor has ids");
+        let n = data.len();
+        let dl = d.len();
+        let mut starts = Vec::with_capacity(d.starts.len() + 16);
+        let mut ids = Vec::with_capacity(dl + 16);
+        starts.push(0);
+        let mut interner = self.interner.borrow_mut();
+        let ws = self.settings.ignore_whitespace;
+        let line_end =
+            |from: usize| memchr::memchr(b'\n', &data[from..]).map_or(n, |p| from + p + 1);
+        let (mut b, mut j) = (0usize, 0usize);
+        let mut misses = 0;
+        while b < n {
+            if j < dl {
+                let lj = d.start(j);
+                let m = crate::history::common_prefix(&data[b..], &d.data[lj..]);
+                let mut k = d.starts[j + 1..=dl].partition_point(|&e| e <= lj + m);
+                // A last line without newline is the same only at the end.
+                if k > 0 {
+                    let de = d.end(j + k - 1);
+                    if d.data[de - 1] != b'\n' && b + (de - lj) != n {
+                        k -= 1;
+                    }
+                }
+                if k > 0 {
+                    let base = b as isize - lj as isize;
+                    starts.extend(
+                        d.starts[j + 1..=j + k]
+                            .iter()
+                            .map(|&x| (x as isize + base) as usize),
+                    );
+                    ids.extend_from_slice(&dids[j..j + k]);
+                    b = *starts.last().expect("pushed");
+                    j += k;
+                    misses = 0;
+                    if b >= n {
+                        break;
+                    }
+                }
+            }
+            let end = line_end(b);
+            let line = &data[b..end];
+            let id = if ws {
+                interner.id(&strip_ws(line))
+            } else {
+                interner.id(line)
+            };
+            ids.push(id);
+            starts.push(end);
+            if j < dl && misses < 16 {
+                let hi = (j + WINDOW).min(dl);
+                let next = if end < n {
+                    &data[end..line_end(end)]
+                } else {
+                    &[][..]
+                };
+                let found = (j..hi).find(|&at| {
+                    dids[at] == id && (end >= n || (at + 1 < dl && d.line(at + 1) == next))
+                });
+                match found {
+                    Some(at) => {
+                        j = at + 1;
+                        misses = 0;
+                    }
+                    None => misses += 1,
+                }
+            }
+            b = end;
+        }
+        if n == 0 {
+            starts.clear();
+            starts.push(0);
+        }
+        Blob {
+            data,
+            starts,
+            ids: OnceCell::from(ids),
+        }
+    }
+
+    /// `target` is the version the next versions read are compared with.
+    fn set_donor(&self, target: &Rc<Blob>) {
+        if target.ids.get().is_none() {
+            self.ids_like(target, None);
+        }
+        *self.donor.borrow_mut() = Some(target.clone());
     }
 
     /// Keep `blob` as the contents of origin `o` (if it has none yet).
@@ -1019,6 +1137,7 @@ impl<'r> Scoreboard<'r> {
     /// parent origin `po` to it; returns the rest.
     fn pass_to_parent(&mut self, o: usize, po: usize, entries: Vec<Entry>) -> Res<Vec<Entry>> {
         let target = self.content(o)?;
+        self.set_donor(&target);
         let parent = self.content(po)?;
         self.stats[1].set(self.stats[1].get() + 1);
         let blocks = self.common_blocks(&parent, 0..parent.len(), &target, 0..target.len());
@@ -1062,6 +1181,7 @@ impl<'r> Scoreboard<'r> {
     /// marked as unblamable.
     fn pass_ignored(&mut self, o: usize, po: usize, rest: Vec<Entry>) -> Res<Vec<Entry>> {
         let target = self.content(o)?;
+        self.set_donor(&target);
         let parent = self.content(po)?;
         let blocks = self.common_blocks(&parent, 0..parent.len(), &target, 0..target.len());
         // The changed regions: (target lines, parent lines).
@@ -1221,7 +1341,7 @@ impl<'r> Scoreboard<'r> {
 
     /// The block of lines `r` of `target` that also appears in `cand` with
     /// the highest score (`origin` is left 0).
-    fn best_match(&self, cand: &Blob, target: &Blob, r: Range<usize>) -> Option<Match> {
+    fn best_match(&self, cand: &Rc<Blob>, target: &Rc<Blob>, r: Range<usize>) -> Option<Match> {
         let blocks = self.common_blocks(cand, 0..cand.len(), target, r.clone());
         let mut best: Option<Match> = None;
         for (t, p, len) in blocks {
@@ -1239,51 +1359,104 @@ impl<'r> Scoreboard<'r> {
         best
     }
 
-    /// The ids of the lines of `blob`.
-    fn ids<'b>(&self, blob: &'b Blob) -> &'b [u32] {
-        self.ids_like(blob, None)
-    }
-
-    /// The ids of the lines of `blob`; the lines it shares with the start
-    /// and the end of `like` (another version, its ids known) take their
-    /// ids from there instead of being looked up.
+    /// The ids of the lines of `blob`; the lines it shares with `like`
+    /// (another version, its ids known; else the last version compared)
+    /// take their ids from there instead of being looked up.
     fn ids_like<'b>(&self, blob: &'b Blob, like: Option<&Blob>) -> &'b [u32] {
         blob.ids.get_or_init(|| {
             let mut out = vec![0u32; blob.len()];
-            let (mut head, mut tail) = (0, blob.len());
-            if let Some(l) = like
-                && let Some(lids) = l.ids.get()
-            {
-                let hp = crate::history::common_prefix(&blob.data, &l.data);
-                head = blob.bounds.partition_point(|&(_, e)| e <= hp);
-                out[..head].copy_from_slice(&lids[..head]);
-                let s = crate::history::common_suffix(&blob.data[hp..], &l.data[hp..]);
-                let (blen, llen) = (blob.data.len(), l.data.len());
-                let mut t = blob.bounds.partition_point(|&(st, _)| st < blen - s);
-                // The first shared line must start a line in `like` too.
-                while t < blob.len() {
-                    let at = blob.bounds[t].0 + llen - blen;
-                    if at == 0 || l.data[at - 1] == b'\n' {
-                        break;
-                    }
-                    t += 1;
-                }
-                let n = blob.len() - t;
-                if n > 0
-                    && n <= l.len()
-                    && l.bounds[l.len() - n].0 == blob.bounds[t].0 + llen - blen
-                {
-                    out[t..].copy_from_slice(&lids[l.len() - n..]);
-                    tail = t;
-                }
-            }
+            let donor = self.donor.borrow().clone();
+            let like = match like {
+                Some(l) if l.ids.get().is_some() => Some(l),
+                _ => donor.as_deref().filter(|d| d.ids.get().is_some()),
+            };
             let mut interner = self.interner.borrow_mut();
-            for (i, id) in out.iter_mut().enumerate().take(tail).skip(head) {
-                *id = if self.settings.ignore_whitespace {
+            let ws = self.settings.ignore_whitespace;
+            let mut intern = |i: usize| {
+                if ws {
                     interner.id(&strip_ws(blob.line(i)))
                 } else {
                     interner.id(blob.line(i))
-                };
+                }
+            };
+            let Some(l) = like else {
+                for (i, id) in out.iter_mut().enumerate() {
+                    *id = intern(i);
+                }
+                return out;
+            };
+            let lids = l.ids.get().expect("checked above");
+            let (mut head, mut tail) = (0, blob.len());
+            let mut ltail = l.len();
+            let hp = crate::history::common_prefix(&blob.data, &l.data);
+            head = head.max(blob.starts[1..].partition_point(|&e| e <= hp));
+            out[..head].copy_from_slice(&lids[..head]);
+            let s = crate::history::common_suffix(&blob.data[hp..], &l.data[hp..]);
+            let (blen, llen) = (blob.data.len(), l.data.len());
+            let mut t = blob.starts[..blob.len()].partition_point(|&st| st < blen - s);
+            // The first shared line must start a line in `like` too.
+            while t < blob.len() {
+                let at = blob.start(t) + llen - blen;
+                if at == 0 || l.data[at - 1] == b'\n' {
+                    break;
+                }
+                t += 1;
+            }
+            let n = blob.len() - t;
+            if n > 0
+                && n <= l.len()
+                && l.start(l.len() - n) == blob.start(t) + llen - blen
+                && t >= head
+            {
+                out[t..].copy_from_slice(&lids[l.len() - n..]);
+                tail = t;
+                ltail = l.len() - n;
+            }
+            // Between head and tail: runs of equal lines are copied, the
+            // lines in between hashed, and `like` is searched ahead for the
+            // line they were followed by.
+            let mend = blob.start(tail);
+            let lend = l.start(ltail);
+            let (mb, ml) = (&blob.data[..mend], &l.data[..lend]);
+            const WINDOW: usize = 512;
+            let (mut i, mut j) = (head, head.min(ltail));
+            let mut misses = 0;
+            while i < tail {
+                if j < ltail {
+                    let (bi, lj) = (blob.start(i), l.start(j));
+                    let m = crate::history::common_prefix(&mb[bi..], &ml[lj..]);
+                    let mut k = blob.starts[i + 1..=tail].partition_point(|&e| e <= bi + m);
+                    k = k.min(ltail - j);
+                    // A last line without newline must end in both.
+                    if k > 0 && blob.end(i + k - 1) - bi != l.end(j + k - 1) - lj {
+                        k -= 1;
+                    }
+                    if k > 0 {
+                        out[i..i + k].copy_from_slice(&lids[j..j + k]);
+                        i += k;
+                        j += k;
+                        misses = 0;
+                        if i == tail {
+                            break;
+                        }
+                    }
+                }
+                let id = intern(i);
+                out[i] = id;
+                if j < ltail && misses < 16 {
+                    let end = (j + WINDOW).min(ltail);
+                    let next_ok = |at: usize| {
+                        i + 1 >= tail || (at + 1 < ltail && blob.line(i + 1) == l.line(at + 1))
+                    };
+                    match (j..end).find(|&at| lids[at] == id && next_ok(at)) {
+                        Some(at) => {
+                            j = at + 1;
+                            misses = 0;
+                        }
+                        None => misses += 1,
+                    }
+                }
+                i += 1;
             }
             out
         })
@@ -1294,9 +1467,9 @@ impl<'r> Scoreboard<'r> {
     /// ranges, sorted.
     fn common_blocks(
         &self,
-        parent: &Blob,
+        parent: &Rc<Blob>,
         pr: Range<usize>,
-        target: &Blob,
+        target: &Rc<Blob>,
         tr: Range<usize>,
     ) -> Vec<(usize, usize, usize)> {
         let (a, b) = rgit_diff::trim_common_tail(parent.bytes(&pr), target.bytes(&tr));
@@ -1304,8 +1477,9 @@ impl<'r> Scoreboard<'r> {
         let nb = target.lines_within(&tr, b.len());
         let ra = pr.start..pr.start + na;
         let rb = tr.start..tr.start + nb;
-        let tids = self.ids(target);
+        let tids = self.ids_like(target, None);
         let pids = self.ids_like(parent, Some(target));
+        *self.donor.borrow_mut() = Some(target.clone());
         // Dense ids for this diff.
         let (ia, ib, classes) = {
             let mut dense = self.dense.borrow_mut();

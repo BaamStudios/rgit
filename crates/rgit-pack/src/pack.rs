@@ -461,7 +461,7 @@ impl Pack {
         let mut chain: Vec<EntryHeader> = Vec::new();
         let mut cur = offset;
         let max_depth = self.index.len() as usize + 1;
-        let (kind, mut base, from_cache): (ObjectKind, Arc<[u8]>, bool) = loop {
+        let (kind, mut base, from_cache): (ObjectKind, Arc<Vec<u8>>, bool) = loop {
             if !chain.is_empty() {
                 if let Some((k, b)) = cache.get(self.uid, cur) {
                     break (k, b, true);
@@ -537,7 +537,7 @@ impl Pack {
         let mut cur = offset;
         let mut cur_id: Option<ObjectId> = None;
         let max_depth = self.index.len() as usize + 1;
-        let (kind, mut base, from_cache): (ObjectKind, Arc<[u8]>, bool) = loop {
+        let (kind, mut base, from_cache): (ObjectKind, Arc<Vec<u8>>, bool) = loop {
             if !chain.is_empty() {
                 if let Some((k, b)) = cache.get(self.uid, cur) {
                     break (k, b, true);
