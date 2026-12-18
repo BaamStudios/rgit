@@ -725,6 +725,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         attributes: attributes.as_ref(),
         ..pack_gen::PackRepo::new(hash, &odb, &config)
     };
+    let added_from = listed.len();
     if include_tag.get() {
         pack_gen::add_tags(&lib, &tags, &mut listed);
     }
@@ -765,6 +766,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             has_shallow,
             walk_cache,
             bitmap_listed,
+            added_from,
             bitmap: opened_bitmap,
             tags: &tags,
             use_bitmaps,

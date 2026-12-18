@@ -811,6 +811,10 @@ pub struct PlanInput<'a> {
     /// The first objects of `listed` came from the bitmap, in its order
     /// ([`Enumerated::bitmap_listed`]).
     pub bitmap_listed: Option<usize>,
+    /// Objects of `listed` from this position on were added after the
+    /// enumeration (the tags of `include-tag`): the bitmap does not know
+    /// them, and they stay in the pack.
+    pub added_from: usize,
     /// The open bitmap of [`Enumerated::bitmap`].
     pub bitmap: Option<rgit_pack::bitmap::BitmapIndex>,
     /// The references below `refs/tags/`: what they point to is written
@@ -897,6 +901,7 @@ pub fn plan(repo: &PackRepo<'_>, input: PlanInput<'_>, opts: &mut WriteOptions) 
         has_shallow,
         walk_cache,
         bitmap_listed,
+        added_from,
         bitmap: opened,
         tags,
         use_bitmaps,
@@ -922,15 +927,18 @@ pub fn plan(repo: &PackRepo<'_>, input: PlanInput<'_>, opts: &mut WriteOptions) 
     } else {
         None
     };
+    // What was added to the list after the enumeration is not in the
+    // bitmap's result; it is kept and goes last.
+    let mut added = Vec::new();
     if let Some(n) = bitmap_listed {
-        // The list is the bitmap's already; what was added to it since
-        // is not reachable from the bitmap's result.
-        listed.truncate(n);
+        // The list is the bitmap's already.
+        added = listed.split_off(n.min(listed.len()));
     } else if whole && !has_shallow && !filtered {
         if let Some(found) = index
             .as_ref()
             .and_then(|i| bitmap::walk_in(i, repo.odb, repo.hash, wants, haves))
         {
+            added = listed.split_off(added_from.min(listed.len()));
             let have: HashSet<ObjectId> = found.iter().copied().collect();
             listed.retain(|o| have.contains(&o.id));
             bitmap_order = Some(found);
@@ -943,6 +951,7 @@ pub fn plan(repo: &PackRepo<'_>, input: PlanInput<'_>, opts: &mut WriteOptions) 
         _ => bitmap::Reused::default(),
     };
     let pack_reused = reused.ids.len();
+    listed.append(&mut added);
     // Like git, a reachability bitmap is preferred to the path walk.
     let bitmap_walk = whole && index.is_some();
     if bitmap_walk {
@@ -1100,6 +1109,7 @@ fn generate_traced<W: Write>(
         None => enumerate(repo, &request.selection, Some(cancel))?,
     };
     check()?;
+    let added_from = found.listed.len();
     if request.include_tag {
         add_tags(repo, &request.tags, &mut found.listed);
     }
@@ -1130,6 +1140,7 @@ fn generate_traced<W: Write>(
             has_shallow,
             walk_cache,
             bitmap_listed,
+            added_from,
             bitmap,
             tags: &request.tags,
             use_bitmaps,
