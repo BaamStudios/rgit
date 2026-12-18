@@ -224,7 +224,6 @@ impl Repo {
 
 /// Gentle setup: no repository is fine.
 fn discover(ctx: &Context) -> Result<Option<Repo>, Die> {
-    let env = SystemEnv::default();
     let mut opts = rgit_repo::SetupOptions::from_process().map_err(crate::repo::die)?;
     if let Some(d) = &ctx.git_dir {
         opts.git_dir = Some(d.into());
@@ -235,8 +234,7 @@ fn discover(ctx: &Context) -> Result<Option<Repo>, Die> {
     if ctx.bare {
         opts.implicit_work_tree = false;
     }
-    let mut protected =
-        rgit_repo::StandardProtectedConfig::new(&env, crate::repo::command_line(ctx));
+    let mut protected = crate::shared_config::Protected::new(crate::repo::command_line(ctx));
     match rgit_repo::discover(&opts, &mut protected) {
         // As with git, a `GIT_DIR` that is no repository means no
         // repository here (t1050 "index-pack").
