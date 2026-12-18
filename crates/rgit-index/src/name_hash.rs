@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use crate::entry::Entry;
 use crate::index::Index;
 
 /// The paths of an index and their leading directories, by folded name.
@@ -43,6 +44,21 @@ impl NameHash {
             }
             last = e.path();
             names.insert(e.path());
+        }
+        names
+    }
+
+    /// The names of the entries of `index` for which `keep` is true (the
+    /// positions are those of [`Index::entries`]).
+    pub fn new_filtered(index: &Index, mut keep: impl FnMut(usize, &Entry) -> bool) -> NameHash {
+        let mut names = NameHash {
+            files: HashMap::with_capacity(index.len()),
+            dirs: HashMap::new(),
+        };
+        for (pos, e) in index.entries().iter().enumerate() {
+            if keep(pos, e) {
+                names.insert(e.path());
+            }
         }
         names
     }

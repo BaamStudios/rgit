@@ -250,14 +250,6 @@ pub(crate) struct Compiled {
     pub sparse: usize,
 }
 
-impl Compiled {
-    /// Whether trees the reader has are still good delta bases (the reader
-    /// has every tree of the history it has).
-    pub fn keeps_all_trees(&self) -> bool {
-        self.tree_depth.is_none() && self.kinds.is_none()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

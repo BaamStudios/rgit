@@ -1706,12 +1706,22 @@ impl FsckCheck {
 }
 
 impl FsckSettings {
+    /// What `fsck` only warns about is an error here, as it is for the
+    /// receiving side (`hasDotgit`, `hasDot`, `hasDotdot`, ...): fetching
+    /// with `fetch.fsckObjects` keeps such a tree out of the repository.
+    /// A setting for the message itself stands.
     fn severity(&self, id: MsgId) -> Severity {
         self.severities
             .iter()
             .rev()
             .find(|(i, _)| *i == id)
-            .map_or_else(|| id.default_severity(), |(_, s)| *s)
+            .map_or_else(
+                || match id.default_severity() {
+                    Severity::Warn => Severity::Error,
+                    severity => severity,
+                },
+                |(_, s)| *s,
+            )
     }
 }
 

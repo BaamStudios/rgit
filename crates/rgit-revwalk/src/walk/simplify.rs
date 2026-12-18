@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use rgit_hash::ObjectId;
 
 use super::{
-    ADDED, BOTTOM, CommitSource, DROPPED, KEEP, PULL, RELATED, SEEN, SIMPLIFIED, TREESAME,
+    ADDED, BOTTOM, CommitSource, DROPPED, KEEP, PULL, RELATED, SEEN, SIMPLIFIED, STOP, TREESAME,
     TraverseFailure, UNINTERESTING, Walk,
 };
 
@@ -69,11 +69,29 @@ impl<S: CommitSource> Walk<S> {
                 });
                 return Err(e);
             }
-            let ts = self.source.treesame(&id, Some(p))?;
+            let mut ts = self.source.treesame(&id, Some(p))?;
+            let mut forced = false;
+            // `--first-parent`: a merge whose first parent is excluded, but
+            // not named itself (the exclusion came from another tip), while
+            // another parent is not excluded (yet), counts as TREESAME to
+            // that first parent (observed; once every parent is excluded,
+            // or the first parent is a tip, the comparison stands).
+            if i == 0
+                && self.opts.first_parent
+                && parents.len() > 1
+                && self.index.get(p).is_some_and(|&pn| {
+                    let f = self.nodes[pn as usize].flags;
+                    f & UNINTERESTING != 0 && f & BOTTOM == 0
+                })
+                && parents[1..].iter().any(|q| !self.flagged_excluded(q))
+            {
+                ts = true;
+                forced = true;
+            }
             // An excluded parent that is not a bottom only counts when no
             // parent is relevant (observed with merges of side branches
             // that start below the excluded tip).
-            let counts = self.relevant(p);
+            let counts = forced || self.relevant(p);
             if ts && counts && !self.opts.full_history {
                 let node = &mut self.nodes[n as usize];
                 node.flags |= TREESAME;
@@ -121,7 +139,17 @@ impl<S: CommitSource> Walk<S> {
             keep.push(*p);
             same.push(ts);
         }
+        // A merge TREESAME to parents that are all excluded (and none a
+        // bottom) is not rewritten away when it is hidden.
+        let stop = self.opts.rewrite_parents
+            && keep.len() >= 2
+            && !self.opts.first_parent
+            && same.iter().all(|&s| s)
+            && !keep.iter().any(|p| self.relevant(p));
         let node = &mut self.nodes[n as usize];
+        if stop {
+            node.flags |= STOP;
+        }
         let walked = &same[..count.min(same.len())];
         let treesame = if keep.is_empty() {
             // Every parent lost the paths: like a root commit.
@@ -197,6 +225,18 @@ impl<S: CommitSource> Walk<S> {
         f & DROPPED != 0 || (f & TREESAME != 0 && f & (PULL | KEEP) == 0)
     }
 
+    /// Whether `p` is excluded as far as the walk knows: read and marked,
+    /// or known to get the mark when it is read.
+    fn flagged_excluded(&self, p: &ObjectId) -> bool {
+        match self.index.get(p) {
+            Some(&n) => self.nodes[n as usize].flags & UNINTERESTING != 0,
+            None => self
+                .pending_flags
+                .get(p)
+                .is_some_and(|f| f & UNINTERESTING != 0),
+        }
+    }
+
     /// A parent that counts when deciding whether a merge is TREESAME.
     fn relevant(&self, p: &ObjectId) -> bool {
         let Some(&pn) = self.index.get(p) else {
@@ -263,8 +303,12 @@ impl<S: CommitSource> Walk<S> {
             relevant.iter().all(|&i| node.same[i])
         };
         let keep = self.opts.rewrite_parents && relevant.len() >= 2;
+        let stop = self.opts.rewrite_parents && relevant.is_empty();
         let node = &mut self.nodes[n as usize];
-        node.flags &= !(TREESAME | KEEP);
+        node.flags &= !(TREESAME | KEEP | STOP);
+        if stop {
+            node.flags |= STOP;
+        }
         if treesame {
             node.flags |= TREESAME;
         }
@@ -298,7 +342,7 @@ impl<S: CommitSource> Walk<S> {
             p = match node.parents.len() {
                 0 => return None,
                 1 => node.parents[0],
-                _ if node.flags & KEEP != 0 => return Some(p),
+                _ if node.flags & (KEEP | STOP) != 0 => return Some(p),
                 _ => node.parents[self.hidden_merge_pick(pn)],
             };
             steps += 1;
@@ -313,6 +357,9 @@ impl<S: CommitSource> Walk<S> {
     fn hidden_merge_pick(&self, n: u32) -> usize {
         let node = &self.nodes[n as usize];
         let len = node.parents.len();
+        if self.opts.first_parent {
+            return 0;
+        }
         let same = |i: usize| node.same.get(i).copied().unwrap_or(false);
         (0..len)
             .find(|&i| same(i) && self.relevant(&node.parents[i]))
@@ -403,7 +450,7 @@ impl<S: CommitSource> Walk<S> {
             }
             let mut parents = node.parents.clone();
             let mut same = node.same.to_vec();
-            if parents.len() > 1 && self.simplified_away(n) {
+            if parents.len() > 1 && self.simplified_away(n) && node.flags & STOP == 0 {
                 // Hidden in the rewritten graph: it stands for the parent
                 // parent rewriting would follow.
                 let pick = self.hidden_merge_pick(n);
@@ -499,6 +546,10 @@ impl<S: CommitSource> Walk<S> {
                 } else {
                     simp.insert(n, Some(id));
                 }
+            } else if flags & (STOP | TREESAME) == STOP | TREESAME && kept.len() > 1 && !pull {
+                // Hidden, and standing for itself (see `STOP`).
+                node.flags |= TREESAME | DROPPED;
+                simp.insert(n, Some(id));
             } else if let Some(c) = single.filter(|_| treesame && !pull) {
                 node.flags |= TREESAME | DROPPED;
                 simp.insert(n, Some(c.0));

@@ -1421,6 +1421,17 @@ fn compress_stream<W: Write>(
     }
 }
 
+/// The copy of `id` that [`ObjectSource::read_intact`] finds when the one
+/// read first does not hash to its id, checked again.
+pub(crate) fn intact_copy<S: ObjectSource + ?Sized>(
+    source: &S,
+    id: &ObjectId,
+) -> Option<crate::Object> {
+    let copy = source.read_intact(id).ok().flatten()?;
+    check_id(id, copy.kind, &copy.data).ok()?;
+    Some(copy)
+}
+
 /// Objects are checked against their id before they are written anew or
 /// used for a delta, so that corrupt data is not passed on.
 pub(crate) fn check_id(id: &ObjectId, kind: ObjectKind, data: &[u8]) -> Result<(), WriteError> {
@@ -1441,7 +1452,10 @@ fn compress_whole<S: ObjectSource + ?Sized>(
         Ok(None) => return Err(WriteError::Missing(*id)),
         Err(e) => return Err(WriteError::read(*id, e)),
     };
-    check_id(id, object.kind, &object.data)?;
+    let object = match check_id(id, object.kind, &object.data) {
+        Ok(()) => object,
+        Err(e) => intact_copy(source, id).ok_or(e)?,
+    };
     push_entry_header(buf, object.kind.pack_type(), object.data.len() as u64);
     deflate_once(&object.data, level, buf)?;
     Ok(())
@@ -1461,6 +1475,69 @@ mod tests {
     use super::{deflate_once, limit_chains};
     use flate2::Compression;
     use std::io::Read;
+
+    /// A source whose `read` returns a blob that does not hash to its id.
+    struct Damaged {
+        id: rgit_hash::ObjectId,
+        intact: Option<Vec<u8>>,
+    }
+
+    impl super::ObjectSource for Damaged {
+        fn read(
+            &self,
+            id: &rgit_hash::ObjectId,
+        ) -> Result<Option<crate::Object>, super::super::SourceError> {
+            Ok((*id == self.id).then(|| crate::Object {
+                kind: crate::ObjectKind::Blob,
+                data: b"wrong\n".to_vec(),
+            }))
+        }
+
+        fn read_intact(
+            &self,
+            id: &rgit_hash::ObjectId,
+        ) -> Result<Option<crate::Object>, super::super::SourceError> {
+            Ok(self
+                .intact
+                .as_ref()
+                .filter(|_| *id == self.id)
+                .map(|data| crate::Object {
+                    kind: crate::ObjectKind::Blob,
+                    data: data.clone(),
+                }))
+        }
+    }
+
+    #[test]
+    fn corrupt_object_is_replaced_by_an_intact_copy_or_refused() {
+        use crate::write::{ListedObject, WriteError, WriteOptions, write_pack};
+        let hash = rgit_hash::HashKind::Sha1;
+        let real = b"the real content\n".to_vec();
+        let id = rgit_hash::hash_object(hash, "blob", &real).unwrap();
+        let listed = [ListedObject::new(id, crate::ObjectKind::Blob)];
+        let opts = WriteOptions::default();
+
+        let source = Damaged {
+            id,
+            intact: Some(real.clone()),
+        };
+        let (summary, out) = write_pack(Vec::new(), hash, &listed, &source, &[], &opts).unwrap();
+        assert_eq!(summary.entries.len(), 1);
+        assert!(!out.is_empty());
+
+        // An "intact" copy that is wrong too is not used.
+        let source = Damaged {
+            id,
+            intact: Some(b"also wrong\n".to_vec()),
+        };
+        let err = write_pack(Vec::new(), hash, &listed, &source, &[], &opts).unwrap_err();
+        assert!(matches!(err, WriteError::Mismatch(m) if m == id), "{err}");
+
+        // No other copy: refused as before.
+        let source = Damaged { id, intact: None };
+        let err = write_pack(Vec::new(), hash, &listed, &source, &[], &opts).unwrap_err();
+        assert!(matches!(err, WriteError::Mismatch(m) if m == id), "{err}");
+    }
 
     #[test]
     fn deflate_once_round_trips() {

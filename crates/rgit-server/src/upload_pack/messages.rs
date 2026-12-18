@@ -197,3 +197,9 @@ pub fn config_has_no_value(key: &str) -> String {
 /// service was given no command to start.
 pub const SPARSE_FILTER_NEEDS_CHILD: &str =
     "filter 'sparse:oid' is not supported without a pack-objects command";
+
+/// A promisor remote the client accepted is not one the server knows
+/// (printed as `warning: <text>`).
+pub fn accepted_promisor_not_found(name: &str) -> String {
+    format!("accepted promisor remote '{name}' not found")
+}

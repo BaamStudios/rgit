@@ -558,7 +558,24 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut found = Vec::new();
     let mut ignored = Vec::new();
     let mut excludes = build_excludes(&repo, &root);
-    let mut names = repo.ignore_case().then(|| NameHash::new(&index));
+    // The work tree is read against the whole index, but `add -A` removes
+    // the tracked files that are gone before it adds the new ones: a
+    // directory only they were in does not set the spelling.
+    let walk_names = repo.ignore_case().then(|| NameHash::new(&index));
+    let mut names = repo.ignore_case().then(|| {
+        if ignore_removal || skip_tracked || update {
+            return NameHash::new(&index);
+        }
+        NameHash::new_filtered(&index, |pos, e| {
+            let gone = preloaded.get(pos).is_some_and(Option::is_none)
+                && !e.flags.skip_worktree
+                && !e.mode.is_dir()
+                && !outside.entry(e)
+                && (pathspec.is_empty() || spec_match(&pathspec, attrs, e.path(), None).is_some())
+                && checker.lstat(e.path()).ok().flatten().is_none();
+            !gone
+        })
+    });
     // Hashing the tracked files runs while the work tree is walked.
     let ahead = (tracked_jobs.len() >= PREHASH_MIN).then(|| {
         let odb = std::sync::Arc::clone(&repo.odb);
@@ -588,7 +605,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             seen,
             found: Vec::new(),
             ignored: Vec::new(),
-            names: names.as_ref(),
+            names: walk_names.as_ref(),
             precompose: crate::index_config::precompose(),
             is_main_git_dir: &crate::repo::is_main_git_dir,
             unreadable: Vec::new(),

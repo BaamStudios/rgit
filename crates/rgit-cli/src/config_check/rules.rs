@@ -2393,3 +2393,14 @@ pub static LATE: &[(&str, &[(&str, i32)])] = &[
     ("submodule.fetchjobs", &[("pull", 1)]),
     ("submodule.recurse", &[("stash", 1)]),
 ];
+
+/// Every command set above once: `applies` looks at these instead of
+/// at every rule.
+pub static SETS: &[&Cmds] = &[
+    &SET0, &SET1, &SET2, &SET3, &SET4, &SET5, &SET6, &SET7, &SET8, &SET9, &SET10, &SET11, &SET12,
+    &SET13, &SET14, &SET15, &SET16, &SET17, &SET18, &SET19, &SET20, &SET21, &SET22, &SET23, &SET24,
+    &SET25, &SET26, &SET27, &SET28, &SET29, &SET30, &SET31, &SET32, &SET33, &SET34, &SET35, &SET36,
+    &SET37, &SET38, &SET39, &SET40, &SET41, &SET42, &SET43, &SET44, &SET45, &SET46, &SET47, &SET48,
+    &SET49, &SET50, &SET51, &SET52, &SET53, &SET54, &SET55, &SET56, &SET57, &SET58, &SET59, &SET60,
+    &SET61, &SET62, &SET63, &SET64, &SET65,
+];

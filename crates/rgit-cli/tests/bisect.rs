@@ -827,3 +827,121 @@ fn skip_sessions() {
         ],
     );
 }
+
+/// `--sparse` and `--full-history` lists with path limiting count like the
+/// reference (merges TREESAME to their parents stay in the graph but do
+/// not count), and `--boundary` shows the parents of what was chosen after
+/// the commits (#560).
+#[test]
+fn bisect_lists_with_sparse_full_history_and_boundary() {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    for range in [
+        &["t12", "^t1"][..],
+        &["t12", "^t5"],
+        &["m", "^t2"],
+        &["t12", "^s6"],
+    ] {
+        for simplify in [
+            &["--sparse"][..],
+            &["--full-history"],
+            &["--full-history", "--sparse"],
+            &["--full-history", "--parents"],
+            &["--simplify-merges"],
+            &["--boundary"],
+            &["--remove-empty", "--boundary"],
+            &["--boundary", "--first-parent"],
+        ] {
+            for bisect in ["--bisect", "--bisect-vars", "--bisect-all"] {
+                for paths in [&[][..], &["--", "n"], &["--", "s"], &["--", "n", "s"]] {
+                    let mut args = vec!["rev-list", bisect];
+                    args.extend_from_slice(simplify);
+                    args.extend_from_slice(range);
+                    args.extend_from_slice(paths);
+                    fx.compare(&args).run();
+                }
+            }
+        }
+    }
+}
+
+/// `skip <A>..<B>` carries the bottom into the next choice; a bottom that
+/// reaches the new commit leaves nothing to test and ends with the "both"
+/// error, like the reference (#560, #132).
+#[test]
+fn skip_range_with_bottom_reaching_the_new_commit() {
+    let mut fx = fixture();
+    steps(
+        &mut fx,
+        &[
+            &["start", "t8", "t1"],
+            &["skip", "t8..t4"],
+            &["skip", "t12..t6"],
+            &["skip", "t6..t6"],
+            &["reset"],
+            &["start", "t12", "t1"],
+            &["skip", "t12..t6"],
+            &["skip", "t10..t3"],
+            &["skip", "t8..t2"],
+            &["reset"],
+        ],
+    );
+}
+
+/// `rev-list --bisect* --boundary`: the order of the parents of the chosen
+/// commit that follow it, with a parent that is the direct child of the
+/// other, and with a direct child that is a root's only child, with and
+/// without a path (#560).
+#[test]
+fn bisect_boundary_order_of_parents() {
+    for mid in [false, true] {
+        let mut fx = Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "main"])
+            .write("f", "1\n")
+            .git(["add", "f"])
+            .git(["commit", "-q", "-m", "root"])
+            .git(["tag", "good"])
+            .tick()
+            .git(["checkout", "-q", "-b", "x"]);
+        if mid {
+            fx = fx
+                .git(["commit", "-q", "--allow-empty", "-m", "mid"])
+                .tick();
+        }
+        fx = fx
+            .write("a", "1\n")
+            .git(["add", "a"])
+            .git(["commit", "-q", "-m", "side"])
+            .tick()
+            .git(["checkout", "-q", "main"])
+            .git(["merge", "-q", "--no-ff", "-s", "ours", "-m", "merge", "x"])
+            .tick();
+        for n in 0..3 {
+            fx = fx
+                .write("a", format!("t{n}\n"))
+                .git(["add", "a"])
+                .git(["commit", "-q", "-m", &format!("t{n}")])
+                .tick();
+        }
+        for mode in ["--bisect", "--bisect-all"] {
+            for paths in [&[][..], &["--", "a"], &["--", "f"]] {
+                let mut args = vec!["rev-list", mode, "--boundary", "main", "^good"];
+                args.extend_from_slice(paths);
+                fx.compare(&args).run();
+                let mut args = vec![
+                    "rev-list",
+                    mode,
+                    "--boundary",
+                    "--remove-empty",
+                    "main",
+                    "^good",
+                ];
+                args.extend_from_slice(paths);
+                fx.compare(&args).run();
+            }
+        }
+    }
+}

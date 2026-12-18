@@ -473,7 +473,14 @@ fn respond<R: Read, W: Write>(
     }
     // With packfile URIs the section header waits for the URIs that
     // pack-objects prints before the pack.
-    if req.uri_protocols.is_empty() {
+    // git sends packfile URIs only with sideband-all; otherwise the blobs
+    // go into the pack.
+    let uri_protocols = if req.sideband_all {
+        req.uri_protocols.clone()
+    } else {
+        Vec::new()
+    };
+    if uri_protocols.is_empty() {
         s.out.line("packfile")?;
         s.out.writer.flush_io()?;
     }
@@ -497,7 +504,7 @@ fn respond<R: Read, W: Write>(
         filter: req.filter.as_ref().map(ObjectFilter::to_spec),
         allow_promisor: s.promisor_accepted,
         band: Some(rgit_protocol::sideband::SidebandMode::Large),
-        uri_protocols: req.uri_protocols.clone(),
+        uri_protocols,
     };
     pack::send(s, &pack)?;
     s.out.flush()

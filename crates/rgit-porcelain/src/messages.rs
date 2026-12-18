@@ -1445,6 +1445,10 @@ pub mod object_name {
     pub fn peel_mismatch(name: &str, want: ObjectKind, got: ObjectKind) -> String {
         format!("{name}: expected {want} type, but the object dereferences to {got} type")
     }
+    /// git: a commit walked back from is not there (`error:`).
+    pub fn could_not_read(id: &str) -> String {
+        format!("Could not read {id}")
+    }
     pub fn reflog_too_short(name: &str, n: usize) -> String {
         format!("log for '{name}' only has {n} entries")
     }

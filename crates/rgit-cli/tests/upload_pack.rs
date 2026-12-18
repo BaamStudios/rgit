@@ -534,6 +534,149 @@ fn requests_and_errors_equal_git() {
     }
 }
 
+/// `promisor-remote=<names>` names a remote the server does not know:
+/// `warning: accepted promisor remote '<name>' not found` on the standard
+/// error, one per name, with or without `promisor.advertise` (#629).
+#[test]
+fn unknown_accepted_promisor_remote_warns_like_git() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let known: &[&str] = &[
+        "promisor.advertise=true",
+        "remote.foo.promisor=true",
+        "remote.foo.url=http://x/",
+    ];
+    let configs: &[&[&str]] = &[
+        &[],
+        known,
+        &["promisor.advertise=true"],
+        &["promisor.advertise=true", "remote.nourl.promisor=true"],
+        &["remote.foo.promisor=true", "remote.foo.url=http://x/"],
+    ];
+    let head = format!("want {}", rev(&fx, "srv", "HEAD"));
+    for config in configs {
+        for names in [
+            &["promisor-remote=foo;bar"][..],
+            &["promisor-remote=bar;baz"],
+            &["promisor-remote=a%20b"],
+            &["promisor-remote=a%zz"],
+            &["promisor-remote=%66oo"],
+            &["promisor-remote=foo;;bar"],
+            &["promisor-remote=foo", "promisor-remote=bar"],
+            &["promisor-remote=nourl"],
+            &["promisor-remote="],
+        ] {
+            let mut lines = vec!["command=fetch", "object-format=sha1"];
+            lines.extend_from_slice(names);
+            lines.extend(["0001", head.as_str(), "done", "0000"]);
+            same(&fx, config, "srv", &lines);
+        }
+    }
+}
+
+/// `uploadpack.blobPackfileUri` with `packfile-uris`: the section is sent
+/// only with `sideband-all`; the advertisement and the answers equal git's
+/// (#629). With several excluded blobs git lists the URIs in an order of
+/// its own (not the pack order, it depends on the object ids), so one blob
+/// is excluded at a time here.
+#[test]
+fn packfile_uris_equal_git() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let head = rev(&fx, "srv", "HEAD");
+    let big = rev(&fx, "srv", "HEAD:big");
+    let top = rev(&fx, "srv", "HEAD:top");
+    let hash = "0123456789012345678901234567890123456789";
+    let one = format!("uploadpack.blobPackfileUri={big} {hash} https://example.com/p.pack");
+    let two = format!("uploadpack.blobPackfileUri={top} {hash} file:///tmp/q.pack");
+    let sideband = "uploadpack.allowSidebandAll=true";
+    let configs: Vec<Vec<&str>> = vec![
+        vec![one.as_str()],
+        vec![one.as_str(), sideband],
+        vec![two.as_str(), sideband],
+    ];
+    let want = format!("want {head}");
+    for config in &configs {
+        for mode in ["--advertise-refs", ""] {
+            let serve = |program: &Path| {
+                let mut args: Vec<&str> = Vec::new();
+                for c in config {
+                    args.extend(["-c", c]);
+                }
+                args.extend(["upload-pack", "--stateless-rpc"]);
+                if !mode.is_empty() {
+                    args.push(mode);
+                }
+                args.push("srv");
+                let out = run(
+                    &fx,
+                    program,
+                    &args,
+                    &[("GIT_PROTOCOL", "version=2")],
+                    &fx.work_dir(),
+                    b"",
+                );
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|l| !l.contains("agent="))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            assert_eq!(
+                serve(fx.reference_git()),
+                serve(&rgit()),
+                "{config:?} {mode}"
+            );
+        }
+        for args in [
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris https",
+                "no-progress",
+                "done",
+            ],
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris file",
+                "no-progress",
+                "done",
+            ],
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris https,file",
+                "no-progress",
+                "done",
+            ],
+            vec![want.as_str(), "packfile-uris https", "no-progress", "done"],
+            vec![want.as_str(), "sideband-all", "no-progress", "done"],
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris",
+                "no-progress",
+                "done",
+            ],
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris ftp",
+                "no-progress",
+                "done",
+            ],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            same_fetch(&fx, config, "srv", &args);
+        }
+    }
+}
+
 #[test]
 fn object_info_equals_git() {
     let fx = fixture();
@@ -1717,6 +1860,104 @@ fn trace2_events_equal_git() {
         ours.iter()
             .any(|l| l.contains("\"key\":\"client-sid\",\"value\":\"client-1\""))
     );
+}
+
+/// The `child_start` / `child_exit` events for the `pack-objects` child,
+/// without the process ids and times.
+fn child_events(fx: &Fixture, program: &Path, config: &[&str], lines: &[String]) -> Vec<String> {
+    let trace = fx.work_dir().join("trace2.child");
+    let _ = std::fs::remove_file(&trace);
+    let mut args: Vec<&str> = Vec::new();
+    for c in config {
+        args.extend(["-c", c]);
+    }
+    args.extend(["upload-pack", "--stateless-rpc", "srv"]);
+    let env = [
+        ("GIT_PROTOCOL", "version=2"),
+        ("GIT_TRACE2_EVENT", trace.to_str().unwrap()),
+    ];
+    run(fx, program, &args, &env, &fx.work_dir(), &request(lines));
+    let field = |l: &str, key: &str| -> String {
+        let at = l.find(&format!("\"{key}\":")).map_or(String::new(), |i| {
+            let rest = &l[i + key.len() + 3..];
+            let end = rest.find([',', '}']).unwrap_or(rest.len());
+            // An argument list ends at its closing bracket.
+            if rest.starts_with('[') {
+                rest[..rest.find(']').unwrap() + 1].to_owned()
+            } else {
+                rest[..end].to_owned()
+            }
+        });
+        format!("{key}={at}")
+    };
+    std::fs::read_to_string(&trace)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("\"event\":\"child_"))
+        .map(|l| {
+            [
+                field(l, "event"),
+                field(l, "child_id"),
+                field(l, "child_class"),
+                field(l, "use_shell"),
+                field(l, "argv"),
+                field(l, "code"),
+            ]
+            .join(" ")
+        })
+        .collect()
+}
+
+/// git starts `pack-objects` as a child: trace2 has its `child_start` and
+/// `child_exit`, also when rgit makes the pack in its own process (#629).
+#[test]
+fn trace2_child_events_equal_git() {
+    let fx = fixture().write_executable("hook", "#!/bin/sh\nexec \"$@\"\n");
+    if fx.is_skipped() {
+        return;
+    }
+    let head = rev(&fx, "srv", "HEAD");
+    let root = rev(&fx, "srv", "HEAD~5");
+    let hook = format!(
+        "uploadpack.packObjectsHook={}",
+        rgit_fs::path::to_slash(fx.work_dir().join("hook")).display()
+    );
+    let cases: Vec<(Vec<&str>, Vec<String>)> = vec![
+        (
+            vec![],
+            vec![format!("want {head}"), "done".into(), "no-progress".into()],
+        ),
+        (
+            vec![],
+            vec![
+                format!("want {head}"),
+                format!("have {root}"),
+                "ofs-delta".into(),
+                "thin-pack".into(),
+                "include-tag".into(),
+                "done".into(),
+            ],
+        ),
+        (
+            vec!["uploadpack.allowFilter=true"],
+            vec![
+                format!("want {head}"),
+                "filter blob:limit=1k".into(),
+                "done".into(),
+            ],
+        ),
+        (
+            vec![hook.as_str()],
+            vec![format!("want {head}"), "done".into()],
+        ),
+    ];
+    for (config, args) in cases {
+        let lines = fetch_request(&args);
+        let git = child_events(&fx, fx.reference_git(), &config, &lines);
+        let ours = child_events(&fx, &rgit(), &config, &lines);
+        assert_eq!(git, ours, "{args:?} {config:?}");
+        assert_eq!(ours.len(), 2, "{ours:?}");
+    }
 }
 
 #[test]

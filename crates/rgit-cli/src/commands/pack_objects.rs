@@ -579,7 +579,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             ..pack_gen::PackRepo::new(hash, &odb, &config)
         };
         let found =
-            pack_gen::enumerate(&lib, &selection, None).map_err(|e| Die::from_error(&e))?;
+            pack_gen::enumerate(&lib, &selection, None).map_err(|e| {
+                // git names the unreadable parent first, then the commit.
+                if let pack_gen::PackError::Write(w) = &e {
+                    if let Some(parent) = w.missing_parent() {
+                        eprintln!("error: {}", msg::could_not_read(parent));
+                    }
+                }
+                Die::from_error(&e)
+            })?;
         haves = found.haves;
         wants = found.wants;
         has_shallow = found.has_shallow;
@@ -1366,15 +1374,23 @@ fn resolve(repo: &Repo<'_>, rev: &str) -> Result<ObjectId, Die> {
             rest[..digits].parse().map_err(|_| bad())?
         };
         suffix = &rest[digits..];
-        id = peel(repo, id, Some(ObjectKind::Commit)).ok_or_else(bad)?;
+        // git names a commit it cannot read on the way (`error: ...`).
+        let unreadable = |id: &ObjectId| {
+            if matches!(pw::ObjectSource::kind(&repo.source, id), Ok(None)) {
+                eprintln!("error: {}", msg::could_not_read(id));
+            }
+            bad()
+        };
+        id = peel(repo, id, Some(ObjectKind::Commit)).ok_or_else(|| unreadable(&id))?;
         if op == b'^' {
             if n > 0 {
-                let parents = parents(repo, &id).ok_or_else(bad)?;
+                let parents = parents(repo, &id).ok_or_else(|| unreadable(&id))?;
                 id = *parents.get(n - 1).ok_or_else(bad)?;
             }
         } else {
             for _ in 0..n {
-                id = *parents(repo, &id).ok_or_else(bad)?.first().ok_or_else(bad)?;
+                let ps = parents(repo, &id).ok_or_else(|| unreadable(&id))?;
+                id = *ps.first().ok_or_else(bad)?;
             }
         }
     }

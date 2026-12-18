@@ -123,8 +123,7 @@ fn crule_for(name: &str, command: &str) -> Option<&'static custom::CRule> {
 
 /// Whether any variable is validated in `command`.
 pub fn applies(command: &str) -> bool {
-    rules::RULES.iter().any(|r| r.cmds.has(command))
-        || crules::CRULES.iter().any(|r| r.cmds.has(command))
+    rules::SETS.iter().any(|c| c.has(command)) || crules::CSETS.iter().any(|c| c.has(command))
 }
 
 /// Check the typed variables of `config` that `command` validates; the
@@ -326,4 +325,23 @@ const NO_COMMAND_LINE_CHECK: &[&str] = &[
 /// at its start.
 pub fn reads_command_line(command: &str) -> bool {
     !NO_COMMAND_LINE_CHECK.contains(&command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_rule_uses_a_listed_command_set() {
+        for r in rules::RULES {
+            assert!(
+                rules::SETS.iter().any(|c| std::ptr::eq(*c, r.cmds)),
+                "{}",
+                r.key
+            );
+        }
+        for r in crules::CRULES {
+            assert!(crules::CSETS.iter().any(|c| std::ptr::eq(*c, r.cmds)));
+        }
+    }
 }

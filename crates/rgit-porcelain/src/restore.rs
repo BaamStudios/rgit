@@ -324,20 +324,22 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
             let entries = source_entries;
             let mut in_tree: HashSet<Vec<u8>> = HashSet::new();
             for e in entries {
+                // A path the index would refuse (`..`, `.git` and what a
+                // file system takes for it) reaches neither the index nor
+                // the work tree. git reports the entry when the pathspec
+                // names it, goes on with the others, and does not count it
+                // as a match of the pathspec.
+                if !rgit_index::verify_path_mode(e.path(), e.mode, &cx.paths) {
+                    if ps.match_path_with(e.path(), None, &mut &check).is_some() {
+                        cx.sink
+                            .error(&crate::messages::invalid_path(&lossy(e.path())));
+                    }
+                    continue;
+                }
                 if ps
                     .match_path_with(e.path(), Some(&mut seen), &mut &check)
                     .is_none()
                 {
-                    continue;
-                }
-                // A path the index would refuse (`..`, `.git` and what a
-                // file system takes for it) never reaches the work tree
-                // either. With `--staged` the index refuses it below;
-                // without, nothing else looks at the path. git reports
-                // the entry and goes on with the others.
-                if !how.index && !rgit_index::verify_path_mode(e.path(), e.mode, &cx.paths) {
-                    cx.sink
-                        .error(&crate::messages::invalid_path(&lossy(e.path())));
                     continue;
                 }
                 if !how.overlay {

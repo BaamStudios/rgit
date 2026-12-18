@@ -165,6 +165,21 @@ impl ObjectStore for PackStore {
             })
     }
 
+    /// Every pack that has `oid`, one copy each.
+    fn for_each_copy(&self, oid: &ObjectId, f: &mut dyn FnMut(String, RawObject) -> bool) {
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        for pack in self.set.packs() {
+            if pack.index().lookup(oid).is_none() {
+                continue;
+            }
+            if let Ok(Some(o)) = pack.read(oid, &mut cache)
+                && f(pack.path().display().to_string(), o)
+            {
+                return;
+            }
+        }
+    }
+
     fn stream(&self, oid: &ObjectId) -> Result<Option<ObjectReader>, Error> {
         if !self.contains(oid) {
             return Ok(None);

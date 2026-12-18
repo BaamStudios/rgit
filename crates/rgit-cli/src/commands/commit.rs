@@ -1322,8 +1322,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let resolver = Resolver::new(&icfg, &env);
+    // A dry run only shows the status: no identity is needed for it.
+    let strictness = if args.dry_run {
+        Strictness::Lenient
+    } else {
+        Strictness::Strict
+    };
     let ident = |role| {
-        resolver.ident(role, Strictness::Strict).map_err(|e| {
+        resolver.ident(role, strictness).map_err(|e| {
             eprint!("{}", e.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })

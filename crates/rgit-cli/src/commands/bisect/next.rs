@@ -40,6 +40,10 @@ impl History for Hist<'_, '_> {
         crate::history::walk_bisect_candidates(self.0.ctx, &args)
     }
 
+    fn carried(&self) -> &[ObjectId] {
+        &self.0.carry
+    }
+
     fn merge_bases(&mut self, one: &ObjectId, others: &[ObjectId]) -> Result<Vec<ObjectId>, Die> {
         self.0
             .revs

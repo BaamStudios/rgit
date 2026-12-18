@@ -83,6 +83,16 @@ pub trait ObjectStore: Send + Sync + fmt::Debug {
         self.header(oid)
     }
 
+    /// Call `f` with every copy of `oid` this store can read, and where it
+    /// lies, until `f` returns `true`. Copies that cannot be read are
+    /// skipped. The default offers the copy [`read`](ObjectStore::read)
+    /// returns.
+    fn for_each_copy(&self, oid: &ObjectId, f: &mut dyn FnMut(String, RawObject) -> bool) {
+        if let Ok(Some(raw)) = self.read(oid) {
+            f(format!("{self:?}"), raw);
+        }
+    }
+
     /// The object as a stream (see [`crate::ObjectDatabase::stream`]). The
     /// default reads the whole object.
     fn stream(&self, oid: &ObjectId) -> Result<Option<ObjectReader>, Error> {
