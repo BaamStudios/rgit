@@ -295,7 +295,12 @@ fn raw_name(s: &[u8]) -> Option<RawName> {
         Some(i) => (&s[..i], &s[i + 1..]),
         None => split_trailing_timestamp(s),
     };
-    let name = name.trim_ascii_end();
+    // A name that a tab ends keeps its trailing spaces (`x ` is a name).
+    let name = if tab_end.is_some() {
+        name
+    } else {
+        name.trim_ascii_end()
+    };
     if name.is_empty() {
         return None;
     }
@@ -1091,6 +1096,14 @@ mod tests {
         );
         assert_eq!(p.new_name.as_deref(), Some(&b"post image.txt"[..]));
         assert_eq!(p.is_new, Some(true));
+    }
+
+    #[test]
+    fn a_tab_ends_a_name_that_ends_in_a_space() {
+        let p = one(
+            "diff --git c/x  i/x \nnew file mode 100644\nindex 0000000..45b983b\n--- /dev/null\n+++ i/x \t\n@@ -0,0 +1 @@\n+hi\n",
+        );
+        assert_eq!(p.new_name.as_deref(), Some(&b"x "[..]));
     }
 
     #[test]
