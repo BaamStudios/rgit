@@ -481,6 +481,11 @@ fn fetches_from_a_bitmapped_repository() {
         let (ok, text) = git(&fx, &dst, &["rev-list", "--objects", &main], b"");
         assert!(ok, "{text}");
         assert_eq!(text.lines().count(), 9);
+        if extra == ["include-tag"] {
+            // The annotated tag points into the pack: it goes along.
+            let (ok, text) = git(&fx, &dst, &["cat-file", "-t", &rev(&fx, "v1")], b"");
+            assert!(ok && text.trim() == "tag", "{text}");
+        }
     }
     // What the reader lacks, with the old history at hand.
     let full = ask(&[], Some(&old));
