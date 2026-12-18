@@ -732,6 +732,38 @@ fn index_paths<'a>(index: &'a Index, ps: &Pathspec) -> Vec<IndexPath<'a>> {
     out
 }
 
+/// [`index_paths`] without a pathspec, leaving out the entries `clean`
+/// marks (stage 0 entries that no other entry shares the path with).
+fn index_paths_skipping<'a>(index: &'a Index, clean: &[bool]) -> Vec<IndexPath<'a>> {
+    let entries = index.entries();
+    let mut out: Vec<IndexPath<'a>> = Vec::new();
+    for (pos, e) in entries.iter().enumerate() {
+        if clean[pos]
+            && entries.get(pos + 1).is_none_or(|n| n.path() != e.path())
+            && out.last().is_none_or(|l| l.path != e.path())
+        {
+            continue;
+        }
+        if out.last().is_none_or(|l| l.path != e.path()) {
+            out.push(IndexPath {
+                path: e.path(),
+                stage0: None,
+                pos0: 0,
+                stages: [None; 3],
+            });
+        }
+        let last = out.last_mut().expect("pushed");
+        match e.stage().get() {
+            0 => {
+                last.stage0 = Some(e);
+                last.pos0 = pos;
+            }
+            s => last.stages[usize::from(s) - 1] = Some(e),
+        }
+    }
+    out
+}
+
 fn entry_side(e: &Entry) -> Side {
     Side::object(e.mode.0, e.id)
 }
@@ -867,10 +899,19 @@ fn files_impl(
     let mut pairs = Vec::new();
     // Without a pathspec every file is looked at: their `lstat` data is
     // gathered up front on several threads, as git preloads the index.
-    let preloaded =
-        (wt.preload > 1 && ps.is_empty()).then(|| wt.checker.preload(index.entries(), wt.preload));
-    *fresh &= preloaded.is_some();
-    for ip in index_paths(index, ps) {
+    let checked = (wt.preload > 1 && ps.is_empty())
+        .then(|| wt.checker.preload_checked(index.entries(), wt.preload));
+    *fresh &= checked.is_some();
+    let (preloaded, clean) = match checked {
+        Some((pre, clean)) => (Some(pre), Some(clean)),
+        None => (None, None),
+    };
+    // Entries the threads found unchanged need no more looking at.
+    let paths = match &clean {
+        Some(clean) => index_paths_skipping(index, clean),
+        None => index_paths(index, ps),
+    };
+    for ip in paths {
         if let (Some(e), Some(pre)) = (ip.stage0, &preloaded) {
             if wt.stat_unchanged(e, pre[ip.pos0].as_ref()) {
                 *fresh &= wt.refresh_free(e);

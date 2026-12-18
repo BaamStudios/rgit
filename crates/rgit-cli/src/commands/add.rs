@@ -530,10 +530,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // threads, the tracked ones while the work tree is walked.
     let skip_tracked = pathspec.is_empty() && !prefix.is_empty() && !update && !all;
     let threads = prehash_threads(&repo);
-    let preloaded = if skip_tracked {
-        Vec::new()
+    let (preloaded, clean) = if skip_tracked {
+        (Vec::new(), Vec::new())
     } else {
-        checker.preload(index.entries(), threads)
+        checker.preload_checked(index.entries(), super::status::preload_threads(&repo))
     };
     let prehash = !dry_run && !intent && !renormalize;
     let mut tracked_jobs: Vec<&[u8]> = Vec::new();
@@ -750,6 +750,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut failed = false;
     let entries = index.entries();
     for (pos, e) in entries.iter().enumerate() {
+        // Found unchanged (and not racily clean) on the preload threads:
+        // nothing to add, unless every file is cleaned afresh.
+        if !renormalize && clean.get(pos) == Some(&true) {
+            continue;
+        }
         // `sub/` names the submodule `sub` too.
         let slashed = || {
             let mut p = e.path().to_vec();
