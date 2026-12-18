@@ -107,6 +107,7 @@ impl Quarantine {
         let dirs = ObjectDirs {
             object_directory: Some(self.dir.clone()),
             alternates: Some(self.alternates_value(inherited)),
+            report: None,
         };
         ObjectDatabase::open_with_packs(&self.dir, self.hash, self.options.clone(), &dirs)
     }
