@@ -680,9 +680,9 @@ pub struct EnumerateOptions<'a> {
     /// See [`enumerate_with_edges_aggressive`].
     pub aggressive: bool,
     /// Leave out the objects this filter does not accept (`--filter`).
-    /// The tips themselves are always listed. The edge then only holds
-    /// what a reader that got its objects through the same filter has:
-    /// trees for the filters that keep all trees, else nothing.
+    /// The tips themselves are always listed. The edge is the same as
+    /// without a filter, as in git: the trees and blobs of the excluded
+    /// commits stay delta bases for the objects the filter lets through.
     pub filter: Option<&'a ObjectFilter>,
     /// Tips that nobody named: they come from a set of references
     /// (`--all`, `--reflog`, ...). The filter applies to the trees and
@@ -786,10 +786,6 @@ pub fn enumerate_with<S: ObjectSource + ?Sized>(
         opts.release,
         opts.cancel,
     )?;
-    if let Some(f) = &filter {
-        let trees = f.keeps_all_trees();
-        edges.retain(|e| trees && e.kind == ObjectKind::Tree);
-    }
     Ok((listed, edges))
 }
 
@@ -883,6 +879,15 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         if reader.contains(&id) || (state.seen.contains(&id) && !state.revisit.contains(&id)) {
             return Ok(());
         }
+        // A tree named as a tip is neither listed nor walked when a
+        // `tree:<depth>` filter has met it as a root-level tree already
+        // (below another tip), as git behaves.
+        if provided && filter.visited_as_root(&id) {
+            return Ok(());
+        }
+        // Met deeper down before: it is entered like any tree then, its
+        // entries have depth 1 and not 0.
+        let provided = provided && !filter.met_before(&id);
         let name = path;
         let entered = !provided;
         let v = if provided {
@@ -1083,6 +1088,12 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
                 let time = match w.commit(&p) {
                     Ok(c) => c.time,
                     Err(_) if excluded.contains(&p) => continue,
+                    Err(WriteError::Missing(m)) if m == p => {
+                        return Err(WriteError::MissingParent {
+                            commit: id,
+                            parent: p,
+                        });
+                    }
                     Err(e) => return Err(e),
                 };
                 queue.push(Queued { time, seq, id: p });

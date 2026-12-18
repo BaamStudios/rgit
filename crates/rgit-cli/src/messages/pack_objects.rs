@@ -171,3 +171,8 @@ pub const BITMAP_NEEDS_NAME_HASH_V1: &str =
 pub fn unable_to_access_sparse_blob(spec: &str) -> String {
     format!("unable to access sparse blob in '{spec}'")
 }
+
+/// git: the first line of a missing parent commit (`error: ...`).
+pub fn could_not_read(id: &rgit_hash::ObjectId) -> String {
+    format!("Could not read {id}")
+}

@@ -136,6 +136,27 @@ impl Resolver<'_> {
             .unwrap_or_default())
     }
 
+    /// [`Resolver::parents_of`] for walking back from a name (`~<n>`,
+    /// `^<n>`): a commit that cannot be read is told with `error: Could
+    /// not read <id>` (git reports each attempt).
+    pub(crate) fn parents_reporting(&self, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
+        if !self.repo.objects.is_shallow(commit) {
+            if let Some(c) = self.repo.objects.commit_summary(commit)? {
+                return Ok(c.parents);
+            }
+        }
+        match self.commit_info(commit)? {
+            Some(c) => Ok(c.parents),
+            None => {
+                self.push_diag(
+                    super::Level::Error,
+                    super::messages::could_not_read(&commit.to_hex()),
+                );
+                Ok(Vec::new())
+            }
+        }
+    }
+
     /// All merge bases of `a` and `b` (commits), best ones only
     /// (`git merge-base --all`), sorted by id.
     pub fn merge_bases(&self, a: &ObjectId, b: &ObjectId) -> Result<Vec<ObjectId>, Error> {

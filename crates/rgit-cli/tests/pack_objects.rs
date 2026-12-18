@@ -1128,3 +1128,200 @@ fn exclude_promisor_objects() {
     .checks([Check::ExitCode, Check::Stderr])
     .run();
 }
+
+/// A commit whose parent is missing: git prints `error: Could not read
+/// <parent>` and `fatal: Failed to traverse parents of commit <commit>`
+/// (#629). An excluded tip that is missing stays `fatal: bad object`.
+#[test]
+fn missing_parent_commit_messages() {
+    let fx = fixture()
+        .git(["init", "-q"])
+        .write("a", "1\n")
+        .git(["add", "a"])
+        .git(["commit", "-q", "-m", "one"])
+        .tick()
+        .write("a", "2\n")
+        .git(["commit", "-q", "-am", "two"])
+        .tick()
+        .write("a", "3\n")
+        .git(["commit", "-q", "-am", "three"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let parent = String::from_utf8(fx.git_stdout(["rev-parse", "HEAD~1"]))
+        .unwrap()
+        .trim()
+        .to_string();
+    let mut fx = fx.remove(format!(".git/objects/{}/{}", &parent[..2], &parent[2..]));
+    for input in [
+        "HEAD\n".to_string(),
+        format!("^{parent}\nHEAD\n"),
+        format!("{parent}\n"),
+        // Walking back from the missing commit: `error: Could not read`
+        // before the `fatal: bad revision`.
+        "HEAD\n^HEAD~2\n".to_string(),
+        "HEAD~2\n".to_string(),
+        "HEAD~1^\n".to_string(),
+        "HEAD~1^0\n".to_string(),
+        "^HEAD~1~\n".to_string(),
+        "HEAD~1^{tree}\n".to_string(),
+    ] {
+        fx.compare(["pack-objects", "--revs", "--stdout"])
+            .stdin(input)
+            .checks([Check::ExitCode, Check::Stderr])
+            .run();
+    }
+}
+
+/// A thin pack with a `--filter` still uses the objects the receiver has
+/// (trees and blobs of the excluded commit) as delta bases, as git does:
+/// the same number of bases is appended by `index-pack --fix-thin` (#629).
+#[test]
+fn thin_packs_with_filters_use_bases() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let old = String::from_utf8(fx.git_stdout(["rev-parse", "HEAD~1"])).unwrap();
+    let mut fx = fx;
+    for (n, filter) in [
+        "tree:2",
+        "tree:3",
+        "blob:limit=100000",
+        "object:type=blob",
+        "combine:tree:2+blob:limit=100000",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let spec = format!("--filter={filter}");
+        let argv = [
+            "pack-objects",
+            "--revs",
+            "--thin",
+            "--stdout",
+            spec.as_str(),
+        ];
+        let Some(outcome) = fx
+            .compare(argv)
+            .stdin("HEAD\n^HEAD~1\n")
+            .checks([Check::ExitCode, Check::Stderr])
+            .run()
+        else {
+            return;
+        };
+        let mut appended = Vec::new();
+        for (side, pack) in [("g", outcome.git.stdout), ("r", outcome.rgit.stdout)] {
+            let dir = format!("t{n}{side}.git");
+            fx = fx.git(["init", "-q", "--bare", &dir]).git([
+                "-C",
+                &dir,
+                "fetch",
+                "-q",
+                "..",
+                &format!("{}:refs/heads/old", old.trim()),
+            ]);
+            let out = git_with_input(&fx, &dir, &["index-pack", "--fix-thin", "--stdin"], &pack);
+            let name = String::from_utf8(out).unwrap();
+            let name = name.trim().strip_prefix("pack\t").unwrap().to_string();
+            let count = u32::from_be_bytes(pack[8..12].try_into().unwrap()) as usize;
+            let idx = format!("{dir}/objects/pack/pack-{name}.idx");
+            let listing = String::from_utf8(fx.git_stdout(["verify-pack", "-v", &idx])).unwrap();
+            let objects = listing
+                .lines()
+                .filter(|l| {
+                    l.split(' ')
+                        .any(|w| matches!(w, "commit" | "tree" | "blob"))
+                })
+                .count();
+            appended.push(objects - count);
+        }
+        assert_eq!(appended[0], appended[1], "bases appended for {filter}");
+    }
+}
+
+/// Filters over trees named as tips when the same tree is also found below
+/// another tip (at several depths): `tree:<depth>` and `combine:` list a
+/// tree only once, as git does (#629).
+#[test]
+fn filters_with_trees_reachable_at_several_depths() {
+    let mut fx = fixture().git(["init", "-q"]);
+    if fx.is_skipped() {
+        return;
+    }
+    for p in [
+        "a/b/c/f1",
+        "a/b/f1",
+        "a/f1",
+        "f1",
+        "z/a/b/c/f1",
+        "z/a/f1",
+        "z/b2/f1",
+        "x/y/b/f1",
+    ] {
+        fx = fx.write(p, "shared content, long enough\n");
+    }
+    for p in ["a/b/t", "t", "z/b2/t"] {
+        fx = fx.write(p, "tiny\n");
+    }
+    fx = fx.git(["add", "-A"]).git(["commit", "-q", "-m", "m"]);
+    let filters = [
+        "tree:0",
+        "tree:1",
+        "tree:2",
+        "combine:tree:2+blob:limit=3",
+        "combine:tree:3+object:type=blob",
+        "combine:tree:1+object:type=blob",
+        "combine:tree:3+object:type=tree",
+        "combine:tree:2+tree:3",
+    ];
+    let inputs = [
+        "HEAD:z\nHEAD:a\n",
+        "HEAD:a\nHEAD:z\n",
+        "HEAD:z\nHEAD:a/b\n",
+        "HEAD:z\nHEAD:a\nHEAD:x/y/b\n",
+        "HEAD^{tree}\nHEAD\n",
+        // A tree met deeper down (omitted) and then named as a tip: its
+        // entries have depth 1 then, not 0 (`tree:1` lists no blob).
+        "HEAD:x\nHEAD:x/y/b\n",
+        "HEAD:x\nHEAD:z/a/b/c\n",
+        "HEAD:z\nHEAD:a/b\nHEAD:x/y/b\n",
+    ];
+    for filter in filters {
+        for input in inputs {
+            let spec = format!("--filter={filter}");
+            fx = same_objects(fx, &["--revs", "--stdout", &spec], input);
+        }
+    }
+    // The revision parser tells the same, once per attempt.
+    for argv in [
+        &["rev-parse", "HEAD~2"][..],
+        &["rev-parse", "--verify", "HEAD~2"],
+        &["rev-parse", "HEAD~1^"],
+        &["rev-parse", "HEAD~1^0"],
+        &["rev-list", "HEAD~2"],
+        &["log", "-1", "HEAD~3"],
+        // `cat-file` resolves names with its own parser.
+        &["cat-file", "-t", "HEAD~2"],
+        &["cat-file", "-s", "HEAD~2"],
+        &["cat-file", "-e", "HEAD~2"],
+        &["cat-file", "-p", "HEAD~2"],
+        &["cat-file", "commit", "HEAD~2"],
+        &["cat-file", "-t", "HEAD~1"],
+        &["cat-file", "-e", "HEAD~1"],
+        &["cat-file", "-t", "HEAD~1^"],
+        &["cat-file", "-t", "HEAD~1^0"],
+        &["cat-file", "-t", "HEAD~1~"],
+        &["cat-file", "-t", "HEAD~1^{tree}"],
+    ] {
+        fx.compare(argv)
+            .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+            .run();
+    }
+    for mode in ["--batch", "--batch-check"] {
+        fx.compare(["cat-file", mode])
+            .stdin("HEAD~2\nHEAD~1^\nHEAD~1\nHEAD~0\n")
+            .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+            .run();
+    }
+}

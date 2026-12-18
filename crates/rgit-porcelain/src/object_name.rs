@@ -434,6 +434,11 @@ impl<'a> Resolver<'a> {
                     for _ in 0..n {
                         cur = self.parent(cur, 1)?;
                     }
+                    // The last parent is named, not read: git gives its
+                    // id even when the commit is not there.
+                    if n > 0 && self.kind(&cur).is_none() {
+                        return Ok(cur);
+                    }
                     self.peel_to(cur, ObjectKind::Commit, None)
                         .ok_or_else(Failure::missing)
                 };
@@ -444,9 +449,13 @@ impl<'a> Resolver<'a> {
 
     /// The `n`th parent (0: the commit itself).
     fn parent(&mut self, oid: ObjectId, n: usize) -> Res<ObjectId> {
-        let commit = self
-            .peel_to(oid, ObjectKind::Commit, None)
-            .ok_or_else(Failure::missing)?;
+        let Some(commit) = self.peel_to(oid, ObjectKind::Commit, None) else {
+            // Walking back from a commit that is not there (`error:`).
+            if self.kind(&oid).is_none() {
+                self.report(Level::Error, msg::could_not_read(&oid.to_hex()));
+            }
+            return Err(Failure::missing());
+        };
         if n == 0 {
             return Ok(commit);
         }

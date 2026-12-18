@@ -180,11 +180,41 @@ pub(crate) fn send<R: Read, W: Write>(
             !(can_start && (s.settings.pack_objects_hook.is_some() || sparse))
         }
     };
-    if in_process {
+    // git always runs `pack-objects` as a child process: trace2 shows it
+    // (`child_start` / `child_exit`) whether rgit makes the pack in this
+    // process or not. A hook of `uploadpack.packObjectsHook` is the
+    // command, run through the shell, with `git` as its first argument.
+    let hook = match &s.settings.pack_objects_hook {
+        Some(h) if !in_process => Some(h.as_str()),
+        _ => None,
+    };
+    let mut argv: Vec<String> = vec![hook.unwrap_or("git").to_owned()];
+    if hook.is_some() {
+        argv.push("git".to_owned());
+    }
+    argv.extend(
+        request
+            .arguments()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned()),
+    );
+    let info = rgit_trace::trace2::ChildInfo {
+        use_shell: hook.is_some(),
+        ..Default::default()
+    };
+    let traced = rgit_trace::trace2::child_start(info, &argv);
+    let result = if in_process {
         send_in_process(s, request)
     } else {
         send_child(s, request)
+    };
+    if let Some(t) = traced {
+        t.exit(
+            i64::from(std::process::id()),
+            if result.is_ok() { 0 } else { 128 },
+        );
     }
+    result
 }
 
 /// What the relay loop saw while the pack was made.
