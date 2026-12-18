@@ -346,9 +346,19 @@ pub fn enumerate<'a>(
     if selection.missing != Missing::Error {
         listed.retain(|o| odb.contains(&o.id) || !allow_missing(&o.id));
     }
+    // A delta base this repository does not have (a promisor object of a
+    // partial clone) is left out rather than fetched: only objects sent
+    // may be fetched lazily.
+    let bases = if !selection.thin {
+        Vec::new()
+    } else if odb.has_promisor_packs() {
+        bases.into_iter().filter(|b| odb.contains(&b.id)).collect()
+    } else {
+        bases
+    };
     Ok(Enumerated {
         listed,
-        bases: if selection.thin { bases } else { Vec::new() },
+        bases,
         haves,
         wants,
         has_shallow: !selection.shallow.is_empty(),
