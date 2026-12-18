@@ -454,6 +454,12 @@ fn random_histories_bisect_and_remove_empty() {
                 &["--sparse", "--remove-empty", "--parents"],
                 &["--sparse", "--remove-empty", "--boundary", "--parents"],
                 &["--sparse", "--remove-empty", "--bisect"],
+                &["--full-history", "--sparse", "--bisect-all"],
+                &["--full-history", "--sparse", "--bisect-vars"],
+                &["--full-history", "--sparse", "--bisect"],
+                &["--simplify-merges", "--parents"],
+                &["--simplify-merges", "--bisect-vars"],
+                &["--bisect-all", "--boundary"],
             ] {
                 for exclude in [None, Some(&side)] {
                     let mut args: Vec<String> = vec!["rev-list".into()];
@@ -577,4 +583,243 @@ fn full_history_parent_rewriting_stops_at_merge_of_excluded_parents() {
             fx.compare(&args).run();
         }
     }
+}
+
+/// A commit of a tiny scripted history: on top of the first parent (a root
+/// when there is none), merged with the others without taking their
+/// changes, then `files` written. Tagged with its name.
+fn node(fx: Fixture, name: &str, parents: &[&str], files: &[(&str, &str)]) -> Fixture {
+    let mut fx = match parents.split_first() {
+        None => fx.git(["checkout", "-q", "--orphan", name]).git([
+            "rm",
+            "-rfq",
+            "--ignore-unmatch",
+            ".",
+        ]),
+        Some((first, others)) => {
+            let mut fx = fx.git(["checkout", "-q", "-f", "--detach", first]);
+            for other in others {
+                fx = merge(fx, other);
+            }
+            fx
+        }
+    };
+    for (file, text) in files {
+        fx = fx.write(file, format!("{text}\n"));
+    }
+    fx.git(["add", "-A"])
+        .git(["commit", "-q", "--allow-empty", "-m", name])
+        .git(["tag", name])
+        .tick()
+}
+
+fn tiny() -> Fixture {
+    Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+}
+
+fn compare_all(fx: &mut Fixture, optsets: &[&[&str]], revs: &[&str], paths: &[&[&str]]) {
+    for opts in optsets {
+        for path in paths {
+            let mut args = vec!["rev-list"];
+            args.extend_from_slice(opts);
+            args.extend_from_slice(revs);
+            args.extend_from_slice(path);
+            fx.compare(&args).run();
+        }
+    }
+}
+
+/// `--simplify-merges --parents`: a hidden merge whose parent is excluded
+/// is replaced by that parent when the other (interesting, hidden) parent
+/// is an ancestor of it (#560).
+#[test]
+fn simplify_merges_hidden_merge_with_excluded_first_parent() {
+    let mut fx = tiny();
+    fx = node(fx, "R", &[], &[("a", "1"), ("b", "0")]);
+    fx = node(fx, "X", &["R"], &[("b", "1")]);
+    fx = node(fx, "Y", &["R"], &[("b", "3")]);
+    fx = node(fx, "G", &["X"], &[("b", "2")]);
+    fx = node(fx, "M", &["X", "Y"], &[]);
+    fx = node(fx, "T", &["M"], &[("a", "2")]);
+    compare_all(
+        &mut fx,
+        &[
+            &["--simplify-merges", "--parents"],
+            &["--simplify-merges"],
+            &["--full-history", "--parents"],
+            &["--parents"],
+        ],
+        &["T", "^G"],
+        &[&["--", "a"], &["--", "b"], &[]],
+    );
+}
+
+/// A hidden merge whose parents all end up excluded stays hidden, but a
+/// shown commit above it names it as its parent, and `--bisect-vars` still
+/// has it in the list, uncounted (#560).
+#[test]
+fn simplify_merges_hidden_merge_of_excluded_parents() {
+    let mut fx = tiny();
+    fx = node(fx, "A", &[], &[("a", "1")]);
+    fx = node(fx, "X1", &["A"], &[("b", "1")]);
+    fx = node(fx, "X2", &["A"], &[("b", "2")]);
+    fx = node(fx, "G", &["X1", "X2"], &[]);
+    fx = node(fx, "Y1", &["X1"], &[("b", "3")]);
+    fx = node(fx, "Y2", &["X2"], &[("b", "4")]);
+    fx = node(fx, "T", &["Y1", "Y2"], &[("b", "5")]);
+    fx = node(fx, "T3", &["T"], &[("a", "9")]);
+    compare_all(
+        &mut fx,
+        &[
+            &["--simplify-merges", "--parents"],
+            &["--simplify-merges", "--bisect-vars"],
+            &["--simplify-merges", "--bisect-all"],
+            &["--simplify-by-decoration", "--bisect-vars"],
+        ],
+        &["T3", "^G"],
+        &[&["--", "a"], &[]],
+    );
+    compare_all(
+        &mut fx,
+        &[
+            &["--simplify-merges", "--parents"],
+            &["--simplify-merges", "--bisect-vars"],
+        ],
+        &["T", "^G"],
+        &[&["--", "a"]],
+    );
+}
+
+/// `--simplify-merges`: which parents of a merge count is decided by the
+/// parents as they were read, not by what parent rewriting made of them.
+#[test]
+fn simplify_merges_relevance_of_rewritten_parents() {
+    let mut fx = tiny();
+    fx = node(fx, "R", &[], &[]);
+    fx = node(fx, "E", &["R"], &[("p", "e")]);
+    fx = node(fx, "C4", &["R"], &[("p", "x")]);
+    fx = node(fx, "G", &["E"], &[("q", "1")]);
+    fx = node(fx, "C3", &["E"], &[("q", "2")]);
+    fx = node(fx, "C7", &["C4", "C3"], &[]);
+    fx = node(fx, "C9", &["C4", "C7"], &[("p", "y")]);
+    compare_all(
+        &mut fx,
+        &[
+            &["--simplify-merges", "--parents"],
+            &["--full-history", "--parents"],
+            &["--simplify-merges"],
+        ],
+        &["C9", "^G"],
+        &[&["--", "p"], &[]],
+    );
+}
+
+/// `--full-history --sparse` with `--bisect*`: a merge TREESAME to its
+/// interesting parent counts when its other parent was not yet excluded as
+/// the walk reached the merge (the parents of the excluded tip are excluded
+/// from the start, deeper ones only when the walk gets there).
+#[test]
+fn bisect_full_history_sparse_counts_merges_by_walk_time() {
+    // The excluded parent is a direct parent of the excluded tip.
+    let mut fx = tiny();
+    fx = node(fx, "R", &[], &[("b", "0")]);
+    fx = node(fx, "C1", &["R"], &[("b", "1")]);
+    fx = node(fx, "C2", &["R"], &[("a", "1")]);
+    fx = node(fx, "G", &["C1"], &[("b", "2")]);
+    fx = node(fx, "C8", &["C2", "C1"], &[]);
+    fx = node(fx, "C12", &["C8"], &[("b", "5")]);
+    fx = node(fx, "C17", &["C12"], &[("b", "6")]);
+    let modes: &[&[&str]] = &[
+        &["--bisect-all", "--full-history", "--sparse"],
+        &["--bisect-vars", "--full-history", "--sparse"],
+        &["--bisect", "--full-history", "--sparse"],
+        &["--bisect-all", "--full-history"],
+    ];
+    compare_all(
+        &mut fx,
+        modes,
+        &["C17", "^G"],
+        &[&["--", "a"], &["--", "b"]],
+    );
+    // The excluded parent is deeper in the excluded history.
+    let mut fx = tiny();
+    fx = node(fx, "R", &[], &[("b", "0")]);
+    fx = node(fx, "F", &["R"], &[("a", "2")]);
+    fx = node(fx, "P", &["F"], &[("b", "1")]);
+    fx = node(fx, "G", &["P"], &[("b", "2")]);
+    fx = node(fx, "C2", &["R"], &[("a", "1")]);
+    fx = node(fx, "C8", &["C2", "F"], &[]);
+    fx = node(fx, "C12", &["C8"], &[("b", "5")]);
+    fx = node(fx, "C17", &["C12"], &[("b", "6")]);
+    compare_all(
+        &mut fx,
+        modes,
+        &["C17", "^G"],
+        &[&["--", "a"], &["--", "b"]],
+    );
+}
+
+/// `--boundary` with `--bisect-all`: the boundary commits come in a
+/// topological order, a commit before its parents.
+#[test]
+fn bisect_boundary_is_ordered_topologically() {
+    let mut fx = tiny();
+    fx = node(fx, "R", &[], &[("a", "0")]);
+    fx = node(fx, "C", &["R"], &[("a", "1")]);
+    fx = node(fx, "G", &["C"], &[("b", "1")]);
+    fx = node(fx, "D", &["C"], &[("b", "2")]);
+    fx = node(fx, "E", &["D"], &[("a", "3")]);
+    fx = node(fx, "M", &["E", "G"], &[("a", "4")]);
+    let modes: &[&[&str]] = &[
+        &["--bisect-all", "--boundary"],
+        &["--bisect", "--boundary"],
+        &["--bisect-vars", "--boundary"],
+    ];
+    compare_all(
+        &mut fx,
+        modes,
+        &["M", "^G"],
+        &[&[], &["--", "a"], &["--", "b"]],
+    );
+    let mut fx = tiny();
+    fx = node(fx, "R", &[], &[]);
+    fx = node(fx, "C1", &["R"], &[("b", "1")]);
+    fx = node(fx, "C2", &["R", "C1"], &[("b", "2")]);
+    fx = node(fx, "C4", &["C1", "R"], &[("a", "1")]);
+    fx = node(fx, "G", &["C2"], &[("b", "3")]);
+    fx = node(fx, "C5", &["C4"], &[("a", "2")]);
+    fx = node(fx, "C6", &["C5", "C1"], &[("a", "3")]);
+    fx = node(fx, "C7", &["C6", "G"], &[("b", "4")]);
+    compare_all(&mut fx, modes, &["C7", "^G"], &[&[], &["--", "a"]]);
+}
+
+/// `--boundary` with `--bisect-all` on paths: the list of boundary commits
+/// (parents of the commits shown that are not shown) is sorted
+/// topologically, a commit before its parents, the last one made ready
+/// first. A history the random fuzzer found.
+#[test]
+fn bisect_boundary_order_after_path_limiting() {
+    let mut fx = tiny();
+    fx = node(fx, "c0", &[], &[("c", "v")]);
+    fx = node(fx, "c1", &["c0"], &[("b", "B1")]);
+    fx = node(fx, "c2", &["c1"], &[("b", "B2")]);
+    fx = node(fx, "c3", &["c2", "c0"], &[("b", "B3")]);
+    fx = node(fx, "c5", &["c0"], &[]);
+    fx = node(fx, "c6", &["c3"], &[("a", "A1")]);
+    fx = node(fx, "c8", &["c6"], &[("a", "A2")]);
+    fx = node(fx, "c11", &["c8"], &[("a", "A3")]);
+    fx = node(fx, "c12", &["c11", "c5"], &[("b", "B4")]);
+    fx = node(fx, "c14", &["c12", "c6"], &[("c", "C2")]);
+    compare_all(
+        &mut fx,
+        &[
+            &["--bisect-all", "--remove-empty", "--boundary"],
+            &["--bisect-all", "--boundary"],
+            &["--bisect", "--boundary"],
+        ],
+        &["c14", "^c1"],
+        &[&["--", "b", "c"], &["--", "a"], &[]],
+    );
 }

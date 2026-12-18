@@ -91,7 +91,13 @@ pub fn from_walk<S: crate::walk::CommitSource>(
     let collected = if hidden_too {
         walk.collected_sorted()
     } else {
-        Vec::new()
+        // Hidden merges that stand for themselves stay in the list.
+        let all = walk.simplified_sorted();
+        if all.len() > shown.len() {
+            all
+        } else {
+            Vec::new()
+        }
     };
     let list = if collected.is_empty() {
         shown
@@ -115,8 +121,10 @@ pub fn from_walk<S: crate::walk::CommitSource>(
     let n = cands.len();
     for c in &mut cands {
         c.treesame = !listed.contains(&c.id)
-            || walk.is_treesame_merge(&c.id)
-            || walk.was_treesame_merge(&c.id)
+            || match walk.is_treesame_merge_at_walk(&c.id) {
+                Some(t) => t,
+                None => walk.is_treesame_merge(&c.id) || walk.was_treesame_merge(&c.id),
+            }
             || walk.is_treesame_root(&c.id);
     }
     let mut cands = if hidden_too {

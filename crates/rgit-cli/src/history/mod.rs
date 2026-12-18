@@ -4298,7 +4298,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         return show_objects(&mut p, paths, limit.as_ref());
     }
     if bisecting {
-        return run_bisect(&mut p, &mut walk, !resolved.paths.is_empty());
+        return run_bisect(&mut p, &mut walk);
     }
     let mut kept = match oldest {
         Some(n) => Some(keep_oldest(&mut walk, n, reverse)?),
@@ -4534,11 +4534,7 @@ pub(super) fn human_size(n: u64) -> String {
 /// `--objects`: the commits, then the tags, trees and blobs they need.
 /// `rev-list --bisect`, `--bisect-vars` and `--bisect-all`: the commit
 /// halfway between the included and the excluded ones (rgit_revwalk::bisect).
-fn run_bisect(
-    p: &mut Printer<'_, '_>,
-    walk: &mut Walk<Commits<'_, '_>>,
-    limited: bool,
-) -> Result<i32, Die> {
+fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Result<i32, Die> {
     let opts = p.opts;
     let mut list = Vec::new();
     // The reference walks the whole list before choosing, so a missing
@@ -4604,7 +4600,7 @@ fn run_bisect(
             p.commit(walk, &s)?;
         }
         p.dist = None;
-        bisect_boundary(p, walk, &printed, limited.then_some(&listed))?;
+        bisect_boundary(p, walk, &printed)?;
         if opts.bisect_vars {
             let Some(i) = first.or(found.best) else {
                 p.flush();
@@ -4655,7 +4651,7 @@ fn run_bisect(
             same: false,
         };
         p.commit(walk, &s)?;
-        bisect_boundary(p, walk, &[cands[best].id], limited.then_some(&listed))?;
+        bisect_boundary(p, walk, &[cands[best].id])?;
     }
     p.flush();
     Ok(0)
@@ -4667,7 +4663,6 @@ fn bisect_boundary(
     p: &mut Printer<'_, '_>,
     walk: &mut Walk<Commits<'_, '_>>,
     shown: &[ObjectId],
-    limited: Option<&HashSet<ObjectId>>,
 ) -> Result<(), Die> {
     if !p.opts.walk.boundary || p.opts.count {
         return Ok(());
@@ -4687,32 +4682,59 @@ fn bisect_boundary(
     }
     // The reference prepends each one to a list: last found, first shown.
     order.reverse();
-    // A candidate that has another candidate as a direct parent comes
-    // before it, but not when path limiting hid it and the parent is excluded (observed
-    // by comparing small graphs).
-    let mut i = 0;
-    while i < order.len() {
-        // Hidden by path limiting.
-        let hidden =
-            limited.is_some_and(|l| !l.contains(&order[i]) && !walk.is_uninteresting(&order[i]));
-        let parents = match p.repo.read_commit(&order[i]) {
-            Some((c, _)) => p.repo.parents(&order[i], &c),
-            None => Vec::new(),
-        };
-        // Move each parent that stands before this child behind it.
-        let mut k = 0;
-        let mut at = i;
-        while k < at {
-            if parents.contains(&order[k]) && !(hidden && walk.is_uninteresting(&order[k])) {
-                let parent = order.remove(k);
-                order.insert(at, parent);
-                at -= 1;
-            } else {
-                k += 1;
+    // Then the list is sorted topologically (a commit before its parents;
+    // the last one made ready is taken next, the first of the list
+    // first), as the log's graph order does.
+    let order = {
+        let index: HashMap<ObjectId, usize> =
+            order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let parents: Vec<Vec<usize>> = order
+            .iter()
+            .map(|id| {
+                let ps = match walk.simplified_parents(id) {
+                    Some(ps) => ps.to_vec(),
+                    None => match p.repo.read_commit(id) {
+                        Some((c, _)) => p.repo.parents(id, &c),
+                        None => Vec::new(),
+                    },
+                };
+                let mut idx: Vec<usize> = Vec::new();
+                for q in &ps {
+                    if let Some(&j) = index.get(q)
+                        && !idx.contains(&j)
+                    {
+                        idx.push(j);
+                    }
+                }
+                idx
+            })
+            .collect();
+        let mut pending = vec![0usize; order.len()];
+        for ps in &parents {
+            for &j in ps {
+                pending[j] += 1;
             }
         }
-        i += 1;
-    }
+        let mut stack: Vec<usize> = (0..order.len())
+            .rev()
+            .filter(|&i| pending[i] == 0)
+            .collect();
+        let mut sorted = Vec::with_capacity(order.len());
+        while let Some(i) = stack.pop() {
+            sorted.push(order[i]);
+            for &j in &parents[i] {
+                pending[j] -= 1;
+                if pending[j] == 0 {
+                    stack.push(j);
+                }
+            }
+        }
+        if sorted.len() == order.len() {
+            sorted
+        } else {
+            order
+        }
+    };
     for id in order {
         let s = Shown {
             id,
