@@ -267,7 +267,7 @@ impl PackReuse {
 #[derive(Default)]
 pub struct Reused {
     /// The objects.
-    pub ids: HashSet<ObjectId>,
+    pub ids: rgit_hash::OidSet,
     /// The packs they come from.
     pub packs: usize,
     /// The objects in bitmap order (the order they are copied in), each
@@ -284,71 +284,98 @@ pub fn reusable(
     mode: PackReuse,
     env: &Env<'_>,
 ) -> Reused {
+    if mode == PackReuse::Off {
+        return Reused::default();
+    }
+    let Some(store) = odb.packs() else {
+        return Reused::default();
+    };
+    let Some(index) = open(store.set(), env) else {
+        return Reused::default();
+    };
+    reusable_in(&index, objects, mode)
+}
+
+/// [`reusable`] with the bitmap already open.
+pub fn reusable_in(
+    index: &BitmapIndex,
+    objects: &[rgit_pack::write::ListedObject],
+    mode: PackReuse,
+) -> Reused {
     let mut out = Reused::default();
     if mode == PackReuse::Off {
         return out;
     }
-    let Some(store) = odb.packs() else {
-        return out;
-    };
-    let Some(index) = open(store.set(), env) else {
-        return out;
-    };
     let first = (index.num_objects() > 0)
         .then(|| index.location(0))
         .flatten()
         .map(|(p, _)| p.uid());
     let single = mode == PackReuse::Single || !index.is_midx();
-    let wanted: HashSet<ObjectId> = objects.iter().map(|o| o.id).collect();
+    // What is known of each bit: wanted (it is listed), and then whether
+    // it goes verbatim.
+    const WANTED: u8 = 1;
+    const SENT: u8 = 2;
+    const NOT_SENT: u8 = 3;
+    let mut state = vec![0u8; index.num_objects()];
+    let bits: Vec<Option<usize>> = objects.iter().map(|o| index.position(&o.id)).collect();
+    for b in bits.iter().flatten() {
+        state[*b] = WANTED;
+    }
     // The pack and offset of a candidate: wanted, selected by the bitmap
     // in a reusable pack.
-    let candidate = |id: &ObjectId| -> Option<(Arc<Pack>, u64)> {
-        if !wanted.contains(id) {
+    let candidate = |state: &[u8], bit: usize| -> Option<(Arc<Pack>, u64)> {
+        if state[bit] == 0 {
             return None;
         }
-        let (pack, off) = index.location(index.position(id)?)?;
+        let (pack, off) = index.location(bit)?;
         (!single || Some(pack.uid()) == first).then_some((pack, off))
     };
-    let mut memo: std::collections::HashMap<ObjectId, bool> = std::collections::HashMap::new();
     let mut packs: HashSet<u64> = HashSet::new();
-    for o in objects {
+    let mut chain: Vec<usize> = Vec::new();
+    for bit in bits.iter().flatten().copied() {
         // Follow the delta chain down to a decided object or a full one.
-        let mut chain: Vec<ObjectId> = Vec::new();
-        let mut id = o.id;
+        chain.clear();
+        let mut at = bit;
         let verdict = loop {
-            if let Some(&v) = memo.get(&id) {
-                break v;
+            match state[at] {
+                SENT => break true,
+                NOT_SENT => break false,
+                _ => {}
             }
-            let Some((pack, off)) = candidate(&id) else {
+            let Some((pack, off)) = candidate(&state, at) else {
                 break false;
             };
-            chain.push(id);
+            chain.push(at);
             match pack.delta_base(off) {
                 Ok(None) => break true,
                 Ok(Some(base)) => {
                     // The base must be sent verbatim from the same pack.
-                    let same = candidate(&base).is_some_and(|(p, _)| p.uid() == pack.uid());
-                    if !same || chain.contains(&base) {
-                        break false;
+                    let base = index.position(&base);
+                    let same = base
+                        .and_then(|b| candidate(&state, b))
+                        .is_some_and(|(p, _)| p.uid() == pack.uid());
+                    match base {
+                        Some(base) if same && !chain.contains(&base) => at = base,
+                        _ => break false,
                     }
-                    id = base;
                 }
                 Err(_) => break false,
             }
         };
         // Each object of the chain is a delta on the next one.
-        for c in chain {
-            memo.insert(c, verdict);
+        let mark = if verdict { SENT } else { NOT_SENT };
+        for &c in &chain {
+            state[c] = mark;
         }
     }
     let mut order: Vec<(usize, ObjectId, u64)> = Vec::new();
-    for o in objects {
-        if memo.get(&o.id) == Some(&true) {
-            if let Some((p, _)) = candidate(&o.id) {
+    out.ids.reserve(objects.len());
+    for (o, bit) in objects.iter().zip(&bits) {
+        let Some(bit) = *bit else { continue };
+        if state[bit] == SENT {
+            if let Some((p, _)) = candidate(&state, bit) {
                 packs.insert(p.uid());
-                if let Some(bit) = index.position(&o.id) {
-                    order.push((bit, o.id, p.uid()));
-                }
+                order.push((bit, o.id, p.uid()));
             }
             out.ids.insert(o.id);
         }
@@ -538,12 +565,23 @@ pub fn walk(
     env: &Env<'_>,
 ) -> Option<Vec<ObjectId>> {
     let index = open(odb.packs()?.set(), env)?;
+    walk_in(&index, odb, hash, wants, haves)
+}
+
+/// [`walk`] with the bitmap already open.
+pub fn walk_in(
+    index: &BitmapIndex,
+    odb: &ObjectDatabase,
+    hash: HashKind,
+    wants: &[ObjectId],
+    haves: &[ObjectId],
+) -> Option<Vec<ObjectId>> {
     let kind_of = |id: &ObjectId| odb.header(id).ok().flatten().map(|h| (*id, h.kind));
     let wants: Vec<(ObjectId, ObjectKind)> = wants.iter().map(kind_of).collect::<Option<_>>()?;
     let haves: Vec<(ObjectId, ObjectKind)> = haves.iter().map(kind_of).collect::<Option<_>>()?;
     let mut graph = Graph::new(odb, hash);
     let mut pos = Positions {
-        index: &index,
+        index,
         ext: Vec::new(),
         ext_pos: HashMap::new(),
     };
@@ -551,9 +589,9 @@ pub fn walk(
         return None;
     }
     let mut stats = WantStats::default();
-    let mut result = reach_wants(&mut graph, &index, &mut pos, &wants, &mut stats).ok()?;
+    let mut result = reach_wants(&mut graph, index, &mut pos, &wants, &mut stats).ok()?;
     if !haves.is_empty() {
-        let h = reach(&mut graph, &index, &mut pos, &haves).ok()?;
+        let h = reach(&mut graph, index, &mut pos, &haves).ok()?;
         result.and_not(&h);
     }
     let reached = result.clone();
@@ -588,6 +626,70 @@ pub fn walk(
         if result.get(n + i) {
             out.push(pos.ext[i].0);
         }
+    }
+    Some(out)
+}
+
+/// The objects [`walk`] finds, as listed objects ready to be packed, taken
+/// from the bitmap alone: their types come from the type bitmaps and
+/// their name hashes from the hash cache, so that no commit or tree has
+/// to be read. `None` (use a walk) when the bitmap cannot answer by
+/// itself: there is none, it has no hash cache (the delta search would
+/// lose its path hints), a tip or an object found is outside of it, or
+/// the traversal fails.
+pub fn list(
+    index: &BitmapIndex,
+    odb: &ObjectDatabase,
+    hash: HashKind,
+    wants: &[ObjectId],
+    haves: &[ObjectId],
+) -> Option<Vec<rgit_pack::write::ListedObject>> {
+    use rgit_pack::write::ListedObject;
+    if !index.has_hash_cache() || wants.is_empty() {
+        return None;
+    }
+    let kind_of = |id: &ObjectId| odb.header(id).ok().flatten().map(|h| (*id, h.kind));
+    let wants: Vec<(ObjectId, ObjectKind)> = wants.iter().map(kind_of).collect::<Option<_>>()?;
+    let haves: Vec<(ObjectId, ObjectKind)> = haves.iter().map(kind_of).collect::<Option<_>>()?;
+    if wants
+        .iter()
+        .chain(&haves)
+        .any(|(id, _)| index.position(id).is_none())
+    {
+        return None;
+    }
+    let mut graph = Graph::new(odb, hash);
+    let mut pos = Positions {
+        index,
+        ext: Vec::new(),
+        ext_pos: HashMap::new(),
+    };
+    let mut stats = WantStats::default();
+    let mut result = reach_wants(&mut graph, index, &mut pos, &wants, &mut stats).ok()?;
+    if !haves.is_empty() {
+        let h = reach(&mut graph, index, &mut pos, &haves).ok()?;
+        result.and_not(&h);
+    }
+    if !pos.ext.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for k in [
+        ObjectKind::Commit,
+        ObjectKind::Tree,
+        ObjectKind::Blob,
+        ObjectKind::Tag,
+    ] {
+        let mut t = index.type_bitmap(k).clone();
+        t.and(&result);
+        let named = matches!(k, ObjectKind::Tree | ObjectKind::Blob);
+        out.extend(t.ones().map(|bit| {
+            let mut o = ListedObject::new(index.id_at(bit), k);
+            if named {
+                o.name_hash = index.name_hash(bit).unwrap_or(0);
+            }
+            o
+        }));
     }
     Some(out)
 }
@@ -698,11 +800,21 @@ pub fn thin_bases(
     bases: &mut Vec<rgit_pack::write::ListedObject>,
     env: &Env<'_>,
 ) {
-    use rgit_pack::write::ListedObject;
     let Some(store) = odb.packs() else { return };
     let Some(index) = open(store.set(), env) else {
         return;
     };
+    thin_bases_in(&index, haves, listed, bases);
+}
+
+/// [`thin_bases`] with the bitmap already open.
+pub fn thin_bases_in(
+    index: &BitmapIndex,
+    haves: &[ObjectId],
+    listed: &[rgit_pack::write::ListedObject],
+    bases: &mut Vec<rgit_pack::write::ListedObject>,
+) {
+    use rgit_pack::write::ListedObject;
     let mut have = Bitmap::new();
     for id in haves {
         if let Ok(Some(b)) = index.commit_bitmap(id) {

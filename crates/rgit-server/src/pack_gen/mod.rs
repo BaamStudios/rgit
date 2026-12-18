@@ -223,6 +223,13 @@ pub struct Enumerated<'a> {
     /// The small delta base cache of the walk, until the objects are
     /// ordered (the walk's trees are not needed again).
     pub walk_cache: Option<WalkCache<'a>>,
+    /// `listed` starts with this many objects taken from the reachability
+    /// bitmap ([`enumerate_bitmap`]), already in the order of the bitmap;
+    /// [`plan`] does not look them up again. Objects added after them
+    /// (`include-tag`) are not part of it.
+    pub bitmap_listed: Option<usize>,
+    /// The reachability bitmap that listed them, still open.
+    pub bitmap: Option<rgit_pack::bitmap::BitmapIndex>,
 }
 
 /// An object source on which the missing objects `allow` accepts look
@@ -363,6 +370,62 @@ pub fn enumerate<'a>(
         wants,
         has_shallow: !selection.shallow.is_empty(),
         walk_cache: Some(walk_cache),
+        bitmap_listed: None,
+        bitmap: None,
+    })
+}
+
+/// [`enumerate`] without the walk, when the reachability bitmap can name
+/// the objects by itself: nothing is shallow, filtered, partial or left
+/// out, a thin pack has nothing to take bases from, and every tip is in
+/// the bitmap ([`bitmap::list`]). The result is what a walk followed by
+/// [`plan`]'s bitmap lookup would give. `None` means: use [`enumerate`].
+///
+/// The caller must have checked that the bitmap may be used at all
+/// (`pack.useBitmaps`, `--use-bitmap-index`) and that [`plan`] gets
+/// `use_bitmaps`, `stdout` and `revs` set and nothing skipped.
+pub fn enumerate_bitmap<'a>(
+    repo: &PackRepo<'a>,
+    selection: &Selection<'_>,
+) -> Option<Enumerated<'a>> {
+    if !selection.shallow.is_empty()
+        || selection.shallow_reader
+        || selection.filter.is_some()
+        || selection.missing != Missing::Error
+        || selection.omit_promisor
+        || selection.best_effort
+        || repo.odb.has_promisor_packs()
+    {
+        return None;
+    }
+    let haves: Vec<ObjectId> = selection
+        .tips
+        .iter()
+        .filter(|t| t.exclude)
+        .map(|t| t.id)
+        .collect();
+    // A thin pack takes the objects at the edge of the walk as delta
+    // bases; the bitmap does not know them.
+    if selection.thin && !haves.is_empty() {
+        return None;
+    }
+    let wants: Vec<ObjectId> = selection
+        .tips
+        .iter()
+        .filter(|t| !t.exclude)
+        .map(|t| t.id)
+        .collect();
+    let index = bitmap::open(repo.odb.packs()?.set(), &repo.bitmap_env)?;
+    let listed = bitmap::list(&index, repo.odb, repo.hash, &wants, &haves)?;
+    Some(Enumerated {
+        bitmap_listed: Some(listed.len()),
+        bitmap: Some(index),
+        listed,
+        bases: Vec::new(),
+        haves,
+        wants,
+        has_shallow: false,
+        walk_cache: None,
     })
 }
 
@@ -745,6 +808,11 @@ pub struct PlanInput<'a> {
     /// The small delta base cache of the walk, given up once the objects
     /// are in order.
     pub walk_cache: Option<WalkCache<'a>>,
+    /// The first objects of `listed` came from the bitmap, in its order
+    /// ([`Enumerated::bitmap_listed`]).
+    pub bitmap_listed: Option<usize>,
+    /// The open bitmap of [`Enumerated::bitmap`].
+    pub bitmap: Option<rgit_pack::bitmap::BitmapIndex>,
     /// The references below `refs/tags/`: what they point to is written
     /// ahead of the other objects.
     pub tags: &'a Refs,
@@ -828,6 +896,8 @@ pub fn plan(repo: &PackRepo<'_>, input: PlanInput<'_>, opts: &mut WriteOptions) 
         wants,
         has_shallow,
         walk_cache,
+        bitmap_listed,
+        bitmap: opened,
         tags,
         use_bitmaps,
         stdout,
@@ -846,34 +916,39 @@ pub fn plan(repo: &PackRepo<'_>, input: PlanInput<'_>, opts: &mut WriteOptions) 
     // also lists objects of older excluded commits that new commits
     // happen to contain), in the order of the bitmap.
     let mut bitmap_order: Option<Vec<ObjectId>> = None;
-    if whole && !has_shallow && !filtered {
-        if let Some(found) = bitmap::walk(repo.odb, repo.hash, wants, haves, env) {
+    // The bitmap is opened once for everything below.
+    let index = if whole {
+        opened.or_else(|| repo.odb.packs().and_then(|p| bitmap::open(p.set(), env)))
+    } else {
+        None
+    };
+    if let Some(n) = bitmap_listed {
+        // The list is the bitmap's already; what was added to it since
+        // is not reachable from the bitmap's result.
+        listed.truncate(n);
+    } else if whole && !has_shallow && !filtered {
+        if let Some(found) = index
+            .as_ref()
+            .and_then(|i| bitmap::walk_in(i, repo.odb, repo.hash, wants, haves))
+        {
             let have: HashSet<ObjectId> = found.iter().copied().collect();
             listed.retain(|o| have.contains(&o.id));
             bitmap_order = Some(found);
         }
     }
-    let reused = if whole && !has_shallow {
-        bitmap::reusable(
-            repo.odb,
-            &listed,
-            bitmap::PackReuse::from_config(repo.config),
-            env,
-        )
-    } else {
-        bitmap::Reused::default()
+    let reused = match &index {
+        Some(index) if whole && !has_shallow => {
+            bitmap::reusable_in(index, &listed, bitmap::PackReuse::from_config(repo.config))
+        }
+        _ => bitmap::Reused::default(),
     };
     let pack_reused = reused.ids.len();
     // Like git, a reachability bitmap is preferred to the path walk.
-    let bitmap_walk = whole
-        && repo
-            .odb
-            .packs()
-            .is_some_and(|p| bitmap::open(p.set(), env).is_some());
+    let bitmap_walk = whole && index.is_some();
     if bitmap_walk {
         rgit_trace::trace2::data_int("bitmap", "bitmap/hits", 1, true);
-        if thin {
-            bitmap::thin_bases(repo.odb, haves, &listed, &mut bases, env);
+        if thin && let Some(index) = &index {
+            bitmap::thin_bases_in(index, haves, &listed, &mut bases);
         }
     }
     if path_walk && !bitmap_walk {
@@ -886,6 +961,7 @@ pub fn plan(repo: &PackRepo<'_>, input: PlanInput<'_>, opts: &mut WriteOptions) 
         show_enumerated(&listed, &bases, pack_reused, meters);
     }
     let mut ordered = match &bitmap_order {
+        _ if bitmap_listed.is_some() => std::mem::take(&mut listed),
         Some(order) => {
             let mut by_id: HashMap<ObjectId, ListedObject> =
                 listed.iter().map(|o| (o.id, *o)).collect();
@@ -1008,7 +1084,21 @@ fn generate_traced<W: Write>(
         write: false,
         throughput: false,
     };
-    let mut found = enumerate(repo, &request.selection, Some(cancel))?;
+    let use_bitmaps = repo
+        .config
+        .bool("pack.usebitmaps")
+        .ok()
+        .flatten()
+        .unwrap_or(true);
+    let bitmap_found = if use_bitmaps {
+        enumerate_bitmap(repo, &request.selection)
+    } else {
+        None
+    };
+    let mut found = match bitmap_found {
+        Some(found) => found,
+        None => enumerate(repo, &request.selection, Some(cancel))?,
+    };
     check()?;
     if request.include_tag {
         add_tags(repo, &request.tags, &mut found.listed);
@@ -1020,12 +1110,6 @@ fn generate_traced<W: Write>(
     {
         delta_attr::mark(repo.odb, repo.hash, attributes, &mut found.listed);
     }
-    let use_bitmaps = repo
-        .config
-        .bool("pack.usebitmaps")
-        .ok()
-        .flatten()
-        .unwrap_or(true);
     let Enumerated {
         listed,
         bases,
@@ -1033,6 +1117,8 @@ fn generate_traced<W: Write>(
         wants,
         has_shallow,
         walk_cache,
+        bitmap_listed,
+        bitmap,
     } = found;
     let plan = plan(
         repo,
@@ -1043,6 +1129,8 @@ fn generate_traced<W: Write>(
             wants: &wants,
             has_shallow,
             walk_cache,
+            bitmap_listed,
+            bitmap,
             tags: &request.tags,
             use_bitmaps,
             stdout: true,
