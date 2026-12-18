@@ -306,6 +306,13 @@ impl Repo {
                     odb.clear_replacements();
                 }
             }
+            // Pack generation (upload-pack, bundles) reuses deltas and
+            // bitmaps of these packs.
+            odb.set_pack_sets(
+                dirs[0].packs.set.clone(),
+                dirs[1..].iter().map(|d| d.packs.set.clone()),
+                cache_limit,
+            );
             let odb = Arc::new(odb);
             if let Some(shared) = &options.shared {
                 shared.put(&objects, hash, odb.clone(), dirs.clone());

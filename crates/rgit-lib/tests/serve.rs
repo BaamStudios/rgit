@@ -779,3 +779,82 @@ fn proc_receive_callback_matches_a_hook_program() {
         assert_eq!(ours, theirs);
     }
 }
+
+/// `(total, reused)` of the `Total <n> (delta <d>), reused <r> (delta
+/// <rd>)[, pack-reused <p> (from <k>)]` line in band 2 of a side-band
+/// response, objects copied from a pack one by one (`reused`) or as a
+/// whole stretch of it (`pack-reused`) counted together; and the line.
+fn total_line(out: &[u8]) -> (u64, u64, String) {
+    let text = String::from_utf8_lossy(out);
+    let at = text.find("Total ").expect("a Total line");
+    let end = text[at..].find('\n').map_or(text.len(), |e| at + e);
+    let line = text[at..end].to_string();
+    let n: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().unwrap())
+        .collect();
+    (n[0], n[2] + n.get(4).copied().unwrap_or(0), line)
+}
+
+/// A v2 `fetch` of `want` with `have`.
+fn fetch_request(want: &str, have: Option<&str>) -> Vec<u8> {
+    let mut request = pkt("command=fetch\n");
+    request.extend_from_slice(b"0001");
+    request.extend_from_slice(&pkt("ofs-delta\n"));
+    request.extend_from_slice(&pkt(&format!("want {want}\n")));
+    if let Some(have) = have {
+        request.extend_from_slice(&pkt(&format!("have {have}\n")));
+    }
+    request.extend_from_slice(&pkt("done\n"));
+    request.extend_from_slice(b"0000");
+    request
+}
+
+#[test]
+fn fetch_reuses_packed_objects() {
+    let w = World::new();
+    let seed = w.dir.path().join("seed");
+    // Versions of one file: deltas against each other.
+    let mut text = String::new();
+    for n in 0..40 {
+        for line in 0..50 {
+            text.push_str(&format!("line {line} of version {n}\n"));
+        }
+        std::fs::write(seed.join("file"), &text).unwrap();
+        w.git(&seed, &["add", "-A"]);
+        w.git(&seed, &["commit", "-q", "-m", &format!("v{n}")]);
+    }
+    w.git(&seed, &["push", "-q", w.srv().to_str().unwrap(), "main"]);
+    w.git(&w.srv(), &["repack", "-adq"]);
+    let tip = w.git(&w.srv(), &["rev-parse", "main"]);
+    let count: u64 = w
+        .git(&w.srv(), &["rev-list", "--objects", "--all"])
+        .lines()
+        .count() as u64;
+    let repo = w.open();
+    let mut o = UploadPackOptions::default();
+    o.protocol = Protocol::V2;
+    o.stateless_rpc = true;
+    let fetch = |have: Option<&str>| {
+        let mut out = Vec::new();
+        let request = fetch_request(&tip, have);
+        serve::upload_pack(&repo, &o, request.as_slice(), &mut out, &Cancel::new()).unwrap();
+        total_line(&out)
+    };
+
+    let (total, reused, line) = fetch(None);
+    assert_eq!((total, reused), (count, count), "{line}");
+
+    // An incremental fetch as well.
+    let have = w.git(&w.srv(), &["rev-parse", "main~20"]);
+    let count = w
+        .git(
+            &w.srv(),
+            &["rev-list", "--objects", "main", &format!("^{have}")],
+        )
+        .lines()
+        .count() as u64;
+    let (total, reused, line) = fetch(Some(&have));
+    assert_eq!((total, reused), (count, count), "{line}");
+}

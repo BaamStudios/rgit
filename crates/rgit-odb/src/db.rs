@@ -334,11 +334,13 @@ impl ObjectDatabase {
         db.packs = Some(packs);
         for alt in alternates::resolve(&objects_dir, dirs) {
             db.push_store(Arc::new(LooseStore::new(&alt, hash, options.clone())));
-            db.push_store(Arc::new(PackStore::open_with_midx(
+            let packs = Arc::new(PackStore::open_with_midx(
                 rgit_fs::path::join(&alt, "pack"),
                 hash,
                 errors,
-            )?));
+            )?);
+            db.alternate_packs.push(packs.clone());
+            db.push_store(packs);
         }
         Ok(db)
     }
@@ -444,6 +446,27 @@ impl ObjectDatabase {
     /// Add a store at the end of the lookup order.
     pub fn push_store(&mut self, store: Arc<dyn ObjectStore>) {
         self.stores.push(store);
+    }
+
+    /// Name the packs of the main `objects` directory (`own`) and of its
+    /// alternates for what works on packs rather than objects: pack
+    /// generation reuses their deltas and bitmaps
+    /// ([`ObjectDatabase::packs`], [`ObjectDatabase::pack_sets`]). The
+    /// lookup order is left alone, for a caller that reads the same sets
+    /// through stores of its own; nothing is opened again.
+    pub fn set_pack_sets(
+        &mut self,
+        own: Arc<rgit_pack::PackSet>,
+        alternates: impl IntoIterator<Item = Arc<rgit_pack::PackSet>>,
+        cache_limit: usize,
+    ) {
+        let store = |set| {
+            let store = PackStore::from_set(set);
+            store.set_cache_limit(cache_limit);
+            Arc::new(store)
+        };
+        self.packs = Some(store(own));
+        self.alternate_packs = alternates.into_iter().map(store).collect();
     }
 
     /// Add a store at `index` of the lookup order (0 = asked first, e.g.
