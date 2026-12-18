@@ -223,11 +223,18 @@ impl<R: Read, W: Write> Session<'_, R, W> {
             // it. The client names the advertised remotes it accepts.
             "promisor-remote" => match value {
                 Some(names) => {
-                    if self.settings.promisor_remotes.is_some() {
-                        let ours = promisor::promisor_remotes(self.repo.config);
-                        self.promisor_accepted |= names
-                            .split(';')
-                            .any(|n| ours.iter().any(|o| promisor::encode(o) == n));
+                    let ours = promisor::promisor_remotes(self.repo.config);
+                    for n in names.split(';') {
+                        let n = promisor::decode(n);
+                        if ours.iter().any(|o| *o == n) {
+                            self.promisor_accepted |= self.settings.promisor_remotes.is_some();
+                        } else {
+                            // git says so whatever the configuration is.
+                            self.opts.diagnostic(
+                                rgit_messages::Level::Warning,
+                                &msg::accepted_promisor_not_found(&n),
+                            );
+                        }
                     }
                     Ok(None)
                 }

@@ -534,6 +534,48 @@ fn requests_and_errors_equal_git() {
     }
 }
 
+/// `promisor-remote=<names>` names a remote the server does not know:
+/// `warning: accepted promisor remote '<name>' not found` on the standard
+/// error, one per name, with or without `promisor.advertise` (#629).
+#[test]
+fn unknown_accepted_promisor_remote_warns_like_git() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let known: &[&str] = &[
+        "promisor.advertise=true",
+        "remote.foo.promisor=true",
+        "remote.foo.url=http://x/",
+    ];
+    let configs: &[&[&str]] = &[
+        &[],
+        known,
+        &["promisor.advertise=true"],
+        &["promisor.advertise=true", "remote.nourl.promisor=true"],
+        &["remote.foo.promisor=true", "remote.foo.url=http://x/"],
+    ];
+    let head = format!("want {}", rev(&fx, "srv", "HEAD"));
+    for config in configs {
+        for names in [
+            &["promisor-remote=foo;bar"][..],
+            &["promisor-remote=bar;baz"],
+            &["promisor-remote=a%20b"],
+            &["promisor-remote=a%zz"],
+            &["promisor-remote=%66oo"],
+            &["promisor-remote=foo;;bar"],
+            &["promisor-remote=foo", "promisor-remote=bar"],
+            &["promisor-remote=nourl"],
+            &["promisor-remote="],
+        ] {
+            let mut lines = vec!["command=fetch", "object-format=sha1"];
+            lines.extend_from_slice(names);
+            lines.extend(["0001", head.as_str(), "done", "0000"]);
+            same(&fx, config, "srv", &lines);
+        }
+    }
+}
+
 #[test]
 fn object_info_equals_git() {
     let fx = fixture();
