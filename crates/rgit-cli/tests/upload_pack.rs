@@ -1761,6 +1761,106 @@ fn trace2_events_equal_git() {
     );
 }
 
+/// The `child_start` / `child_exit` events for the `pack-objects` child,
+/// without the process ids and times.
+fn child_events(fx: &Fixture, program: &Path, config: &[&str], lines: &[String]) -> Vec<String> {
+    let trace = fx.work_dir().join("trace2.child");
+    let _ = std::fs::remove_file(&trace);
+    let mut args: Vec<&str> = Vec::new();
+    for c in config {
+        args.extend(["-c", c]);
+    }
+    args.extend(["upload-pack", "--stateless-rpc", "srv"]);
+    let env = [
+        ("GIT_PROTOCOL", "version=2"),
+        ("GIT_TRACE2_EVENT", trace.to_str().unwrap()),
+    ];
+    run(fx, program, &args, &env, &fx.work_dir(), &request(lines));
+    let field = |l: &str, key: &str| -> String {
+        let at = l.find(&format!("\"{key}\":")).map_or(String::new(), |i| {
+            let rest = &l[i + key.len() + 3..];
+            let end = rest
+                .find(|c| c == ',' || c == '}')
+                .map_or(rest.len(), |e| e);
+            // An argument list ends at its closing bracket.
+            if rest.starts_with('[') {
+                rest[..rest.find(']').unwrap() + 1].to_owned()
+            } else {
+                rest[..end].to_owned()
+            }
+        });
+        format!("{key}={at}")
+    };
+    std::fs::read_to_string(&trace)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("\"event\":\"child_"))
+        .map(|l| {
+            [
+                field(l, "event"),
+                field(l, "child_id"),
+                field(l, "child_class"),
+                field(l, "use_shell"),
+                field(l, "argv"),
+                field(l, "code"),
+            ]
+            .join(" ")
+        })
+        .collect()
+}
+
+/// git starts `pack-objects` as a child: trace2 has its `child_start` and
+/// `child_exit`, also when rgit makes the pack in its own process (#629).
+#[test]
+fn trace2_child_events_equal_git() {
+    let fx = fixture().write_executable("hook", "#!/bin/sh\nexec \"$@\"\n");
+    if fx.is_skipped() {
+        return;
+    }
+    let head = rev(&fx, "srv", "HEAD");
+    let root = rev(&fx, "srv", "HEAD~5");
+    let hook = format!(
+        "uploadpack.packObjectsHook={}",
+        rgit_fs::path::to_slash(fx.work_dir().join("hook")).display()
+    );
+    let cases: Vec<(Vec<&str>, Vec<String>)> = vec![
+        (
+            vec![],
+            vec![format!("want {head}"), "done".into(), "no-progress".into()],
+        ),
+        (
+            vec![],
+            vec![
+                format!("want {head}"),
+                format!("have {root}"),
+                "ofs-delta".into(),
+                "thin-pack".into(),
+                "include-tag".into(),
+                "done".into(),
+            ],
+        ),
+        (
+            vec!["uploadpack.allowFilter=true"],
+            vec![
+                format!("want {head}"),
+                "filter blob:limit=1k".into(),
+                "done".into(),
+            ],
+        ),
+        (
+            vec![hook.as_str()],
+            vec![format!("want {head}"), "done".into()],
+        ),
+    ];
+    for (config, args) in cases {
+        let lines = fetch_request(&args);
+        let git = child_events(&fx, fx.reference_git(), &config, &lines);
+        let ours = child_events(&fx, &rgit(), &config, &lines);
+        assert_eq!(git, ours, "{args:?} {config:?}");
+        assert_eq!(ours.len(), 2, "{ours:?}");
+    }
+}
+
 #[test]
 fn keep_alive_while_pack_objects_is_silent() {
     let fx = fixture().write_executable("slow", "#!/bin/sh\nsleep 3\nexec \"$@\"\n");
