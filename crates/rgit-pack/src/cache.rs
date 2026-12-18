@@ -38,7 +38,7 @@ type KeyMap<V> = HashMap<Key, V, std::hash::BuildHasherDefault<KeyHasher>>;
 
 struct Entry {
     kind: ObjectKind,
-    data: Arc<[u8]>,
+    data: Arc<Vec<u8>>,
     tick: u64,
     /// Not a whole object of the pack but the result of one delta of a
     /// chain (see [`DeltaBaseCache::insert_intermediate`]).
@@ -112,7 +112,7 @@ impl DeltaBaseCache {
         self.intermediate = 0;
     }
 
-    pub(crate) fn get(&mut self, pack: u64, offset: u64) -> Option<(ObjectKind, Arc<[u8]>)> {
+    pub(crate) fn get(&mut self, pack: u64, offset: u64) -> Option<(ObjectKind, Arc<Vec<u8>>)> {
         self.tick += 1;
         let tick = self.tick;
         let e = self.map.get_mut(&(pack, offset))?;
@@ -126,22 +126,26 @@ impl DeltaBaseCache {
         Some((e.kind, e.data.clone()))
     }
 
-    pub(crate) fn insert(&mut self, pack: u64, offset: u64, kind: ObjectKind, data: Arc<[u8]>) {
+    pub(crate) fn insert(&mut self, pack: u64, offset: u64, kind: ObjectKind, data: Arc<Vec<u8>>) {
         self.put(pack, offset, kind, data, false);
     }
 
     /// Caches the result of one delta in the middle of a chain. Such
     /// results are many, and each is the base of the next version only;
-    /// they may take a sixteenth of the limit, so that a long walk over
-    /// many objects keeps its memory to what the whole objects need.
+    /// they may take half of the limit: a walk back through the versions
+    /// of one file (the newest is a delta of the older ones) then finds
+    /// every version of a chain of 50 in the cache instead of applying
+    /// the chain from its start again after a few steps. The whole
+    /// objects keep the rest, so that a long walk over many objects keeps
+    /// its memory to the limit.
     pub(crate) fn insert_intermediate(
         &mut self,
         pack: u64,
         offset: u64,
         kind: ObjectKind,
-        data: Arc<[u8]>,
+        data: Arc<Vec<u8>>,
     ) {
-        let room = self.limit / 16;
+        let room = self.limit / 2;
         if data.len() > room {
             return;
         }
@@ -158,7 +162,7 @@ impl DeltaBaseCache {
         self.put(pack, offset, kind, data, true);
     }
 
-    fn put(&mut self, pack: u64, offset: u64, kind: ObjectKind, data: Arc<[u8]>, mid: bool) {
+    fn put(&mut self, pack: u64, offset: u64, kind: ObjectKind, data: Arc<Vec<u8>>, mid: bool) {
         let size = data.len();
         if size > self.limit / 2 || self.map.contains_key(&(pack, offset)) {
             return;
@@ -213,7 +217,7 @@ mod tests {
     #[test]
     fn evicts_least_recently_used() {
         let mut c = DeltaBaseCache::new(10);
-        let d = |n: usize| -> Arc<[u8]> { vec![0u8; n].into() };
+        let d = |n: usize| -> Arc<Vec<u8>> { vec![0u8; n].into() };
         c.insert(1, 1, ObjectKind::Blob, d(4));
         c.insert(1, 2, ObjectKind::Blob, d(4));
         assert!(c.get(1, 1).is_some());
@@ -228,19 +232,19 @@ mod tests {
     }
 
     #[test]
-    fn intermediate_results_keep_to_a_sixteenth() {
+    fn intermediate_results_keep_to_half() {
         let mut c = DeltaBaseCache::new(160);
-        let d = |n: usize| -> Arc<[u8]> { vec![0u8; n].into() };
+        let d = |n: usize| -> Arc<Vec<u8>> { vec![0u8; n].into() };
         c.insert(1, 1, ObjectKind::Blob, d(40));
-        c.insert_intermediate(1, 2, ObjectKind::Blob, d(6));
-        c.insert_intermediate(1, 3, ObjectKind::Blob, d(6));
+        c.insert_intermediate(1, 2, ObjectKind::Blob, d(50));
+        c.insert_intermediate(1, 3, ObjectKind::Blob, d(50));
         // The older result gave way to the newer; the whole object stays.
         assert!(c.get(1, 2).is_none());
         assert!(c.get(1, 3).is_some());
         assert!(c.get(1, 1).is_some());
-        assert_eq!(c.used(), 46);
-        // A result above the sixteenth is not kept.
-        c.insert_intermediate(1, 4, ObjectKind::Blob, d(11));
+        assert_eq!(c.used(), 90);
+        // A result above half is not kept.
+        c.insert_intermediate(1, 4, ObjectKind::Blob, d(90));
         assert!(c.get(1, 4).is_none());
     }
 }
