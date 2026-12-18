@@ -815,6 +815,34 @@ impl ObjectDatabase {
         }
     }
 
+    /// A copy of `oid` that hashes to its id, found among all the copies
+    /// the database knows: every pack that has it, the loose object and
+    /// the alternates (replace refs and promisor remotes are not asked).
+    /// For the callers that found the copy [`read`](ObjectDatabase::read)
+    /// returns corrupt: the object id proves a copy is the real one. The
+    /// error sink gets an [`Error::UsedOtherCopy`] naming the file of the
+    /// copy that is used. `None` when no copy is intact.
+    pub fn read_intact(&self, oid: &ObjectId) -> Option<RawObject> {
+        self.settle(oid);
+        let mut found: Option<(String, RawObject)> = None;
+        for store in &self.stores {
+            store.for_each_copy(oid, &mut |from, raw| {
+                let intact = rgit_hash::hash_object(self.hash, raw.kind.name(), &raw.data)
+                    .is_ok_and(|actual| actual == *oid);
+                if intact {
+                    found = Some((from, raw));
+                }
+                intact
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        let (from, raw) = found?;
+        self.report(&Error::UsedOtherCopy { oid: *oid, from });
+        Some(raw)
+    }
+
     /// Read `base` silently from the stores other than `skip`.
     fn base_elsewhere(&self, skip: &dyn ObjectStore, base: &ObjectId) -> Option<RawObject> {
         let lookup = || {
@@ -1148,6 +1176,13 @@ pub enum ReadObjectError {
 impl rgit_pack::write::ObjectSource for ObjectDatabase {
     fn read(&self, id: &ObjectId) -> Result<Option<RawObject>, rgit_pack::write::SourceError> {
         Ok(self.read_unreplaced(id)?)
+    }
+
+    fn read_intact(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Option<RawObject>, rgit_pack::write::SourceError> {
+        Ok(ObjectDatabase::read_intact(self, id))
     }
 
     fn kind(&self, id: &ObjectId) -> Result<Option<ObjectKind>, rgit_pack::write::SourceError> {

@@ -137,3 +137,9 @@ pub fn insufficient_permission(dir: &Path) -> String {
 pub fn replace_depth_too_high(oid: &ObjectId) -> String {
     format!("replace depth too high for object {oid}")
 }
+
+/// rgit's own: a copy of `oid` did not hash to its id, the copy in `from`
+/// did and is used instead (see `ObjectDatabase::read_intact`).
+pub fn used_other_copy(oid: &ObjectId, from: &str) -> String {
+    format!("object {oid} is corrupt in one copy, using the intact copy in {from}")
+}
