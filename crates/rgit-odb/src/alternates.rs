@@ -35,20 +35,10 @@ fn ends_quoted_entry(b: u8) -> bool {
 /// none.
 pub fn resolve(objects_dir: &Path, dirs: &ObjectDirs) -> Vec<PathBuf> {
     resolve_reporting(objects_dir, dirs, &mut |m| {
-        if let Some(hook) = HOOK.get() {
-            hook(&m);
+        if let Some(report) = &dirs.report {
+            (report.0)(&m);
         }
     })
-}
-
-static HOOK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
-
-/// Sets what [`resolve`] calls with each error git prints while reading
-/// alternates (a directory that does not exist, nesting too deep); the
-/// text is without `error: `. The hook decides whether to print a
-/// message once or every time.
-pub fn set_error_hook(hook: fn(&str)) {
-    let _ = HOOK.set(hook);
 }
 
 /// `dir` made absolute, nothing else (spelled as it was written).

@@ -957,6 +957,7 @@ impl pick::PickHost for PickCli<'_, '_> {
     }
 
     fn index_before(&mut self, later_pick: bool) -> Result<rgit_index::Index, Fail> {
+        crate::repository::keep_large_indexes();
         if later_pick && let Some(index) = crate::repository::last_known_index() {
             return Ok(index);
         }

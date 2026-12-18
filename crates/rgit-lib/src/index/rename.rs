@@ -177,7 +177,7 @@ impl Repository {
             &plan,
             &mut index,
             &work.checker,
-            rgit_index::PathOptions::default(),
+            self.index_path_options(),
             &sink,
             &mut |_| {},
         )
@@ -231,7 +231,7 @@ impl Repository {
                         diagnostics: Vec::new(),
                     })?;
                 index.remove_path(b".gitmodules");
-                super::add_entry(&mut index, entry)?;
+                super::add_entry(&mut index, entry, self.index_path_options())?;
                 index.invalidate_path(b".gitmodules");
             }
         }

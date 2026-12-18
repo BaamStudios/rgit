@@ -36,6 +36,14 @@ impl RefObjects for Objects {
         Objects::kind(self, id)
     }
 
+    fn read_scattered(&self, id: &ObjectId) -> Option<(ObjectKind, Vec<u8>)> {
+        Objects::read_scattered(self, id)
+    }
+
+    fn kind_scattered(&self, id: &ObjectId) -> Option<ObjectKind> {
+        Objects::kind_scattered(self, id)
+    }
+
     fn peel(&self, id: &ObjectId) -> Option<ObjectId> {
         Objects::peel(self, id)
     }
@@ -119,6 +127,80 @@ impl RefHooks for Revs {
     }
 }
 
+/// A [`Revs`] built when first used: a listing whose format and filters
+/// never resolve a revision, describe or check a signature does not open
+/// the object store and the reference store a second time for it.
+pub(crate) struct LazyRevs<'a> {
+    ctx: &'a crate::Context,
+    setup: &'a rgit_repo::Setup,
+    config: &'a ConfigSet,
+    revs: std::cell::OnceCell<Revs>,
+}
+
+impl<'a> LazyRevs<'a> {
+    /// Checks the revision settings of `config` now (an invalid value ends
+    /// the command as it does for [`Revs::new`]); the parser itself is
+    /// built when first used.
+    pub(crate) fn new(
+        ctx: &'a crate::Context,
+        setup: &'a rgit_repo::Setup,
+        config: &'a ConfigSet,
+    ) -> Result<Self, Die> {
+        crate::revisions::options(ctx, config, setup.format.object_format)?;
+        Ok(LazyRevs {
+            ctx,
+            setup,
+            config,
+            revs: std::cell::OnceCell::new(),
+        })
+    }
+
+    /// The revision parser.
+    pub(crate) fn get(&self) -> &Revs {
+        self.revs.get_or_init(|| {
+            let built =
+                Revs::from_config(self.ctx, self.setup, self.config.clone()).map(|mut r| {
+                    r.use_commit_graph(self.setup);
+                    r
+                });
+            match built {
+                Ok(r) => r,
+                Err(die) => {
+                    let code = die.emit();
+                    rgit_fs::exit(code)
+                }
+            }
+        })
+    }
+}
+
+impl RefHooks for LazyRevs<'_> {
+    fn resolve(&self, name: &str) -> Option<ObjectId> {
+        self.get().resolve(name)
+    }
+
+    fn describe(&self, store: &FilesStore, id: &ObjectId, args: &[String]) -> Vec<u8> {
+        self.get().describe(store, id, args)
+    }
+
+    fn ahead_behind_many(&self, base: &ObjectId, tips: &[ObjectId]) -> Option<Vec<(usize, usize)>> {
+        self.get().ahead_behind_many(base, tips)
+    }
+
+    fn home_dir(&self) -> Option<std::path::PathBuf> {
+        self.get().home_dir()
+    }
+
+    fn verify_signature(
+        &self,
+        config: &ConfigSet,
+        hash: HashKind,
+        commit: &[u8],
+    ) -> Option<rgit_porcelain::Result<Check>> {
+        self.get().verify_signature(config, hash, commit)
+    }
+}
+
 /// Whether standard output is a terminal (date formats `auto:<mode>`).
 fn stdout_is_tty() -> bool {
     rgit_fs::stdio::is_terminal()
@@ -150,7 +232,7 @@ impl From<FormatError> for Die {
 pub(crate) struct RepoParts<'a> {
     pub(crate) setup: &'a rgit_repo::Setup,
     pub(crate) config: &'a ConfigSet,
-    pub(crate) revs: &'a Revs,
+    pub(crate) revs: &'a dyn RefHooks,
 }
 
 impl<'a> RepoParts<'a> {

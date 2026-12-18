@@ -70,6 +70,9 @@ pub struct LooseStore {
     /// the next object for one of them is renamed into it without asking
     /// for the directory again.
     fan_made: Box<[AtomicBool]>,
+    /// The loose objects of `core.fsyncMethod=batch` awaiting their full
+    /// flush; only with that method.
+    batch: Option<std::sync::Arc<rgit_fs::FsyncBatch>>,
 }
 
 /// Whether a listing says an object may be stored loose.
@@ -93,9 +96,20 @@ impl LooseStore {
         LooseStore {
             dir: objects_dir.into(),
             hash,
+            batch: (options.fsync == Some(rgit_fs::FsyncMethod::Batch))
+                .then(rgit_fs::FsyncBatch::for_store),
             options,
             listing: (0..256).map(|_| RwLock::new(None)).collect(),
             fan_made: (0..256).map(|_| AtomicBool::new(false)).collect(),
+        }
+    }
+
+    /// The one full flush for the objects this store wrote with
+    /// `core.fsyncMethod=batch` (also done when the store is dropped).
+    pub fn finish_batch(&self) -> std::io::Result<()> {
+        match &self.batch {
+            Some(b) => b.finish(),
+            None => Ok(()),
         }
     }
 
@@ -607,8 +621,8 @@ impl LooseStore {
             None => oid,
         };
         if let Some(method) = self.options.fsync {
-            if method == rgit_fs::FsyncMethod::Batch {
-                rgit_fs::harden_batched(tmp.file_mut(), &self.dir).map_err(tmp_err)?;
+            if let (rgit_fs::FsyncMethod::Batch, Some(batch)) = (method, &self.batch) {
+                batch.harden(tmp.file_mut(), &self.dir).map_err(tmp_err)?;
             } else {
                 harden(tmp.file_mut(), method).map_err(tmp_err)?;
             }

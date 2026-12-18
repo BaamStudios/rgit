@@ -124,6 +124,35 @@ impl Objects {
         }
     }
 
+    /// [`Objects::read`] for an object far from the ones read before it
+    /// (the commit a tag points to, in a listing of tags): a small object
+    /// stored whole in a pack is read with one positional read of the pack
+    /// file, which costs less than faulting in the 64 KiB of the mapping
+    /// around it and does not add them to the resident size.
+    pub fn read_scattered(&self, id: &ObjectId) -> Option<(ObjectKind, Vec<u8>)> {
+        if self.replace.is_empty() {
+            for l in &self.layers {
+                if let Some(found) = l.packs.read_sparse(id, true) {
+                    return Some(found);
+                }
+            }
+        }
+        self.read(id)
+    }
+
+    /// [`Objects::kind`] for an object far from the ones read before it, as
+    /// [`Objects::read_scattered`].
+    pub fn kind_scattered(&self, id: &ObjectId) -> Option<ObjectKind> {
+        if self.replace.is_empty() {
+            for l in &self.layers {
+                if let Some((kind, _)) = l.packs.read_sparse(id, false) {
+                    return Some(kind);
+                }
+            }
+        }
+        self.kind(id)
+    }
+
     /// Read commits through the commit-graph when it is enabled and
     /// nothing changes the history it describes (replace refs in use,
     /// grafts, a shallow repository). Call after

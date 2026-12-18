@@ -16,7 +16,7 @@ use crate::messages::for_each_ref as msg;
 use crate::messages::ref_filter as rmsg;
 use crate::prelude::*;
 use crate::ref_filter::{self, FormatError, Quote, RepoParts, SortKey};
-use crate::refs_support::{self, Objects, Revs};
+use crate::refs_support::{self, Objects};
 use crate::repo::{self, Mode};
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -172,8 +172,7 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
     let store = refs_support::ref_store(&setup, &config);
     let mut objects = Objects::open(&setup);
     objects.use_commit_graph(&setup, &config);
-    let mut revs = Revs::new(ctx, &setup)?;
-    revs.use_commit_graph(&setup);
+    let revs = ref_filter::LazyRevs::new(ctx, &setup, &config)?;
 
     let filters = resolve_filters(&points_at.borrow(), &reach.borrow(), &objects, &revs)?;
 
@@ -325,17 +324,18 @@ fn resolve_filters(
     points_at: &[String],
     reach: &[(Which, String)],
     objects: &Objects,
-    revs: &Revs,
+    revs: &ref_filter::LazyRevs,
 ) -> Result<Filters, Die> {
     let mut f = Filters::default();
     for p in points_at {
         let id = revs
+            .get()
             .resolve(p)
             .ok_or_else(|| Die::Error(rmsg::malformed_object_name_quoted(p), 129))?;
         f.points_at.push(id);
     }
     for (which, name) in reach {
-        let Some(id) = revs.resolve(name) else {
+        let Some(id) = revs.get().resolve(name) else {
             return Err(match which {
                 Which::Merged | Which::NoMerged => Die::Fatal(rmsg::malformed_object_name(name)),
                 _ => Die::Error(rmsg::malformed_object_name(name), 129),

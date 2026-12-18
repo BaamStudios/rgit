@@ -59,6 +59,21 @@ thread_local! {
     /// to key [`INDEX_CACHE`] with (Windows); not kept with a file system
     /// monitor.
     static LAST_INDEX: RefCell<Option<Index>> = const { RefCell::new(None) };
+    /// Set by a sequence of picks: its reads of a large index are kept
+    /// (see [`keep_large_indexes`]).
+    static KEEP_LARGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Entries from which a read index is copied for [`INDEX_CACHE`] and
+/// [`LAST_INDEX`] only when [`keep_large_indexes`] was called: copying an
+/// index of this size costs as much as reading it, and a command that
+/// reads it once never asks for the copies.
+const KEEP_ALWAYS_BELOW: usize = 20_000;
+
+/// A sequence of picks reads the same index again and compares against the
+/// one it read last: from now on reads of large indexes are kept too.
+pub(crate) fn keep_large_indexes() {
+    KEEP_LARGE.with(|k| k.set(true));
 }
 
 /// The index this process read or wrote last, whatever the file holds now
@@ -458,6 +473,9 @@ impl Repo {
             }
         }
         let (index, mtime, flags) = self.read_index_uncached(true)?;
+        if index.entries().len() >= KEEP_ALWAYS_BELOW && !KEEP_LARGE.with(std::cell::Cell::get) {
+            return Ok((index, mtime));
+        }
         if !crate::fsmonitor::enabled(self) {
             remember_last_index(&index);
         }

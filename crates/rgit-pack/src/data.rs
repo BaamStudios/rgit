@@ -11,6 +11,14 @@ use crate::delta::read_size;
 use crate::mmap::FileData;
 use crate::{Error, ObjectKind};
 
+/// What [`PackData::read_sparse`] reads of an entry at most: its header and
+/// the start of its zlib stream.
+pub const SPARSE_MAX: usize = 2048;
+
+/// What [`PackData::read_sparse`] reads when only the type is wanted: more
+/// than any entry header takes.
+const HEADER_MAX: usize = 64;
+
 /// Size of the pack header (`PACK`, version, object count).
 pub const PACK_HEADER_LEN: u64 = 12;
 
@@ -51,6 +59,8 @@ pub struct PackData {
     kind: HashKind,
     version: u32,
     num_objects: u32,
+    /// The pack opened again for positional reads ([`PackData::read_sparse`]).
+    file: std::sync::OnceLock<Option<std::fs::File>>,
 }
 
 impl PackData {
@@ -95,6 +105,7 @@ impl PackData {
             kind,
             version,
             num_objects,
+            file: std::sync::OnceLock::new(),
         })
     }
 
@@ -168,7 +179,13 @@ impl PackData {
     /// Decode the entry header at `offset`.
     pub fn entry_header(&self, offset: u64) -> Result<EntryHeader, Error> {
         let b = self.entry_bytes(offset)?;
-        let first = b[0];
+        self.decode_header(b, offset)
+    }
+
+    /// Decode the entry header at the start of `b`, the bytes of the entry
+    /// at `offset`.
+    fn decode_header(&self, b: &[u8], offset: u64) -> Result<EntryHeader, Error> {
+        let first = *b.first().ok_or(Error::BadObjectHeader)?;
         let ty = (first >> 4) & 7;
         let mut size = (first & 0x0f) as u64;
         let mut pos = 1usize;
@@ -234,6 +251,68 @@ impl PackData {
         Error::DeltaBaseOffset {
             offset,
             path: self.path.clone(),
+        }
+    }
+
+    /// The object of the whole (not deltified) entry at `offset`, read
+    /// with one positional read of the file instead of through the
+    /// mapping: for a few objects scattered over a large pack that is
+    /// cheaper than faulting in the 64 KiB around each of them, and it
+    /// leaves the resident size alone. With `with_data` false only the
+    /// type is wanted and the data comes back empty.
+    ///
+    /// `None` for what this does not handle (a delta, an object of more than
+    /// [`SPARSE_MAX`] bytes, an entry that does not inflate within what was
+    /// read, a pack held in memory, a platform without positional reads):
+    /// the caller reads the object the usual way, which also reports any
+    /// problem.
+    pub fn read_sparse(&self, offset: u64, with_data: bool) -> Option<(ObjectKind, Vec<u8>)> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            if offset < PACK_HEADER_LEN || offset >= self.entries_end() {
+                return None;
+            }
+            let file = self
+                .file
+                .get_or_init(|| match self.data {
+                    FileData::Mapped(..) => std::fs::File::open(&self.path).ok(),
+                    FileData::Owned(_) => None,
+                })
+                .as_ref()?;
+            let room = usize::try_from(self.entries_end() - offset)
+                .unwrap_or(usize::MAX)
+                .min(if with_data { SPARSE_MAX } else { HEADER_MAX });
+            let mut buf = [0u8; SPARSE_MAX];
+            let mut have = 0;
+            while have < room {
+                match file.read_at(&mut buf[have..room], offset + have as u64) {
+                    Ok(0) => break,
+                    Ok(n) => have += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return None,
+                }
+            }
+            let b = &buf[..have];
+            let h = self.decode_header(b, offset).ok()?;
+            let EntryKind::Base(kind) = h.kind else {
+                return None;
+            };
+            if !with_data {
+                return Some((kind, Vec::new()));
+            }
+            let size = usize::try_from(h.size).ok()?;
+            let start = usize::try_from(h.data_offset - offset).ok()?;
+            if size > SPARSE_MAX || start >= b.len() {
+                return None;
+            }
+            let (data, _) = inflate_exact(&b[start..], size, offset).ok()?;
+            Some((kind, data))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (offset, with_data);
+            None
         }
     }
 

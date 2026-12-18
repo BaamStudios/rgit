@@ -436,7 +436,7 @@ Limits of step 1, each removed by the step named:
 | `status`, `log` and `rev_parse` do not use replace refs, grafts or the commit-graph | step 2 (#723) |
 | The facade has its own glue for revisions (`revision.rs`), content (`convert.rs`) and the status walk (`status.rs`): about 1,200 lines that duplicate what `rgit-cli` does with more features | steps 2, 3, 4 (the facade then calls `rgit-porcelain`) |
 | Reference names that are not UTF-8 are refused | #214, then #736 |
-| `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `TZ` and the trace variables are still read from the process by the plumbing | #724 |
+| `TZ` and the trace variables are still read from the process by the plumbing | #724 |
 
 ### Status update, 6 December 2026
 
@@ -450,7 +450,7 @@ the decision above is unchanged.
 | Replace refs, grafts, commit-graph | removed (#723): the facade wraps `rgit_porcelain::Repo`; `log` with paths also uses the changed-path Bloom filters |
 | The facade's own glue | revisions and content conversion call `rgit-porcelain`; the status walk is the porcelain's except the untracked walk |
 | Reference names that are not UTF-8 | removed (#214, #736) |
-| Environment read from the process | `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_ALLOC_LIMIT` are no longer read by the library; open (#724): the local time zone without `TZ` in the `Environment`, some variables of the transfer code, the environment of programs the library starts, tracing |
+| Environment read from the process | `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE` and `GIT_ALLOC_LIMIT` are no longer read by `rgit-odb`/`rgit-index` (values are parameters, the alternates error sink is `ObjectDirs::report`, the lazy-fetch hook is a field of the database); the facade takes `core.protectNTFS`, `core.protectHFS` and `index.maxPathLen` from the config of each handle (18.12.2026, test `crates/rgit-lib/tests/two_repositories.rs`); open (#724): the local time zone without `TZ` in the `Environment`, some variables of the transfer code, the environment of programs the library starts, tracing |
 
 | Step | State |
 |---|---|

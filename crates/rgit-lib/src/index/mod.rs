@@ -269,7 +269,7 @@ impl IndexEditor<'_> {
             Some(entry) => {
                 let id = entry.id;
                 self.index.remove_path(path);
-                add_entry(&mut self.index, entry)?;
+                add_entry(&mut self.index, entry, self.repo.index_path_options())?;
                 Ok(Some(id))
             }
             None => {
@@ -298,6 +298,7 @@ impl IndexEditor<'_> {
         add_entry(
             &mut self.index,
             Entry::new(path.to_vec(), Stage::MERGED, Mode(mode.bits()), id),
+            self.repo.index_path_options(),
         )
     }
 
@@ -319,17 +320,40 @@ impl IndexEditor<'_> {
     }
 }
 
-/// Add `entry` to `index`, replacing what is in the way.
-fn add_entry(index: &mut rgit_index::Index, entry: Entry) -> Result<()> {
+/// Add `entry` to `index`, replacing what is in the way; `paths` are the
+/// path checks of the repository ([`Repository::index_path_options`]).
+fn add_entry(
+    index: &mut rgit_index::Index,
+    entry: Entry,
+    paths: rgit_index::PathOptions,
+) -> Result<()> {
     index
         .add(
             entry,
             rgit_index::AddOptions {
                 ok_to_replace: true,
+                paths,
                 ..Default::default()
             },
         )
         .map_err(Error::corrupt)
+}
+
+impl Repository {
+    /// The path checks of this repository's index: `index.maxPathLen`,
+    /// `core.protectNTFS` and `core.protectHFS` from its own
+    /// configuration (git's defaults where unset or invalid). Nothing is
+    /// shared between handles.
+    pub(crate) fn index_path_options(&self) -> rgit_index::PathOptions {
+        let mut paths = rgit_index::PathOptions::default();
+        let flag = |key: &str| self.config.bool(key).ok().flatten();
+        paths.protect_ntfs = flag("core.protectntfs").unwrap_or(paths.protect_ntfs);
+        paths.protect_hfs = flag("core.protecthfs").unwrap_or(paths.protect_hfs);
+        if let Ok(Some(n)) = self.config.int("index.maxpathlen") {
+            paths.max_len = usize::try_from(n).unwrap_or(paths.max_len);
+        }
+        paths
+    }
 }
 
 /// What a call needs to compare and read the work tree: made once per
@@ -1027,9 +1051,10 @@ impl Repository {
         for path in &removals {
             index.remove_path(path);
         }
+        let paths = self.index_path_options();
         for entry in updates {
             index.remove_path(entry.path());
-            add_entry(&mut index, entry)?;
+            add_entry(&mut index, entry, paths)?;
         }
         self.write_locked_index(&mut index, mtime, lock)?;
         Ok(out)
@@ -1220,7 +1245,7 @@ impl Repository {
                         diagnostics: Vec::new(),
                     })?;
                 index.remove_path(b".gitmodules");
-                add_entry(&mut index, entry)?;
+                add_entry(&mut index, entry, self.index_path_options())?;
                 index.invalidate_path(b".gitmodules");
             }
         }

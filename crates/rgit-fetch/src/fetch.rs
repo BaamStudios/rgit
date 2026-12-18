@@ -191,6 +191,9 @@ pub struct FetchResult {
     /// Errors to print with `error: ` after the table of updated refs;
     /// the fetch then ends with exit code 255.
     pub late_errors: Vec<String>,
+    /// The local names of the promisor remotes the server advertised and
+    /// this fetch accepted ([`crate::promisor::Accepted::local_names`]).
+    pub promisors: Vec<String>,
 }
 
 impl FetchResult {
@@ -433,6 +436,10 @@ pub fn fetch(
 
     let mut result = FetchResult {
         url: shown_url,
+        promisors: accepted
+            .as_ref()
+            .map(|a| a.local_names())
+            .unwrap_or_default(),
         ..FetchResult::default()
     };
     let is_symref = |local: &BString| {

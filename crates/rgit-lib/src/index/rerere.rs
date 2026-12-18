@@ -61,7 +61,7 @@ impl LibHost<'_> {
             if stages.iter().any(Option::is_some) {
                 index.record_resolve_undo(&path, stages);
             }
-            super::add_entry(&mut index, entry)?;
+            super::add_entry(&mut index, entry, self.repo.index_path_options())?;
         }
         self.repo.write_locked_index(&mut index, mtime, lock)?;
         self.index = index;

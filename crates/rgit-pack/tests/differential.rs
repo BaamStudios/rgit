@@ -318,6 +318,37 @@ fn gc_packs_match_git_sha1() {
     }
 }
 
+/// `PackSet::read_sparse` agrees with the usual read for every object it
+/// answers, answers for whole small objects (and gives the type alone on
+/// request), and passes on deltas and large objects.
+#[test]
+fn sparse_reads_match_usual_reads() {
+    if !have_git() {
+        return;
+    }
+    let repo = Repo::new(HashKind::Sha1);
+    repo.populate(30);
+    repo.git(&["gc", "-q", "--aggressive"]);
+    repo.remove_loose();
+    let set = PackSet::open(repo.pack_dir(), HashKind::Sha1);
+    let expect = repo.git_objects();
+    let (mut answered, mut passed) = (0, 0);
+    for (id, obj) in &expect {
+        match set.read_sparse(id, true) {
+            Some((kind, data)) => {
+                answered += 1;
+                assert_eq!((kind, &data), (obj.kind, &obj.data), "object {id}");
+                assert_eq!(set.read_sparse(id, false), Some((obj.kind, Vec::new())));
+            }
+            // A delta or a large object: the usual read has it.
+            None => passed += 1,
+        }
+    }
+    assert!(answered >= 10, "{answered} answered, {passed} passed");
+    let missing = ObjectId::from_hex(HashKind::Sha1, &[b'1'; 40]).unwrap();
+    assert_eq!(set.read_sparse(&missing, true), None);
+}
+
 #[test]
 fn sha256_repository() {
     if !have_git() {

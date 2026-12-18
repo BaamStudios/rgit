@@ -27,11 +27,11 @@
 //! resolved. A `*` matches any text but never crosses from the host into
 //! the path.
 //!
-//! The remotes accepted by this process are tried first when objects are
-//! fetched lazily ([`accepted_remotes`]).
+//! The local names of the accepted remotes are in [`Accepted::remotes`]
+//! (and [`Accepted::local_names`]); the caller keeps them if it wants to
+//! try them first when objects are fetched lazily. Nothing is kept here.
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use bstr::ByteSlice;
 use rgit_config::ConfigSet;
@@ -73,6 +73,11 @@ impl Accepted {
         }
     }
 
+    /// The local names of the accepted remotes, in advertised order.
+    pub fn local_names(&self) -> Vec<String> {
+        self.remotes.iter().map(|(_, l)| l.clone()).collect()
+    }
+
     /// The value of the `promisor-remote` reply, if anything was accepted.
     pub fn reply(&self) -> Option<String> {
         if self.remotes.is_empty() {
@@ -107,24 +112,6 @@ impl Accepted {
                     .filter_map(|s| rgit_pack::write::ObjectFilter::parse(s).ok())
                     .collect();
                 Some(rgit_pack::write::ObjectFilter::Combine(parsed).to_spec())
-            }
-        }
-    }
-}
-
-static ACCEPTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// The local names of the promisor remotes this process accepted from a
-/// server, in the order they were advertised.
-pub fn accepted_remotes() -> Vec<String> {
-    ACCEPTED.lock().map(|v| v.clone()).unwrap_or_default()
-}
-
-fn remember(names: impl IntoIterator<Item = String>) {
-    if let Ok(mut v) = ACCEPTED.lock() {
-        for n in names {
-            if !v.contains(&n) {
-                v.push(n);
             }
         }
     }
@@ -506,7 +493,6 @@ pub fn accept(config: &ConfigSet, advertisement: &str, sink: &Sink) -> Accepted 
         }
         out.remotes.push((a, local));
     }
-    remember(out.remotes.iter().map(|(_, l)| l.clone()));
     out.config = written;
     out
 }

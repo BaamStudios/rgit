@@ -53,7 +53,7 @@ mod stream;
 pub mod write;
 
 pub use cache::{DEFAULT_DELTA_BASE_CACHE_LIMIT, DeltaBaseCache};
-pub use data::{EntryHeader, EntryKind, PACK_HEADER_LEN, PackData};
+pub use data::{EntryHeader, EntryKind, PACK_HEADER_LEN, PackData, SPARSE_MAX};
 pub use delta::{DeltaError, apply_delta, delta_sizes};
 pub use error::Error;
 pub use index::PackIndex;

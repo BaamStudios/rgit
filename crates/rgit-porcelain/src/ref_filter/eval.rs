@@ -167,6 +167,12 @@ struct Loaded {
     data: Vec<u8>,
 }
 
+/// Where a walk along annotated tags ends.
+enum Walked {
+    Full(std::rc::Rc<Loaded>),
+    Head(ObjectId, ObjectKind),
+}
+
 /// What one reference's atoms read, loaded at most once.
 #[derive(Default)]
 pub struct ItemCache {
@@ -303,12 +309,32 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
             .as_ref()
     }
 
+    /// The error for a tag whose target is gone: git names the object when
+    /// the reference came with a peeled value (a packed reference), and
+    /// calls the tag bad otherwise.
+    fn missing_target(&self, it: &RefItem, next: &ObjectId) -> Error {
+        if it.peeled.is_some() {
+            Error::fatal(msg::missing_object(&next.to_hex(), &it.name))
+        } else {
+            Error::fatal(msg::BAD_TAG.to_owned())
+        }
+    }
+
     fn missing(&self, it: &RefItem) -> Error {
         Error::fatal(msg::missing_object(&it.oid.to_hex(), &it.name))
     }
 
     fn load(&self, id: &ObjectId) -> Option<std::rc::Rc<Loaded>> {
         let (kind, data) = self.objects.read(id)?;
+        Some(std::rc::Rc::new(Loaded {
+            id: *id,
+            kind,
+            data,
+        }))
+    }
+
+    fn load_scattered(&self, id: &ObjectId) -> Option<std::rc::Rc<Loaded>> {
+        let (kind, data) = self.objects.read_scattered(id)?;
         Some(std::rc::Rc::new(Loaded {
             id: *id,
             kind,
@@ -338,7 +364,51 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
         if let Some(p) = cache.peeled.get() {
             return Ok(p.clone());
         }
-        let mut cur = main.clone();
+        match self.walk_tags(it, main, false)? {
+            Walked::Full(cur) => {
+                let _ = cache.peeled.set(Some(cur.clone()));
+                Ok(Some(cur))
+            }
+            Walked::Head(..) => unreachable!("full walk"),
+        }
+    }
+
+    /// The id and type of what the annotated tag of `it` points to
+    /// (`None` when `it` is no tag), without reading the target's contents
+    /// (`%(*objectname)`, `%(*objecttype)`). The tags themselves are read
+    /// and checked as by [`Env::object`]; the target is checked by its
+    /// header alone.
+    fn peeled_head(
+        &self,
+        it: &RefItem,
+        cache: &ItemCache,
+    ) -> Result<Option<(ObjectId, ObjectKind)>> {
+        if let Some(p) = cache.peeled.get() {
+            return Ok(p.as_ref().map(|l| (l.id, l.kind)));
+        }
+        let main = cache
+            .object
+            .get_or_init(|| self.load(&it.oid))
+            .clone()
+            .ok_or_else(|| self.missing(it))?;
+        if main.kind != ObjectKind::Tag {
+            return Ok(None);
+        }
+        Ok(Some(match self.walk_tags(it, main, true)? {
+            Walked::Head(id, kind) => (id, kind),
+            Walked::Full(l) => (l.id, l.kind),
+        }))
+    }
+
+    /// Follows the tags from `main` to the object they point to. With
+    /// `head_only` the final target is checked by its header and not read.
+    fn walk_tags(
+        &self,
+        it: &RefItem,
+        main: std::rc::Rc<Loaded>,
+        head_only: bool,
+    ) -> Result<Walked> {
+        let mut cur = main;
         for _ in 0..64 {
             if cur.kind != ObjectKind::Tag {
                 break;
@@ -362,20 +432,34 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
                     &it.name,
                 )));
             }
+            if head_only && claimed != ObjectKind::Tag {
+                let kind = self
+                    .objects
+                    .kind_scattered(&next)
+                    .ok_or_else(|| self.missing_target(it, &next))?;
+                if kind != claimed {
+                    return Err(self.wrong_kind(&next, claimed, kind));
+                }
+                return Ok(Walked::Head(next, kind));
+            }
             let loaded = self
-                .load(&next)
-                .ok_or_else(|| Error::fatal(msg::missing_object(&next.to_hex(), &it.name)))?;
+                .load_scattered(&next)
+                .ok_or_else(|| self.missing_target(it, &next))?;
             if loaded.kind != claimed {
-                self.sink.error(
-                    &msg::not_a_commit(&next.to_hex(), claimed.name())
-                        .replace(", not a commit", &format!(", not a {}", loaded.kind.name())),
-                );
-                return Err(Error::fatal(msg::BAD_TAG.to_owned()));
+                return Err(self.wrong_kind(&next, claimed, loaded.kind));
             }
             cur = loaded;
         }
-        let _ = cache.peeled.set(Some(cur.clone()));
-        Ok(Some(cur))
+        Ok(Walked::Full(cur))
+    }
+
+    /// The error for a tag whose target is not of the type the tag claims.
+    fn wrong_kind(&self, next: &ObjectId, claimed: ObjectKind, actual: ObjectKind) -> Error {
+        self.sink.error(
+            &msg::not_a_commit(&next.to_hex(), claimed.name())
+                .replace(", not a commit", &format!(", not a {}", actual.name())),
+        );
+        Error::fatal(msg::BAD_TAG.to_owned())
     }
 
     /// The default abbreviation length (`core.abbrev`, else from the
@@ -522,6 +606,15 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
                 Value::empty()
             })
         };
+        if deref && matches!(&atom.kind, Kind::Objectname(_) | Kind::Objecttype) {
+            let Some((id, kind)) = self.peeled_head(it, cache)? else {
+                return none();
+            };
+            return Ok(match &atom.kind {
+                Kind::Objectname(a) => Value::text(self.abbrev(&id, *a)),
+                _ => Value::text(kind.name()),
+            });
+        }
         let Some(obj) = self.object(it, cache, deref)? else {
             return none();
         };

@@ -298,6 +298,8 @@ const WAS_TREESAME: u32 = 1 << 19;
 /// A hidden merge that parent rewriting does not pass through (all of its
 /// parents are excluded, none is a bottom).
 const STOP: u32 = 1 << 20;
+/// `--simplify-merges`: hidden, but it stays in the list as itself.
+const STANDS: u32 = 1 << 21;
 
 #[derive(Debug)]
 struct Node {
@@ -309,6 +311,9 @@ struct Node {
     orig_parents: Option<Box<[ObjectId]>>,
     /// Per entry of `parents`: TREESAME to it (history simplification).
     same: Box<[bool]>,
+    /// Per original parent: counted as relevant when the walk compared
+    /// the commit with it (`--full-history`).
+    rel: Box<[bool]>,
     time: i64,
     flags: u32,
 }
@@ -605,6 +610,24 @@ impl<S: CommitSource> Walk<S> {
         })
     }
 
+    /// With `--full-history`: the merge counts as TREESAME for a bisection.
+    /// Which parents are relevant is what the walk knew when it compared
+    /// the commit with them (observed), not what is known at the end.
+    pub fn is_treesame_merge_at_walk(&self, id: &ObjectId) -> Option<bool> {
+        let &n = self.index.get(id)?;
+        let node = &self.nodes[n as usize];
+        if node.rel.is_empty() || node.rel.len() > node.same.len() || node.flags & ADDED != 0 {
+            return None;
+        }
+        let k = node.rel.len();
+        let any_rel = node.rel.iter().any(|&r| r);
+        Some(
+            (0..k)
+                .filter(|&i| !any_rel || node.rel[i])
+                .all(|i| node.same[i]),
+        )
+    }
+
     /// Some line of parents, as the commit was read, ends in a root that
     /// is not excluded (rewriting may have dropped that hidden root).
     pub fn reaches_root(&self, id: &ObjectId) -> bool {
@@ -776,6 +799,20 @@ impl<S: CommitSource> Walk<S> {
             .collect()
     }
 
+    /// `--simplify-merges`: [`Walk::collected_sorted`] without the
+    /// commits the simplification removed (hidden commits that stand for
+    /// themselves stay).
+    pub fn simplified_sorted(&self) -> Vec<ObjectId> {
+        self.sorted_list
+            .iter()
+            .filter(|&&n| {
+                let f = self.nodes[n as usize].flags;
+                f & UNINTERESTING == 0 && (f & DROPPED == 0 || f & STANDS != 0)
+            })
+            .map(|&n| self.nodes[n as usize].id)
+            .collect()
+    }
+
     /// Children of `id` met during the walk, the last one first
     /// ([`WalkOptions::children`]).
     pub fn children(&self, id: &ObjectId) -> &[ObjectId] {
@@ -893,6 +930,7 @@ impl<S: CommitSource> Walk<S> {
             parents: info.parents,
             orig_parents: None,
             same: Box::default(),
+            rel: Box::default(),
             time: info.time,
             flags,
         });
