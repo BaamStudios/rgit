@@ -180,6 +180,7 @@ impl<'a> OpenOptions<'a> {
     /// let dirs = ObjectDirs {
     ///     object_directory: Some("/srv/objects".into()),
     ///     alternates: None,
+    ///     ..ObjectDirs::default()
     /// };
     /// let opts = OpenOptions::new(&env).object_dirs(dirs);
     /// # let _ = opts;
