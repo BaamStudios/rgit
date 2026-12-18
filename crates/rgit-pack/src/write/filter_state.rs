@@ -227,6 +227,16 @@ impl<'p> FilterState<'p> {
         }
     }
 
+    /// Whether a `tree:<depth>` filter (alone or in a `combine:`) has met
+    /// the tree at some depth.
+    pub fn met_before(&self, id: &ObjectId) -> bool {
+        match &self.node {
+            Node::Tree { seen_at, .. } => seen_at.contains_key(id),
+            Node::Combine { subs, .. } => subs.iter().any(|s| s.met_before(id)),
+            _ => false,
+        }
+    }
+
     fn omit(&mut self, id: &ObjectId) {
         if let Some(o) = &mut self.omits {
             o.insert(*id);

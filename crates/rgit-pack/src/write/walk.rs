@@ -885,6 +885,9 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         if provided && filter.visited_as_root(&id) {
             return Ok(());
         }
+        // Met deeper down before: it is entered like any tree then, its
+        // entries have depth 1 and not 0.
+        let provided = provided && !filter.met_before(&id);
         let name = path;
         let entered = !provided;
         let v = if provided {
