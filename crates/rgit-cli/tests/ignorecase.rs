@@ -626,11 +626,20 @@ fn a_directory_named_by_the_monitor_is_not_read_again() {
     }
 }
 
-/// `add -A` removes the files that are gone first: a directory that only
-/// they were in does not decide how new files in `dir` are spelled.
+/// `add -A` reads the work tree against the whole index (`dir/a` is the
+/// tracked `Dir/a`), then removes the files that are gone and only then adds
+/// the new ones: a directory that only the removed files were in does not
+/// decide how new files are spelled.
 #[test]
 fn add_all_forgets_removed_directories_first() {
-    for extra in [false, true] {
+    for (files, extra) in [
+        (&["b"][..], false),
+        (&["b"], true),
+        (&["a"], false),
+        (&["a", "A"], false),
+        (&["b", "a", "A"], false),
+        (&["b", "a"], true),
+    ] {
         let fx = fixture();
         if fx.is_skipped() || !case_sensitive(&fx) {
             return;
@@ -640,11 +649,40 @@ fn add_all_forgets_removed_directories_first() {
             .git(["add", "."])
             .git(["commit", "-q", "-m", "one"])
             .tick()
-            .remove("Dir/a")
-            .write("dir/b", "b\n");
+            .remove("Dir/a");
+        for f in files {
+            fx = fx.write(format!("dir/{f}"), "x\n");
+        }
         if extra {
             fx = fx.write("DIR/c", "c\n");
         }
         fx.compare(["add", "-A"]).checks(STATE).run();
+    }
+}
+
+/// A file that differs from a tracked one only in case is that file: it
+/// does not keep a directory outside the cone, and is removed with it.
+#[test]
+fn cone_directories_hold_no_untracked_case_variants() {
+    for args in [
+        &["sparse-checkout", "init", "--cone"][..],
+        &["sparse-checkout", "set", "other"],
+    ] {
+        for extra in [false, true] {
+            let fx = fixture();
+            if fx.is_skipped() || !case_sensitive(&fx) {
+                return;
+            }
+            let mut fx = fx
+                .write("Dir/a", "a\n")
+                .write("other/o", "o\n")
+                .git(["add", "."])
+                .git(["commit", "-q", "-m", "one"])
+                .write("Dir/A", "variant\n");
+            if extra {
+                fx = fx.write("Dir/new", "untracked\n");
+            }
+            fx.compare(args).checks(STATE).run();
+        }
     }
 }

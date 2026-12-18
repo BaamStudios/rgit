@@ -218,7 +218,7 @@ fn excludes(repo: &Repo, root: &Path) -> Excludes {
 /// ignored files, and warns about those with other untracked files.
 fn remove_ignored_dirs(repo: &Repo, root: &Path, index: &Index, sparse: &Sparse) {
     let mut ex = excludes(repo, root);
-    porcelain::remove_ignored_dirs(root, index, sparse, &mut ex, &mut |w| {
+    porcelain::remove_ignored_dirs(root, index, sparse, &mut ex, repo.ignore_case(), &mut |w| {
         eprintln!("warning: {w}");
     });
 }
