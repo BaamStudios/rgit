@@ -915,6 +915,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     }
     let mut result =
         rgit_fetch::fetch(&repo, &remote, &opts, &connect, &mut crate::callbacks::remote_progress()).map_err(|e| Die::from_error(&e))?;
+    crate::promisor::remember(result.promisors.iter().cloned());
     let new_tips: Vec<rgit_hash::ObjectId> = result
         .lines
         .iter()

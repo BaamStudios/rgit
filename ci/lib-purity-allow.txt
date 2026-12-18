@@ -17,7 +17,6 @@ crates/rgit-date/src/context.rs:std::env::var  #734 local_zone: TZ of the proces
 crates/rgit-date/src/context.rs:std::env::var_os  #734 now_from_env: GIT_TEST_DATE_NOW of the process, command-line helper (DateContext::from_env); libraries use now_from_vars
 crates/rgit-diff/src/binary/delta.rs:static TABLES  #734 performance cache, no observable state (immutable lazy hash tables)
 crates/rgit-diff/src/lines.rs:thread_local! SLOTS  #734 performance cache, no observable state (per-thread buffer reuse)
-crates/rgit-fetch/src/promisor.rs:static ACCEPTED  #724 promisor remotes accepted during this process; needs a per-fetch result instead
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir

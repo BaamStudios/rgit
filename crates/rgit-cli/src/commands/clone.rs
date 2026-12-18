@@ -918,6 +918,9 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     // filters.
     // (Their configuration follows that of the new remote.)
     let accepted = session.accept_promisor_remotes(&repo.config);
+    if let Some(a) = &accepted {
+        crate::promisor::remember(a.local_names());
+    }
     let send_filter = match opts.filter.as_ref().map(|f| f.0.as_str()) {
         Some(crate::promisor::AUTO) => accepted.as_ref().and_then(|a| a.auto_filter()),
         f => f.map(str::to_owned),
