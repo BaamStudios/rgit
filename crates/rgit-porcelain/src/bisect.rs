@@ -144,6 +144,13 @@ pub trait History {
         paths: &[String],
     ) -> Result<Vec<bisect::Candidate>, Self::Error>;
 
+    /// Commits a `skip <A>..<B>` of this command carries into the walk as
+    /// further old ones (the bottoms of ranges without commits). A bottom that
+    /// reaches the new commit ends the bisection with the "both" error.
+    fn carried(&self) -> &[ObjectId] {
+        &[]
+    }
+
     /// The merge bases of `one` and `others`.
     ///
     /// # Errors
@@ -643,6 +650,12 @@ impl<'a> State<'a> {
         let ids: Vec<ObjectId> = cands.iter().map(|c| c.id).collect();
         let all = bisect::counted(&cands);
         if all == 0 {
+            // The bottom of a `skip` range without commits stands for an
+            // old commit; one that reaches the new commit leaves nothing.
+            let carried = history.carried().to_vec();
+            if carried.iter().any(|c| history.is_ancestor(&bad, c)) {
+                return done(warnings, Step::BothOldAndNew(bad));
+            }
             if goods.iter().any(|g| history.is_ancestor(&bad, g)) {
                 self.remove("BISECT_EXPECTED_REV");
                 self.remove("BISECT_ANCESTORS_OK");

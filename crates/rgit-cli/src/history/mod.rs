@@ -4588,6 +4588,7 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             p.flush();
             return Ok(0);
         }
+        let printed: Vec<ObjectId> = order.iter().map(|&i| cands[i].id).collect();
         for i in order {
             p.dist = Some(bisect::distance(found.weights[i], all));
             let s = Shown {
@@ -4599,6 +4600,7 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             p.commit(walk, &s)?;
         }
         p.dist = None;
+        bisect_boundary(p, walk, &printed)?;
         if opts.bisect_vars {
             let Some(i) = first.or(found.best) else {
                 p.flush();
@@ -4649,9 +4651,50 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             same: false,
         };
         p.commit(walk, &s)?;
+        bisect_boundary(p, walk, &[cands[best].id])?;
     }
     p.flush();
     Ok(0)
+}
+
+/// `--boundary` with `--bisect*`: after the chosen commits come the parents
+/// of the commits shown that are not shown themselves.
+fn bisect_boundary(
+    p: &mut Printer<'_, '_>,
+    walk: &mut Walk<Commits<'_, '_>>,
+    shown: &[ObjectId],
+) -> Result<(), Die> {
+    if !p.opts.walk.boundary || p.opts.count {
+        return Ok(());
+    }
+    let mut seen: HashSet<ObjectId> = shown.iter().copied().collect();
+    let mut order = Vec::new();
+    for id in shown {
+        let parents = match p.repo.read_commit(id) {
+            Some((c, _)) => p.repo.parents(id, &c),
+            None => Vec::new(),
+        };
+        for parent in parents {
+            if seen.insert(parent) {
+                order.push(parent);
+            }
+        }
+    }
+    // The reference prepends each one to a list: last found, first shown.
+    order.reverse();
+    for id in order {
+        let s = Shown {
+            id,
+            boundary: true,
+            side: None,
+            same: false,
+        };
+        p.deco_only = p.decorate;
+        let r = p.commit(walk, &s);
+        p.deco_only = false;
+        r?;
+    }
+    Ok(())
 }
 
 /// The shell assignments of `--bisect-vars`.
