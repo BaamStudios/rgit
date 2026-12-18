@@ -625,3 +625,26 @@ fn a_directory_named_by_the_monitor_is_not_read_again() {
         fx.compare(["status", "--porcelain"]).checks(STATE).run();
     }
 }
+
+/// `add -A` removes the files that are gone first: a directory that only
+/// they were in does not decide how new files in `dir` are spelled.
+#[test]
+fn add_all_forgets_removed_directories_first() {
+    for extra in [false, true] {
+        let fx = fixture();
+        if fx.is_skipped() || !case_sensitive(&fx) {
+            return;
+        }
+        let mut fx = fx
+            .write("Dir/a", "a\n")
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", "one"])
+            .tick()
+            .remove("Dir/a")
+            .write("dir/b", "b\n");
+        if extra {
+            fx = fx.write("DIR/c", "c\n");
+        }
+        fx.compare(["add", "-A"]).checks(STATE).run();
+    }
+}
