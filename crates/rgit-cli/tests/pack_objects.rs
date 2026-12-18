@@ -1128,3 +1128,39 @@ fn exclude_promisor_objects() {
     .checks([Check::ExitCode, Check::Stderr])
     .run();
 }
+
+/// A commit whose parent is missing: git prints `error: Could not read
+/// <parent>` and `fatal: Failed to traverse parents of commit <commit>`
+/// (#629). An excluded tip that is missing stays `fatal: bad object`.
+#[test]
+fn missing_parent_commit_messages() {
+    let fx = fixture()
+        .git(["init", "-q"])
+        .write("a", "1\n")
+        .git(["add", "a"])
+        .git(["commit", "-q", "-m", "one"])
+        .tick()
+        .write("a", "2\n")
+        .git(["commit", "-q", "-am", "two"])
+        .tick()
+        .write("a", "3\n")
+        .git(["commit", "-q", "-am", "three"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let parent = String::from_utf8(fx.git_stdout(["rev-parse", "HEAD~1"]))
+        .unwrap()
+        .trim()
+        .to_string();
+    let mut fx = fx.remove(format!(".git/objects/{}/{}", &parent[..2], &parent[2..]));
+    for input in [
+        "HEAD\n".to_string(),
+        format!("^{parent}\nHEAD\n"),
+        format!("{parent}\n"),
+    ] {
+        fx.compare(&["pack-objects", "--revs", "--stdout"])
+            .stdin(input)
+            .checks([Check::ExitCode, Check::Stderr])
+            .run();
+    }
+}

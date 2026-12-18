@@ -1083,6 +1083,12 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
                 let time = match w.commit(&p) {
                     Ok(c) => c.time,
                     Err(_) if excluded.contains(&p) => continue,
+                    Err(WriteError::Missing(m)) if m == p => {
+                        return Err(WriteError::MissingParent {
+                            commit: id,
+                            parent: p,
+                        });
+                    }
                     Err(e) => return Err(e),
                 };
                 queue.push(Queued { time, seq, id: p });

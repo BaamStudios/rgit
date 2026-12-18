@@ -579,7 +579,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             ..pack_gen::PackRepo::new(hash, &odb, &config)
         };
         let found =
-            pack_gen::enumerate(&lib, &selection, None).map_err(|e| Die::from_error(&e))?;
+            pack_gen::enumerate(&lib, &selection, None).map_err(|e| {
+                // git names the unreadable parent first, then the commit.
+                if let pack_gen::PackError::Write(w) = &e {
+                    if let Some(parent) = w.missing_parent() {
+                        eprintln!("error: {}", msg::could_not_read(parent));
+                    }
+                }
+                Die::from_error(&e)
+            })?;
         haves = found.haves;
         wants = found.wants;
         has_shallow = found.has_shallow;

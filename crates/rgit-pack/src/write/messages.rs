@@ -18,6 +18,11 @@ pub fn unable_to_read(f: &mut fmt::Formatter<'_>, id: &ObjectId) -> fmt::Result 
     write!(f, "unable to read {id}")
 }
 
+/// git: the walk cannot go past a commit whose parent is missing.
+pub fn failed_to_traverse(f: &mut fmt::Formatter<'_>, id: &ObjectId) -> fmt::Result {
+    write!(f, "Failed to traverse parents of commit {id}")
+}
+
 /// rgit: an object exists but cannot be read.
 pub fn read_failed(f: &mut fmt::Formatter<'_>, id: &ObjectId, detail: &str) -> fmt::Result {
     write!(f, "unable to read {id}: {detail}")

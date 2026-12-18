@@ -23,6 +23,17 @@ pub enum WriteError {
     Io(Arc<io::Error>),
     /// An object to pack, or one reachable from a tip, does not exist.
     Missing(ObjectId),
+    /// A parent of a listed commit does not exist (the history is cut
+    /// off). git reports `Could not read <parent>` and then
+    /// `Failed to traverse parents of commit <commit>`; the `Display` text
+    /// is the second line, [`WriteError::missing_parent`] gives the object
+    /// of the first.
+    MissingParent {
+        /// The commit whose parents were being walked.
+        commit: ObjectId,
+        /// The parent that is not there.
+        parent: ObjectId,
+    },
     /// An object exists but could not be read.
     Read {
         /// The object.
@@ -70,6 +81,18 @@ impl WriteError {
     }
 }
 
+impl WriteError {
+    /// For [`WriteError::MissingParent`], the parent that could not be
+    /// read: git prints `error: Could not read <id>` before the fatal
+    /// line.
+    pub fn missing_parent(&self) -> Option<&ObjectId> {
+        match self {
+            WriteError::MissingParent { parent, .. } => Some(parent),
+            _ => None,
+        }
+    }
+}
+
 impl From<io::Error> for WriteError {
     fn from(e: io::Error) -> Self {
         WriteError::Io(Arc::new(e))
@@ -81,6 +104,7 @@ impl fmt::Display for WriteError {
         match self {
             WriteError::Io(e) => m::write_failed(f, e),
             WriteError::Missing(id) => m::unable_to_read(f, id),
+            WriteError::MissingParent { commit, .. } => m::failed_to_traverse(f, commit),
             WriteError::Read { id, detail } => m::read_failed(f, id, detail),
             WriteError::WrongType {
                 id,
