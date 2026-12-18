@@ -31,8 +31,8 @@ use std::collections::{HashMap, HashSet};
 use rgit_hash::ObjectId;
 
 use super::{
-    ADDED, BOTTOM, CommitSource, DROPPED, KEEP, PULL, RELATED, SEEN, SIMPLIFIED, STOP, TREESAME,
-    TraverseFailure, UNINTERESTING, Walk,
+    ADDED, BOTTOM, CommitSource, DROPPED, KEEP, PULL, RELATED, SEEN, SIMPLIFIED, STANDS, STOP,
+    TREESAME, TraverseFailure, UNINTERESTING, Walk,
 };
 
 impl<S: CommitSource> Walk<S> {
@@ -56,7 +56,15 @@ impl<S: CommitSource> Walk<S> {
         };
         let mut keep = Vec::with_capacity(parents.len());
         let mut same = Vec::with_capacity(parents.len());
+        let mut rel_now = Vec::new();
         for (i, p) in parents.iter().enumerate() {
+            if self.opts.full_history && parents.len() > 1 && i < count {
+                let bottom = self
+                    .index
+                    .get(p)
+                    .is_some_and(|&pn| self.nodes[pn as usize].flags & BOTTOM != 0);
+                rel_now.push(!self.flagged_excluded(p) || bottom);
+            }
             if i >= count {
                 keep.push(*p);
                 same.push(false);
@@ -147,6 +155,7 @@ impl<S: CommitSource> Walk<S> {
             && same.iter().all(|&s| s)
             && !keep.iter().any(|p| self.relevant(p));
         let node = &mut self.nodes[n as usize];
+        node.rel = rel_now.into();
         if stop {
             node.flags |= STOP;
         }
@@ -448,16 +457,11 @@ impl<S: CommitSource> Walk<S> {
                 simp.insert(n, Some(node.id));
                 continue;
             }
-            let mut parents = node.parents.clone();
-            let mut same = node.same.to_vec();
-            if parents.len() > 1 && self.simplified_away(n) && node.flags & STOP == 0 {
-                // Hidden in the rewritten graph: it stands for the parent
-                // parent rewriting would follow.
-                let pick = self.hidden_merge_pick(n);
-                parents = vec![parents[pick]];
-                same = vec![same.get(pick).copied().unwrap_or(false)];
-            }
+            let parents = node.parents.clone();
+            let same = node.same.to_vec();
             let mut cand: Vec<(ObjectId, bool)> = Vec::new();
+            // Results whose original parent counted (see `relevant`).
+            let mut rel_ids: Vec<ObjectId> = Vec::new();
             for (i, p) in parents.iter().enumerate() {
                 let s = same.get(i).copied().unwrap_or(false);
                 let r = match self.index.get(p) {
@@ -479,6 +483,9 @@ impl<S: CommitSource> Walk<S> {
                     {
                         continue;
                     }
+                }
+                if self.relevant(p) {
+                    rel_ids.push(r);
                 }
                 match cand.iter_mut().find(|c| c.0 == r) {
                     Some(c) => c.1 |= s,
@@ -515,7 +522,7 @@ impl<S: CommitSource> Walk<S> {
             // A merge with one relevant parent left counts as having only
             // that parent.
             let relevant: Vec<&(ObjectId, bool)> =
-                kept.iter().filter(|c| self.relevant(&c.0)).collect();
+                kept.iter().filter(|c| rel_ids.contains(&c.0)).collect();
             let single = match (kept.len(), relevant.len()) {
                 (1, _) => Some(kept[0]),
                 (k, 1) if k > 1 => Some(*relevant[0]),
@@ -526,8 +533,17 @@ impl<S: CommitSource> Walk<S> {
                 (_, Some(c)) => c.1,
                 _ => false,
             };
+            // A TREESAME merge whose parents all ended up excluded stays
+            // hidden but is still named when a shown commit has it as
+            // parent (observed; excluded tips themselves do not count).
             // `--sparse` keeps every commit.
             let pull = flags & PULL != 0 || self.opts.sparse;
+            let all_excl = kept.iter().all(|c| {
+                self.index.get(&c.0).is_some_and(|&k| {
+                    let f = self.nodes[k as usize].flags;
+                    f & UNINTERESTING != 0 && f & BOTTOM == 0
+                })
+            });
             let node = &mut self.nodes[n as usize];
             let new_parents: Vec<ObjectId> = kept.iter().map(|c| c.0).collect();
             if new_parents != node.parents {
@@ -537,7 +553,7 @@ impl<S: CommitSource> Walk<S> {
                 node.parents = new_parents;
                 node.same = kept.iter().map(|c| c.1).collect();
             }
-            node.flags &= !(TREESAME | KEEP | DROPPED);
+            node.flags &= !(TREESAME | KEEP | DROPPED | STANDS);
             let id = node.id;
             if kept.is_empty() {
                 if treesame && !pull {
@@ -546,9 +562,12 @@ impl<S: CommitSource> Walk<S> {
                 } else {
                     simp.insert(n, Some(id));
                 }
-            } else if flags & (STOP | TREESAME) == STOP | TREESAME && kept.len() > 1 && !pull {
-                // Hidden, and standing for itself (see `STOP`).
-                node.flags |= TREESAME | DROPPED;
+            } else if (flags & (STOP | TREESAME) == STOP | TREESAME
+                || (flags & TREESAME != 0 && all_excl))
+                && kept.len() > 1
+                && !pull
+            {
+                node.flags |= TREESAME | DROPPED | STANDS;
                 simp.insert(n, Some(id));
             } else if let Some(c) = single.filter(|_| treesame && !pull) {
                 node.flags |= TREESAME | DROPPED;
