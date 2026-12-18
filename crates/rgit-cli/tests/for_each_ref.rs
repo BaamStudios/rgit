@@ -536,3 +536,91 @@ fn deref_of_missing_objects_in_packed_refs() {
         }
     }
 }
+
+/// `%(*objectname)` and `%(*objecttype)` check the object a tag points to
+/// by its type alone: a tag that claims another type than the object has,
+/// a chain of tags and a target that is gone end as with git.
+#[test]
+fn deref_target_is_checked_without_its_contents() {
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx.git(["commit", "-q", "--allow-empty", "-m", "one"]);
+    let hex = |fx: &Fixture, rev: &str| {
+        String::from_utf8(fx.git_stdout(["rev-parse", rev]))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let commit = hex(&fx, "HEAD");
+    let tree = hex(&fx, "HEAD^{tree}");
+    let gone = "5".repeat(commit.len());
+    let mut fx = fx;
+    let mut tags = Vec::new();
+    for (name, object, ty) in [
+        ("fine", commit.as_str(), "commit"),
+        ("claims-commit-is-tree", tree.as_str(), "commit"),
+        ("claims-tree-is-commit", commit.as_str(), "tree"),
+        ("claims-tag-is-commit", commit.as_str(), "tag"),
+        ("gone", gone.as_str(), "commit"),
+        ("gone-tag", gone.as_str(), "tag"),
+    ] {
+        let body =
+            format!("object {object}\ntype {ty}\ntag {name}\ntagger a <a@b> 1 +0000\n\nmsg\n");
+        fx = fx.write("tagfile", body);
+        let id = String::from_utf8(fx.git_stdout([
+            "hash-object",
+            "-t",
+            "tag",
+            "-w",
+            "--literally",
+            "tagfile",
+        ]))
+        .unwrap();
+        tags.push((name, id.trim().to_owned()));
+    }
+    let fine = tags[0].1.clone();
+    let body = format!("object {fine}\ntype tag\ntag chain\ntagger a <a@b> 1 +0000\n\nmsg\n");
+    fx = fx.write("tagfile", body);
+    let chain = String::from_utf8(fx.git_stdout([
+        "hash-object",
+        "-t",
+        "tag",
+        "-w",
+        "--literally",
+        "tagfile",
+    ]))
+    .unwrap();
+    tags.push(("chain", chain.trim().to_owned()));
+    let mut packed = String::new();
+    for (name, id) in &tags {
+        packed.push_str(&format!("{id} refs/tags/{name}\n"));
+    }
+    let mut lines: Vec<&str> = packed.lines().collect();
+    lines.sort_by_key(|l| l.split(' ').nth(1).map(str::to_owned));
+    let packed = format!("# pack-refs with: sorted \n{}\n", lines.join("\n"));
+    // Packed first, then the same references loose.
+    fx = fx.write(".git/packed-refs", packed);
+    for round in 0..2 {
+        if round == 1 {
+            fx = fx.write(".git/packed-refs", "# pack-refs with: sorted \n");
+            for (name, id) in &tags {
+                fx = fx.write(format!(".git/refs/tags/{name}"), format!("{id}\n"));
+            }
+        }
+        for (name, _) in &tags {
+            let pattern = format!("refs/tags/{name}");
+            for fmt in [
+                "%(*objectname)",
+                "%(objectname) %(*objectname:short) %(*objecttype)",
+                "%(*objecttype) %(*subject)",
+            ] {
+                let format = format!("--format={fmt}");
+                all_same(&mut fx, &[&["for-each-ref", &format, &pattern]]);
+            }
+        }
+    }
+}

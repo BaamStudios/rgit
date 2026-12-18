@@ -550,6 +550,27 @@ impl PackSet {
         false
     }
 
+    /// The type, and with `with_data` the content, of object `id` when the
+    /// first pack that has it stores it whole and small, from one
+    /// positional read ([`PackData::read_sparse`]): for lookups spread
+    /// over big packs, such as the tags of a listing. `None` for anything
+    /// else (no such object, a delta, a large object, a loose object):
+    /// read it the usual way then.
+    ///
+    /// [`PackData::read_sparse`]: crate::PackData::read_sparse
+    pub fn read_sparse(&self, id: &ObjectId, with_data: bool) -> Option<(ObjectKind, Vec<u8>)> {
+        let packs = self.packs_shared_list();
+        for (at, pack) in self.search_order(&packs) {
+            let Some(pos) = pack.index().lookup(id) else {
+                continue;
+            };
+            self.note_hit(at);
+            let offset = pack.index().offset_at(pos).ok()?;
+            return pack.data().ok()?.read_sparse(offset, with_data);
+        }
+        None
+    }
+
     /// Every id in every pack, sorted, without duplicates.
     pub fn all_ids(&self) -> Vec<ObjectId> {
         let packs = self.packs();

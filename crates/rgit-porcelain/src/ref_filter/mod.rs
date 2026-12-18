@@ -57,6 +57,16 @@ pub trait RefObjects {
     fn kind(&self, id: &ObjectId) -> Option<ObjectKind> {
         self.read(id).map(|(k, _)| k)
     }
+    /// [`RefObjects::read`] for an object that lies far from the ones read
+    /// before it, such as what an annotated tag points to: a store may
+    /// read it more cheaply than one it reads in sequence.
+    fn read_scattered(&self, id: &ObjectId) -> Option<(ObjectKind, Vec<u8>)> {
+        self.read(id)
+    }
+    /// [`RefObjects::kind`] for such an object.
+    fn kind_scattered(&self, id: &ObjectId) -> Option<ObjectKind> {
+        self.kind(id)
+    }
     /// Follows annotated tags until a non-tag object; `None` if an object
     /// on the way is missing.
     fn peel(&self, id: &ObjectId) -> Option<ObjectId> {
