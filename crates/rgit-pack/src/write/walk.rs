@@ -879,6 +879,12 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         if reader.contains(&id) || (state.seen.contains(&id) && !state.revisit.contains(&id)) {
             return Ok(());
         }
+        // A tree named as a tip is neither listed nor walked when a
+        // `tree:<depth>` filter has met it as a root-level tree already
+        // (below another tip), as git behaves.
+        if provided && filter.visited_as_root(&id) {
+            return Ok(());
+        }
         let name = path;
         let entered = !provided;
         let v = if provided {

@@ -1231,3 +1231,53 @@ fn thin_packs_with_filters_use_bases() {
         assert_eq!(appended[0], appended[1], "bases appended for {filter}");
     }
 }
+
+/// Filters over trees named as tips when the same tree is also found below
+/// another tip (at several depths): `tree:<depth>` and `combine:` list a
+/// tree only once, as git does (#629).
+#[test]
+fn filters_with_trees_reachable_at_several_depths() {
+    let mut fx = fixture().git(["init", "-q"]);
+    if fx.is_skipped() {
+        return;
+    }
+    for p in [
+        "a/b/c/f1",
+        "a/b/f1",
+        "a/f1",
+        "f1",
+        "z/a/b/c/f1",
+        "z/a/f1",
+        "z/b2/f1",
+        "x/y/b/f1",
+    ] {
+        fx = fx.write(p, "shared content, long enough\n");
+    }
+    for p in ["a/b/t", "t", "z/b2/t"] {
+        fx = fx.write(p, "tiny\n");
+    }
+    fx = fx.git(["add", "-A"]).git(["commit", "-q", "-m", "m"]);
+    let filters = [
+        "tree:0",
+        "tree:1",
+        "tree:2",
+        "combine:tree:2+blob:limit=3",
+        "combine:tree:3+object:type=blob",
+        "combine:tree:1+object:type=blob",
+        "combine:tree:3+object:type=tree",
+        "combine:tree:2+tree:3",
+    ];
+    let inputs = [
+        "HEAD:z\nHEAD:a\n",
+        "HEAD:a\nHEAD:z\n",
+        "HEAD:z\nHEAD:a/b\n",
+        "HEAD:z\nHEAD:a\nHEAD:x/y/b\n",
+        "HEAD^{tree}\nHEAD\n",
+    ];
+    for filter in filters {
+        for input in inputs {
+            let spec = format!("--filter={filter}");
+            fx = same_objects(fx, &["--revs", "--stdout", &spec], input);
+        }
+    }
+}

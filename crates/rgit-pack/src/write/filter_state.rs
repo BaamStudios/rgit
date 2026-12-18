@@ -213,6 +213,20 @@ impl<'p> FilterState<'p> {
         }
     }
 
+    /// Whether the filter has met the tree already: a `tree:<depth>`
+    /// filter at depth 0 (where the entries of a tree named as a tip are),
+    /// a filter inside `combine:` at all (it has marked the tree seen). A
+    /// tree named as a tip afterwards is skipped.
+    pub fn visited_as_root(&self, id: &ObjectId) -> bool {
+        match &self.node {
+            Node::Tree { seen_at, .. } => seen_at.get(id).is_some_and(|&d| d == 0),
+            Node::Combine { subs, seen, .. } => {
+                subs.iter().any(|s| s.visited_as_root(id)) || seen.iter().any(|s| s.contains(id))
+            }
+            _ => false,
+        }
+    }
+
     fn omit(&mut self, id: &ObjectId) {
         if let Some(o) = &mut self.omits {
             o.insert(*id);
