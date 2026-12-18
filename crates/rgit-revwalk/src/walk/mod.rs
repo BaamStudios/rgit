@@ -295,6 +295,9 @@ const PATCHSAME: u32 = 1 << 17;
 const PARENTS_EXCLUDED: u32 = 1 << 18;
 /// TREESAME before `--simplify-merges` rewrote the flags.
 const WAS_TREESAME: u32 = 1 << 19;
+/// A hidden merge that parent rewriting does not pass through (all of its
+/// parents are excluded, none is a bottom).
+const STOP: u32 = 1 << 20;
 
 #[derive(Debug)]
 struct Node {

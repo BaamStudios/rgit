@@ -855,6 +855,12 @@ impl ObjectStore for LooseStore {
         self.relist(oid) != Listed::No
     }
 
+    fn for_each_copy(&self, oid: &ObjectId, f: &mut dyn FnMut(String, RawObject) -> bool) {
+        if let Ok(Some(raw)) = LooseStore::read(self, oid) {
+            f(self.path_of(oid).display().to_string(), raw);
+        }
+    }
+
     fn for_each_prefix_match(
         &self,
         prefix: &Prefix,

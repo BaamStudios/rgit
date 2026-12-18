@@ -46,6 +46,17 @@ pub trait ObjectSource {
         let _ = id;
         Ok(None)
     }
+
+    /// Another copy of `id` than the one [`read`](ObjectSource::read)
+    /// returns, for when that copy turned out to be corrupt (it does not
+    /// hash to `id`). A source that knows several copies (other packs,
+    /// the loose object, alternates) returns the first one that does hash
+    /// to `id`; the writer checks the answer again. The default knows of
+    /// no other copy.
+    fn read_intact(&self, id: &ObjectId) -> Result<Option<Object>, SourceError> {
+        let _ = id;
+        Ok(None)
+    }
 }
 
 /// An object's type, size and content reader (see [`ObjectSource::stream`]).
@@ -58,6 +69,10 @@ impl<T: ObjectSource + ?Sized> ObjectSource for &T {
 
     fn stream(&self, id: &ObjectId) -> Result<Option<SourceStream<'_>>, SourceError> {
         (**self).stream(id)
+    }
+
+    fn read_intact(&self, id: &ObjectId) -> Result<Option<Object>, SourceError> {
+        (**self).read_intact(id)
     }
 
     fn kind(&self, id: &ObjectId) -> Result<Option<ObjectKind>, SourceError> {
@@ -91,6 +106,10 @@ impl<S: ObjectSource + ?Sized> ObjectSource for ShallowSource<'_, S> {
         self.inner.stream(id)
     }
 
+    fn read_intact(&self, id: &ObjectId) -> Result<Option<Object>, SourceError> {
+        self.inner.read_intact(id)
+    }
+
     fn kind(&self, id: &ObjectId) -> Result<Option<ObjectKind>, SourceError> {
         self.inner.kind(id)
     }
@@ -122,6 +141,10 @@ impl<S: ObjectSource + ?Sized> ObjectSource for PacksFirst<'_, S> {
 
     fn stream(&self, id: &ObjectId) -> Result<Option<SourceStream<'_>>, SourceError> {
         self.inner.stream(id)
+    }
+
+    fn read_intact(&self, id: &ObjectId) -> Result<Option<Object>, SourceError> {
+        self.inner.read_intact(id)
     }
 
     fn kind(&self, id: &ObjectId) -> Result<Option<ObjectKind>, SourceError> {

@@ -242,6 +242,10 @@ impl<S: pw::ObjectSource + ?Sized> pw::ObjectSource for MissingOk<'_, S> {
         self.inner.stream(id)
     }
 
+    fn read_intact(&self, id: &ObjectId) -> Result<Option<rgit_pack::Object>, pw::SourceError> {
+        self.inner.read_intact(id)
+    }
+
     fn kind(&self, id: &ObjectId) -> Result<Option<ObjectKind>, pw::SourceError> {
         self.inner.kind(id)
     }

@@ -102,6 +102,16 @@ pub enum Error {
         /// Its file.
         path: PathBuf,
     },
+    /// Not an error: one copy of an object was corrupt and another, intact
+    /// copy is used instead (reported once, see
+    /// [`ObjectDatabase::read_intact`](crate::ObjectDatabase::read_intact)).
+    #[error("{}", messages::used_other_copy(.oid, .from))]
+    UsedOtherCopy {
+        /// The object.
+        oid: ObjectId,
+        /// Where the intact copy lies (a file).
+        from: String,
+    },
     /// SHA-1 collision attack detected while hashing.
     #[error("{0}")]
     Collision(#[from] CollisionError),
@@ -211,7 +221,8 @@ impl Error {
             | Error::SizeMismatch { oid, .. }
             | Error::Truncated { oid, .. }
             | Error::TrailingGarbage { oid, .. }
-            | Error::HashMismatch { oid, .. } => Some(oid),
+            | Error::HashMismatch { oid, .. }
+            | Error::UsedOtherCopy { oid, .. } => Some(oid),
             _ => None,
         }
     }

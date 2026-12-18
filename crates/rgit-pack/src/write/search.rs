@@ -25,7 +25,7 @@ use rgit_progress::Progress;
 
 use super::encode::{DeltaIndex, create_delta};
 use super::island::Islands;
-use super::pack::check_id;
+use super::pack::{check_id, intact_copy};
 use super::{ObjectSource, WriteError};
 use crate::{DeltaBaseCache, ObjectKind, Pack};
 
@@ -47,8 +47,10 @@ struct Reader<'a, S: ?Sized> {
 impl<S: ObjectSource + ?Sized> Reader<'_, S> {
     fn read(&mut self, id: &ObjectId) -> Result<Vec<u8>, WriteError> {
         let o = self.read_unchecked(id)?;
-        check_id(id, o.kind, &o.data)?;
-        Ok(o.data)
+        match check_id(id, o.kind, &o.data) {
+            Ok(()) => Ok(o.data),
+            Err(e) => intact_copy(self.source, id).map(|o| o.data).ok_or(e),
+        }
     }
 
     fn read_unchecked(&mut self, id: &ObjectId) -> Result<crate::Object, WriteError> {
