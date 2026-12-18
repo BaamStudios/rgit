@@ -138,12 +138,22 @@ impl Resolver<'_> {
                 ..Flags::default()
             };
             let oid = self.get_oid_1(base, base_flags)?;
-            let commit = self.peel_to_commit(&oid)?;
+            let commit = match self.peel_to_commit(&oid) {
+                Err(Error::NotFound) if self.repo.objects.kind(&oid)?.is_none() => {
+                    // Walking back from a commit that is not there.
+                    self.push_diag(
+                        super::Level::Error,
+                        super::messages::could_not_read(&oid.to_hex()),
+                    );
+                    return Err(Error::NotFound);
+                }
+                other => other?,
+            };
             if op == b'^' {
                 if n == 0 {
                     return Ok(commit);
                 }
-                let parents = self.parents_of(&commit)?;
+                let parents = self.parents_reporting(&commit)?;
                 return usize::try_from(n - 1)
                     .ok()
                     .and_then(|i| parents.get(i).copied())
@@ -151,7 +161,10 @@ impl Resolver<'_> {
             }
             let mut cur = commit;
             for _ in 0..n {
-                cur = *self.parents_of(&cur)?.first().ok_or(Error::NotFound)?;
+                cur = *self
+                    .parents_reporting(&cur)?
+                    .first()
+                    .ok_or(Error::NotFound)?;
             }
             return Ok(cur);
         }

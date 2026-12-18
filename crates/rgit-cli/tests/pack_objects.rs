@@ -1157,6 +1157,14 @@ fn missing_parent_commit_messages() {
         "HEAD\n".to_string(),
         format!("^{parent}\nHEAD\n"),
         format!("{parent}\n"),
+        // Walking back from the missing commit: `error: Could not read`
+        // before the `fatal: bad revision`.
+        "HEAD\n^HEAD~2\n".to_string(),
+        "HEAD~2\n".to_string(),
+        "HEAD~1^\n".to_string(),
+        "HEAD~1^0\n".to_string(),
+        "^HEAD~1~\n".to_string(),
+        "HEAD~1^{tree}\n".to_string(),
     ] {
         fx.compare(["pack-objects", "--revs", "--stdout"])
             .stdin(input)
@@ -1273,11 +1281,29 @@ fn filters_with_trees_reachable_at_several_depths() {
         "HEAD:z\nHEAD:a/b\n",
         "HEAD:z\nHEAD:a\nHEAD:x/y/b\n",
         "HEAD^{tree}\nHEAD\n",
+        // A tree met deeper down (omitted) and then named as a tip: its
+        // entries have depth 1 then, not 0 (`tree:1` lists no blob).
+        "HEAD:x\nHEAD:x/y/b\n",
+        "HEAD:x\nHEAD:z/a/b/c\n",
+        "HEAD:z\nHEAD:a/b\nHEAD:x/y/b\n",
     ];
     for filter in filters {
         for input in inputs {
             let spec = format!("--filter={filter}");
             fx = same_objects(fx, &["--revs", "--stdout", &spec], input);
         }
+    }
+    // The revision parser tells the same, once per attempt.
+    for argv in [
+        &["rev-parse", "HEAD~2"][..],
+        &["rev-parse", "--verify", "HEAD~2"],
+        &["rev-parse", "HEAD~1^"],
+        &["rev-parse", "HEAD~1^0"],
+        &["rev-list", "HEAD~2"],
+        &["log", "-1", "HEAD~3"],
+    ] {
+        fx.compare(argv)
+            .checks([Check::ExitCode, Check::Stderr])
+            .run();
     }
 }

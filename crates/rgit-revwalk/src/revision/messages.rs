@@ -154,3 +154,8 @@ pub fn outside_repository(path: &str, work_tree: &str) -> String {
 /// `./` paths while the current directory is outside the work tree.
 pub const RELATIVE_OUTSIDE_WORK_TREE: &str =
     "relative path syntax can't be used outside working tree";
+
+/// A commit met while walking back from a name cannot be read (`error:`).
+pub fn could_not_read(id: &str) -> String {
+    format!("Could not read {id}")
+}
