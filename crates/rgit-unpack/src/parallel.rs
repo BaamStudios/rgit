@@ -276,7 +276,12 @@ impl<'a> ParallelCheckout<'a> {
 
 type ItemResult = (Result<Metadata, CheckoutError>, Option<Collision>);
 
-/// Spreads `queue` over `workers` threads in contiguous chunks.
+/// Entries a worker takes at a time. Blocks are contiguous, so the files of
+/// one directory mostly go to one worker, but the workers take them as they
+/// get free: a slow block does not leave the others idle.
+const BLOCK: usize = 128;
+
+/// Spreads `queue` over `workers` threads in blocks of [`BLOCK`] entries.
 fn run_workers(
     root: &Path,
     odb: &(dyn Objects + Sync),
@@ -284,31 +289,32 @@ fn run_workers(
     workers: usize,
 ) -> Vec<Option<ItemResult>> {
     let n = queue.len();
-    let base = n / workers;
-    let extra = n % workers;
-    let mut chunks = Vec::with_capacity(workers);
-    let mut rest = queue;
-    for w in 0..workers {
-        let len = base + usize::from(w < extra);
-        let (chunk, tail) = rest.split_at_mut(len);
-        chunks.push(chunk);
-        rest = tail;
-    }
+    let block = BLOCK.min(n.div_ceil(workers)).max(1);
+    let blocks = std::sync::Mutex::new(queue.chunks_mut(block).enumerate());
     let argv = ["git", "checkout--worker"];
-    let mut results: Vec<Option<ItemResult>> = Vec::with_capacity(n);
+    let mut done: Vec<(usize, Vec<ItemResult>)> = Vec::with_capacity(n.div_ceil(block));
     std::thread::scope(|scope| {
-        let handles: Vec<_> = chunks
-            .into_iter()
-            .map(|chunk| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
                 let trace = rgit_trace::trace2::child_start(
                     rgit_trace::trace2::ChildInfo::default(),
                     &argv,
                 );
+                let blocks = &blocks;
                 let handle = scope.spawn(move || {
-                    chunk
-                        .iter_mut()
-                        .map(|item| write_item(root, odb, item))
-                        .collect::<Vec<_>>()
+                    let mut mine = Vec::new();
+                    loop {
+                        let next = blocks.lock().ok().and_then(|mut it| it.next());
+                        let Some((i, chunk)) = next else { break };
+                        mine.push((
+                            i,
+                            chunk
+                                .iter_mut()
+                                .map(|item| write_item(root, odb, item))
+                                .collect::<Vec<_>>(),
+                        ));
+                    }
+                    mine
                 });
                 (trace, handle)
             })
@@ -316,7 +322,7 @@ fn run_workers(
         for (trace, handle) in handles {
             match handle.join() {
                 Ok(r) => {
-                    results.extend(r.into_iter().map(Some));
+                    done.extend(r);
                     if let Some(t) = trace {
                         t.exit(i64::from(std::process::id()), 0);
                     }
@@ -329,7 +335,14 @@ fn run_workers(
             }
         }
     });
+    // A block a failed worker took stays `None`.
+    let mut results: Vec<Option<ItemResult>> = Vec::new();
     results.resize_with(n, || None);
+    for (i, r) in done {
+        for (k, res) in r.into_iter().enumerate() {
+            results[i * block + k] = Some(res);
+        }
+    }
     results
 }
 
@@ -504,6 +517,36 @@ mod tests {
         for (i, o) in out.iter().enumerate() {
             assert!(o.result.is_ok() && !o.collided);
             let path = dir.path().join(format!("d{}/f{i}", i % 3));
+            assert_eq!(fs::read(path).unwrap(), format!("{i}\n").into_bytes());
+        }
+    }
+
+    #[test]
+    fn many_entries_over_several_blocks_keep_queue_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut odb = Mem(HashMap::new());
+        let n = BLOCK * 5 + 17;
+        let ids: Vec<_> = (0..n)
+            .map(|i| blob(&mut odb, format!("{i}\n").as_bytes()))
+            .collect();
+        let cfg = ParallelConfig {
+            workers: 4,
+            threshold: 0,
+        };
+        let mut pc = ParallelCheckout::new(cfg, dir.path(), &odb);
+        for (i, id) in ids.iter().enumerate() {
+            let path = format!("d{}/f{i}", i % 7);
+            assert!(
+                pc.enqueue(i, path.as_bytes(), &entry(&path, *id), &Identity)
+                    .unwrap()
+            );
+        }
+        let out = pc.run();
+        assert_eq!(out.len(), n);
+        for (i, o) in out.iter().enumerate() {
+            assert_eq!(o.key, i);
+            assert!(o.result.is_ok() && !o.collided);
+            let path = dir.path().join(format!("d{}/f{i}", i % 7));
             assert_eq!(fs::read(path).unwrap(), format!("{i}\n").into_bytes());
         }
     }

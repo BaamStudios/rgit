@@ -477,6 +477,14 @@ impl State<'_> {
         let mut last_merge: Option<Vec<u8>> = None;
         let mut lines = Vec::new();
         let mut merges = Vec::new();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(20));
+        let threads = if self.repo.config.bool("core.preloadindex").ok().flatten() == Some(false) {
+            1
+        } else {
+            threads
+        };
+        let mut preloaded = checker.preload(self.index.entries(), threads);
+        #[allow(clippy::needless_range_loop)] // the body edits `self.index` by position
         for pos in 0..self.index.len() {
             let e = self.index.entries()[pos].clone();
             if e.stage().is_conflict() {
@@ -511,16 +519,30 @@ impl State<'_> {
                 }
                 continue;
             }
-            let meta = match checker.lstat(e.path()) {
-                Ok(Some(m)) => m,
-                _ => {
-                    if !self.flag(Flag::IgnoreMissing) {
-                        lines.push(msg::needs_update(&lossy(e.path())));
-                    }
-                    continue;
+            // The `lstat` data was gathered up front on several threads
+            // (`core.preloadIndex`); a file not examined there is looked at
+            // here.
+            let (fs, status) = match preloaded[pos].take() {
+                Some(fs) => {
+                    let status = checker.check_stat(&e, &fs);
+                    (fs, status)
+                }
+                None => {
+                    let meta = match checker.lstat(e.path()) {
+                        Ok(Some(m)) => m,
+                        _ => {
+                            if !self.flag(Flag::IgnoreMissing) {
+                                lines.push(msg::needs_update(&lossy(e.path())));
+                            }
+                            continue;
+                        }
+                    };
+                    let fs = rgit_worktree::stat::FileStat::from_metadata(&meta);
+                    let status = checker.check_with(&e, &meta);
+                    (fs, status)
                 }
             };
-            match checker.check_with(&e, &meta) {
+            match status {
                 // A racily clean entry is rewritten with a newer index
                 // timestamp, so it stops being racy.
                 Ok(Status::Unchanged) => {
@@ -535,7 +557,7 @@ impl State<'_> {
                 }
                 Ok(Status::StatOnly) => {
                     let entry = self.index.entry_mut(pos).expect("valid");
-                    checker.refresh(entry, &meta);
+                    checker.refresh_stat(entry, &fs);
                     entry.set_fsmonitor_valid(true);
                     self.changed = true;
                 }
