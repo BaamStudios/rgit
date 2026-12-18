@@ -230,6 +230,7 @@ impl Layout {
         Ok(Some(ObjectDirs {
             object_directory: self.object_dir(base),
             alternates,
+            report: None,
         }))
     }
 

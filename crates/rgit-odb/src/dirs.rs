@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rgit_config::Environment;
 
@@ -46,7 +47,39 @@ pub struct ObjectDirs {
     /// directories, separated by `:` (`;` on Windows), each optionally
     /// C-quoted. They are asked before those of `objects/info/alternates`.
     pub alternates: Option<OsString>,
+    /// Where the errors git prints while reading alternates go (a
+    /// directory that does not exist, nesting too deep; text without
+    /// `error: `). Without a sink they are dropped: the library prints
+    /// nothing.
+    pub report: Option<AlternatesReport>,
 }
+
+/// A shared sink for the errors found while reading alternates
+/// ([`ObjectDirs::report`]). Two sinks are equal when they are the same
+/// function object.
+#[derive(Clone)]
+pub struct AlternatesReport(pub Arc<dyn Fn(&str) + Send + Sync>);
+
+impl AlternatesReport {
+    /// A sink calling `f` with each message.
+    pub fn new(f: impl Fn(&str) + Send + Sync + 'static) -> AlternatesReport {
+        AlternatesReport(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for AlternatesReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AlternatesReport(..)")
+    }
+}
+
+impl PartialEq for AlternatesReport {
+    fn eq(&self, other: &AlternatesReport) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for AlternatesReport {}
 
 impl ObjectDirs {
     /// The values of `GIT_OBJECT_DIRECTORY` and
@@ -59,6 +92,7 @@ impl ObjectDirs {
                 .filter(|d| !d.is_empty())
                 .map(PathBuf::from),
             alternates: env.var(ALTERNATE_OBJECT_DIRECTORIES_ENV),
+            report: None,
         }
     }
 

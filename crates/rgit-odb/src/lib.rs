@@ -67,13 +67,14 @@ mod zlib;
 
 pub use alternates::{
     resolve as resolve_alternates, resolve_reporting as resolve_alternates_reporting,
-    set_error_hook as set_alternates_error_hook,
 };
 pub use db::{
     LargeObjectOptions, MAX_REPLACE_DEPTH, ObjectDatabase, PrefixMatch, ReadObjectError,
     ReplaceLoader, apply_pack_window_config, follow_replacements, referenced_ids,
 };
-pub use dirs::{ALTERNATE_OBJECT_DIRECTORIES_ENV, OBJECT_DIRECTORY_ENV, ObjectDirs};
+pub use dirs::{
+    ALTERNATE_OBJECT_DIRECTORIES_ENV, AlternatesReport, OBJECT_DIRECTORY_ENV, ObjectDirs,
+};
 pub use error::Error;
 pub use loose::{LooseReader, LooseStore};
 pub use options::{DEFAULT_LOOSE_COMPRESSION, LooseOptions, ZLIB_DEFAULT_COMPRESSION, parse_fsync};

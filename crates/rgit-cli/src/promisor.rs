@@ -23,6 +23,25 @@ use rgit_hash::ObjectId;
 
 use crate::Context;
 
+static ACCEPTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The local names of the promisor remotes this process accepted from a
+/// server, in the order they were advertised.
+pub fn accepted_remotes() -> Vec<String> {
+    ACCEPTED.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+/// Remember `names` as accepted from a server (they are asked first).
+pub fn remember(names: impl IntoIterator<Item = String>) {
+    if let Ok(mut v) = ACCEPTED.lock() {
+        for n in names {
+            if !v.contains(&n) {
+                v.push(n);
+            }
+        }
+    }
+}
+
 /// The promisor remotes in the order they are asked: those marked with
 /// `remote.<name>.promisor` or `remote.<name>.partialCloneFilter` in
 /// configuration order, then `extensions.partialClone`.
@@ -50,7 +69,7 @@ pub fn remotes(config: &ConfigSet) -> Vec<String> {
         out.push(name);
     }
     // Those accepted from a server in this process come first.
-    let accepted: Vec<String> = rgit_fetch::promisor::accepted_remotes()
+    let accepted: Vec<String> = accepted_remotes()
         .into_iter()
         .filter(|r| out.contains(r))
         .collect();

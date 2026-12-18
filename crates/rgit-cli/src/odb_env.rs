@@ -22,7 +22,9 @@ use rgit_odb::{LooseOptions, ObjectDatabase, ObjectDirs};
 /// `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` of the
 /// process.
 pub fn object_dirs() -> ObjectDirs {
-    ObjectDirs::from_env(&rgit_config::SystemEnv::default())
+    let mut dirs = ObjectDirs::from_env(&rgit_config::SystemEnv::default());
+    dirs.report = Some(rgit_odb::AlternatesReport::new(alternates_error));
+    dirs
 }
 
 /// The `objects` directory of the repository with common directory
