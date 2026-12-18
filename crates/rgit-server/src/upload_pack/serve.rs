@@ -226,7 +226,7 @@ impl<R: Read, W: Write> Session<'_, R, W> {
                     let ours = promisor::promisor_remotes(self.repo.config);
                     for n in names.split(';') {
                         let n = promisor::decode(n);
-                        if ours.iter().any(|o| *o == n) {
+                        if ours.contains(&n) {
                             self.promisor_accepted |= self.settings.promisor_remotes.is_some();
                         } else {
                             // git says so whatever the configuration is.

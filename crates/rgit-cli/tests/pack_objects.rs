@@ -1158,7 +1158,7 @@ fn missing_parent_commit_messages() {
         format!("^{parent}\nHEAD\n"),
         format!("{parent}\n"),
     ] {
-        fx.compare(&["pack-objects", "--revs", "--stdout"])
+        fx.compare(["pack-objects", "--revs", "--stdout"])
             .stdin(input)
             .checks([Check::ExitCode, Check::Stderr])
             .run();
@@ -1195,7 +1195,7 @@ fn thin_packs_with_filters_use_bases() {
             spec.as_str(),
         ];
         let Some(outcome) = fx
-            .compare(&argv)
+            .compare(argv)
             .stdin("HEAD\n^HEAD~1\n")
             .checks([Check::ExitCode, Check::Stderr])
             .run()

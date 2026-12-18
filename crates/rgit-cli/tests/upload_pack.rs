@@ -1880,9 +1880,7 @@ fn child_events(fx: &Fixture, program: &Path, config: &[&str], lines: &[String])
     let field = |l: &str, key: &str| -> String {
         let at = l.find(&format!("\"{key}\":")).map_or(String::new(), |i| {
             let rest = &l[i + key.len() + 3..];
-            let end = rest
-                .find(|c| c == ',' || c == '}')
-                .map_or(rest.len(), |e| e);
+            let end = rest.find([',', '}']).unwrap_or(rest.len());
             // An argument list ends at its closing bracket.
             if rest.starts_with('[') {
                 rest[..rest.find(']').unwrap() + 1].to_owned()
