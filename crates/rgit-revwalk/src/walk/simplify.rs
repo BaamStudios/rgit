@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use rgit_hash::ObjectId;
 
 use super::{
-    ADDED, BOTTOM, CommitSource, DROPPED, KEEP, PULL, RELATED, SEEN, SIMPLIFIED, TREESAME,
+    ADDED, BOTTOM, CommitSource, DROPPED, KEEP, PULL, RELATED, SEEN, SIMPLIFIED, STOP, TREESAME,
     TraverseFailure, UNINTERESTING, Walk,
 };
 
@@ -139,7 +139,17 @@ impl<S: CommitSource> Walk<S> {
             keep.push(*p);
             same.push(ts);
         }
+        // A merge TREESAME to parents that are all excluded (and none a
+        // bottom) is not rewritten away when it is hidden.
+        let stop = self.opts.rewrite_parents
+            && keep.len() >= 2
+            && !self.opts.first_parent
+            && same.iter().all(|&s| s)
+            && !keep.iter().any(|p| self.relevant(p));
         let node = &mut self.nodes[n as usize];
+        if stop {
+            node.flags |= STOP;
+        }
         let walked = &same[..count.min(same.len())];
         let treesame = if keep.is_empty() {
             // Every parent lost the paths: like a root commit.
@@ -293,8 +303,12 @@ impl<S: CommitSource> Walk<S> {
             relevant.iter().all(|&i| node.same[i])
         };
         let keep = self.opts.rewrite_parents && relevant.len() >= 2;
+        let stop = self.opts.rewrite_parents && relevant.is_empty();
         let node = &mut self.nodes[n as usize];
-        node.flags &= !(TREESAME | KEEP);
+        node.flags &= !(TREESAME | KEEP | STOP);
+        if stop {
+            node.flags |= STOP;
+        }
         if treesame {
             node.flags |= TREESAME;
         }
@@ -328,7 +342,7 @@ impl<S: CommitSource> Walk<S> {
             p = match node.parents.len() {
                 0 => return None,
                 1 => node.parents[0],
-                _ if node.flags & KEEP != 0 => return Some(p),
+                _ if node.flags & (KEEP | STOP) != 0 => return Some(p),
                 _ => node.parents[self.hidden_merge_pick(pn)],
             };
             steps += 1;
@@ -436,7 +450,7 @@ impl<S: CommitSource> Walk<S> {
             }
             let mut parents = node.parents.clone();
             let mut same = node.same.to_vec();
-            if parents.len() > 1 && self.simplified_away(n) {
+            if parents.len() > 1 && self.simplified_away(n) && node.flags & STOP == 0 {
                 // Hidden in the rewritten graph: it stands for the parent
                 // parent rewriting would follow.
                 let pick = self.hidden_merge_pick(n);
@@ -532,6 +546,10 @@ impl<S: CommitSource> Walk<S> {
                 } else {
                     simp.insert(n, Some(id));
                 }
+            } else if flags & (STOP | TREESAME) == STOP | TREESAME && kept.len() > 1 && !pull {
+                // Hidden, and standing for itself (see `STOP`).
+                node.flags |= TREESAME | DROPPED;
+                simp.insert(n, Some(id));
             } else if let Some(c) = single.filter(|_| treesame && !pull) {
                 node.flags |= TREESAME | DROPPED;
                 simp.insert(n, Some(c.0));

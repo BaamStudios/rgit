@@ -528,3 +528,53 @@ fn first_parent_merge_with_parent_excluded_through_another_tip() {
         }
     }
 }
+
+/// `--full-history --parents`: a hidden merge whose parents are all
+/// excluded (none of them a tip) stays as the parent of the commit above it
+/// instead of being rewritten to one of its parents (#560).
+#[test]
+fn full_history_parent_rewriting_stops_at_merge_of_excluded_parents() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+        .git(["commit", "-q", "--allow-empty", "-m", "p"])
+        .git(["tag", "tp"])
+        .tick()
+        .git(["checkout", "-q", "--orphan", "q"])
+        .git(["commit", "-q", "--allow-empty", "-m", "q"])
+        .git(["tag", "tq"])
+        .tick();
+    fx = merge(fx, "tp")
+        .git(["commit", "-q", "-m", "e"])
+        .git(["tag", "e"])
+        .tick();
+    fx = fx.git(["checkout", "-q", "-b", "side", "tq"]);
+    fx = merge(fx, "tp")
+        .git(["commit", "-q", "-m", "M"])
+        .git(["tag", "M"])
+        .tick();
+    fx = fx
+        .write("a", "1\n")
+        .git(["add", "a"])
+        .git(["commit", "-q", "-m", "T"])
+        .git(["tag", "T"])
+        .tick()
+        .write("a", "2\n")
+        .git(["add", "a"])
+        .git(["commit", "-q", "-m", "U"])
+        .git(["tag", "U"]);
+    for opts in [
+        &["--full-history", "--parents"][..],
+        &["--full-history", "--parents", "--sparse"],
+        &["--parents"],
+        &["--simplify-merges", "--parents"],
+    ] {
+        for paths in [&["--", "a"][..], &["--", "nothing"], &[]] {
+            let mut args = vec!["rev-list"];
+            args.extend_from_slice(opts);
+            args.extend_from_slice(&["U", "^e"]);
+            args.extend_from_slice(paths);
+            fx.compare(&args).run();
+        }
+    }
+}
