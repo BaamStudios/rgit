@@ -26,11 +26,10 @@ crates/rgit-fs/src/ask.rs:std::io::stderr  #683 the terminal prompt of Git for W
 crates/rgit-fs/src/cwd.rs:static STARTUP  #724 start-up directory recorded once by the command line (rgit_fs::cwd::record)
 crates/rgit-fs/src/cwd.rs:std::env::current_dir  #724 records the start-up directory of the command line
 crates/rgit-fs/src/cwd.rs:std::env::var_os  #724 start-up directory handed down by a parent rgit process
-crates/rgit-fs/src/fsync.rs:static BATCH_DIR  #724 pending core.fsyncMethod=batch flush; belongs into the object database's write session
-crates/rgit-fs/src/fsync.rs:static DISABLED  #724 GIT_TEST_FSYNC switch of the test suite, read once; rgit.performance.fsync=false (skip_flushes) set only by the command line (#590)
+crates/rgit-fs/src/fsync.rs:static SHARED  #724 batch shared by all stores, only after the host called share_batches() (the command line); stores own a private FsyncBatch otherwise
+crates/rgit-fs/src/fsync.rs:static DISABLED  #724 skip_flushes() switch set only by the command line (GIT_TEST_FSYNC, rgit.performance.fsync=false, #590); per-handle form would need the method at every harden call
 crates/rgit-fs/src/fsync.rs:static HARDWARE_FLUSHES  #734 flush counters for trace2 statistics, no settings
 crates/rgit-fs/src/fsync.rs:static WRITEOUTS  #734 flush counters for trace2 statistics, no settings
-crates/rgit-fs/src/fsync.rs:std::env::var  #724 GIT_TEST_FSYNC switch of the test suite, read once
 crates/rgit-fs/src/hidden.rs:static MODE  #724 core.hideDotFiles (Windows) set by the host; should come with the write options
 crates/rgit-fs/src/link.rs:static PENDING  #683 Windows links made before their target, fixed up when the checkout is done
 crates/rgit-fs/src/link.rs:std::env::var  #724 MSYS winsymlinks setting read by the symlink probe of init (Windows only), as Git for Windows does

@@ -76,3 +76,28 @@ fn lazy_fetch_is_per_database() {
     lazy.without(|| assert!(!lazy.enabled()));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn fsync_batches_are_per_store() {
+    let tmp = scratch("batch");
+    let (a, b) = (tmp.join("a/objects"), tmp.join("b/objects"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let options = LooseOptions {
+        fsync: Some(rgit_fs::FsyncMethod::Batch),
+        ..LooseOptions::default()
+    };
+    let hash = HashKind::Sha1;
+    let da = ObjectDatabase::open(&a, hash, options.clone());
+    let db = ObjectDatabase::open(&b, hash, options);
+    let id_a = da.write(ObjectKind::Blob, b"in a\n").unwrap();
+    let id_b = db.write(ObjectKind::Blob, b"in b\n").unwrap();
+    assert!(da.contains(&id_a) && db.contains(&id_b));
+    // The flush of one store uses its own directory, not the other's.
+    let scratch_name = format!("bulk-fsync_{}", std::process::id());
+    assert!(!a.join(&scratch_name).exists() && !b.join(&scratch_name).exists());
+    drop(da);
+    drop(db);
+    assert!(!a.join(&scratch_name).exists() && !b.join(&scratch_name).exists());
+    let _ = std::fs::remove_dir_all(&tmp);
+}

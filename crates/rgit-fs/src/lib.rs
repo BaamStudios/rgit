@@ -65,7 +65,8 @@ mod touch;
 
 pub use ask::{remove_dir_asking, remove_file_asking};
 pub use fsync::{
-    FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden, harden_batched, skip_flushes,
+    FsyncBatch, FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden, share_batches,
+    skip_flushes,
 };
 pub use hidden::{HideDotFiles, hide_if_dot_file, hides_dot_git, set_hidden, set_hide_dot_files};
 pub use link::{finish_symlinks, probe_symlinks, read_link_bytes, symlink};

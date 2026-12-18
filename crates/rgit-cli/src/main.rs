@@ -1308,6 +1308,18 @@ fn main() {
     // Lock and temp files go away on exit and on a terminating signal
     // (the hooks are installed with the first lock, see `rgit_fs`).
     rgit_fs::enable_cleanup_on_exit();
+    // One full flush at the end for every loose object of
+    // `core.fsyncMethod=batch`; `GIT_TEST_FSYNC` set to a false value
+    // skips the flushes (the test suite does this for speed).
+    rgit_fs::share_batches();
+    if std::env::var("GIT_TEST_FSYNC").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "false" | "no" | "off" | "0" | ""
+        )
+    }) {
+        rgit_fs::skip_flushes();
+    }
     // `GIT_TRACE*` and trace2 settings come from the environment.
     rgit_trace::configure_from_env();
     #[cfg(windows)]

@@ -139,63 +139,105 @@ pub fn flush_counts() -> (u64, u64) {
     )
 }
 
-/// Whether the flushes are skipped: [`skip_flushes`] or `GIT_TEST_FSYNC`.
+/// Whether the flushes are skipped ([`skip_flushes`]).
 static DISABLED: OnceLock<bool> = OnceLock::new();
 
 /// Skip all flushes of this process from now on, as `GIT_TEST_FSYNC=0`
-/// does: rgit's `rgit.performance.fsync=false` (profile `max`, unsafe),
-/// switched on only by the command line, which owns the process.
+/// does for the command line (which reads that variable itself and calls
+/// this) and as rgit's `rgit.performance.fsync=false` (profile `max`,
+/// unsafe) does. A switch of the host, which owns the process; the
+/// library never reads the environment for it.
 pub fn skip_flushes() {
     let _ = DISABLED.set(true);
 }
 
-/// `GIT_TEST_FSYNC` set to a false value skips the flushes (the test suite
-/// does this for speed).
 fn flushes_disabled() -> bool {
-    *DISABLED.get_or_init(|| {
-        std::env::var("GIT_TEST_FSYNC").is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "false" | "no" | "off" | "0" | ""
-            )
-        })
-    })
+    DISABLED.get().copied().unwrap_or(false)
 }
 
-/// The object directory of the loose objects written with
-/// `core.fsyncMethod=batch` that still await their one hardware flush.
-static BATCH_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
-
-/// `core.fsyncMethod=batch` for one loose object file: only a
-/// writeout-only flush now; [`finish_batch`] issues the one full flush that
-/// makes them all durable. `dir` is where that flush's scratch file goes.
-pub fn harden_batched(file: &File, dir: &std::path::Path) -> io::Result<()> {
-    if flushes_disabled() {
-        return Ok(());
-    }
-    WRITEOUTS.fetch_add(1, Ordering::Relaxed);
-    writeout_only(file)?;
-    let mut pending = BATCH_DIR.lock().unwrap_or_else(|e| e.into_inner());
-    if pending.is_none() {
-        *pending = Some(dir.to_path_buf());
-    }
-    Ok(())
+/// The loose objects written with `core.fsyncMethod=batch` that still
+/// await their one hardware flush: remembers where the scratch file of
+/// that flush goes. A store of loose objects owns one
+/// ([`FsyncBatch::for_store`]); the flush happens at [`FsyncBatch::finish`]
+/// and when the last owner drops it.
+#[derive(Debug, Default)]
+pub struct FsyncBatch {
+    pending: std::sync::Mutex<Option<std::path::PathBuf>>,
 }
 
-/// The full flush that ends a batch of [`harden_batched`] files: a
-/// throwaway file next to the objects is written out and flushed (the
-/// flush covers the whole filesystem). Does nothing without a batch.
+/// The batch every store shares once the host asks for it
+/// ([`share_batches`]).
+static SHARED: OnceLock<std::sync::Arc<FsyncBatch>> = OnceLock::new();
+
+/// Let all stores of this process share one batch, flushed by
+/// [`finish_batch`]: what the command line wants, as it ends with one
+/// full flush for everything it wrote. Without this call every
+/// [`FsyncBatch::for_store`] is private to its store.
+pub fn share_batches() {
+    let _ = SHARED.set(std::sync::Arc::new(FsyncBatch::default()));
+}
+
+impl FsyncBatch {
+    /// The batch for a new store: private, or the shared one of
+    /// [`share_batches`].
+    pub fn for_store() -> std::sync::Arc<FsyncBatch> {
+        match SHARED.get() {
+            Some(shared) => shared.clone(),
+            None => std::sync::Arc::new(FsyncBatch::default()),
+        }
+    }
+
+    /// `core.fsyncMethod=batch` for one loose object file: only a
+    /// writeout-only flush now; [`FsyncBatch::finish`] issues the one full
+    /// flush that makes them all durable. `dir` is where that flush's
+    /// scratch file goes.
+    pub fn harden(&self, file: &File, dir: &std::path::Path) -> io::Result<()> {
+        if flushes_disabled() {
+            return Ok(());
+        }
+        WRITEOUTS.fetch_add(1, Ordering::Relaxed);
+        writeout_only(file)?;
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.is_none() {
+            *pending = Some(dir.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// The full flush that ends a batch of [`FsyncBatch::harden`] files: a
+    /// throwaway file next to the objects is written out and flushed (the
+    /// flush covers the whole filesystem). Does nothing without a batch.
+    pub fn finish(&self) -> io::Result<()> {
+        let dir = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some(dir) = dir else {
+            return Ok(());
+        };
+        let path = dir.join(format!("bulk-fsync_{}", std::process::id()));
+        let file = File::create(&path)?;
+        let result = harden(&file, FsyncMethod::Fsync);
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        result
+    }
+}
+
+impl Drop for FsyncBatch {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+/// The flush that ends the batch shared by the stores of the process
+/// ([`share_batches`]); nothing without it.
 pub fn finish_batch() -> io::Result<()> {
-    let dir = BATCH_DIR.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let Some(dir) = dir else {
-        return Ok(());
-    };
-    let path = dir.join(format!("bulk-fsync_{}", std::process::id()));
-    let file = File::create(&path)?;
-    let result = harden(&file, FsyncMethod::Fsync);
-    drop(file);
-    let _ = std::fs::remove_file(&path);
-    result
+    match SHARED.get() {
+        Some(shared) => shared.finish(),
+        None => Ok(()),
+    }
 }
 
 /// Flushes `file` to stable storage using `method`.
