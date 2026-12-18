@@ -483,9 +483,14 @@ impl State<'_> {
         } else {
             threads
         };
-        let mut preloaded = checker.preload(self.index.entries(), threads);
+        let (mut preloaded, clean) = checker.preload_checked(self.index.entries(), threads);
+        let fsmonitor = checker.options().fsmonitor;
         #[allow(clippy::needless_range_loop)] // the body edits `self.index` by position
         for pos in 0..self.index.len() {
+            // Found unchanged (and not racily clean) on the threads.
+            if clean[pos] && !fsmonitor && !self.index.entries()[pos].flags.assume_valid {
+                continue;
+            }
             let e = self.index.entries()[pos].clone();
             if e.stage().is_conflict() {
                 if self.flag(Flag::Unmerged) {

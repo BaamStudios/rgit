@@ -126,7 +126,9 @@ fn parse_one(
     index.version = version;
     index.checksum = checksum;
 
-    let blocks = offset_table(body, kind, count).filter(|b| b.len() > 1);
+    let blocks = offset_table(body, kind, count)
+        .filter(|b| b.len() > 1)
+        .or_else(|| scan_blocks(body, kind, version, count, opts.threads));
     let (entries, mut pos) = match blocks {
         Some(blocks) if opts.threads != 1 => {
             parse_threaded(body, kind, version, &blocks, opts.threads)?
@@ -134,7 +136,15 @@ fn parse_one(
         _ => {
             let min_entry = STAT_LEN + kind.byte_len() + 2;
             let mut entries = Vec::with_capacity(count.min(body.len() / min_entry));
-            let end = parse_entries(&mut entries, body, HEADER_LEN, count, kind, version, false)?;
+            let end = parse_entries(
+                &mut |e| entries.push(e),
+                body,
+                HEADER_LEN,
+                count,
+                kind,
+                version,
+                false,
+            )?;
             (entries, end)
         }
     };
@@ -195,7 +205,7 @@ fn parse_one(
 /// after the last one. In version 4 the first entry of an offset table
 /// `block` strips all of a previous path that is not known here.
 fn parse_entries(
-    entries: &mut Vec<Entry>,
+    entries: &mut impl FnMut(Entry),
     body: &[u8],
     mut pos: usize,
     count: usize,
@@ -292,7 +302,7 @@ fn parse_entries(
             pos = start + entry_len;
             path
         };
-        entries.push(Entry {
+        entries(Entry {
             stat,
             mode,
             id,
@@ -355,7 +365,70 @@ fn offset_table(body: &[u8], kind: HashKind, count: usize) -> Option<Vec<(usize,
     (total == count && ordered && blocks.first()?.0 == HEADER_LEN).then_some(blocks)
 }
 
-/// Parses the entries block by block on several threads.
+/// Entries per part at least when an index without an offset table is cut
+/// into parts by [`scan_blocks`].
+const SCAN_PER_PART: usize = 8192;
+/// Most parts [`scan_blocks`] cuts an index into.
+const SCAN_MAX_PARTS: usize = 8;
+
+/// Cuts the entries of a version 2 or 3 index that has no offset table into
+/// parts for several threads: a quick walk over the entry headers finds
+/// where entries start, since the length of an entry follows from its name
+/// length. `None` when the index is too small or the threads are not
+/// wanted, and when anything looks odd (long names, a truncated entry, a
+/// count that does not fit): the sequential parse then finds and reports
+/// the error.
+fn scan_blocks(
+    body: &[u8],
+    kind: HashKind,
+    version: u32,
+    count: usize,
+    threads: usize,
+) -> Option<Vec<(usize, usize)>> {
+    if version == 4 || threads == 1 || count < 2 * SCAN_PER_PART {
+        return None;
+    }
+    let cpus = if threads == 0 {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    } else {
+        threads
+    };
+    let parts = cpus.min(SCAN_MAX_PARTS).min(count / SCAN_PER_PART);
+    if parts < 2 {
+        return None;
+    }
+    let hash_len = kind.byte_len();
+    let min_entry = STAT_LEN + hash_len + 2;
+    let per_part = count.div_ceil(parts);
+    let mut blocks = Vec::with_capacity(parts);
+    let mut pos = HEADER_LEN;
+    let mut left = count;
+    while left > 0 {
+        let n = per_part.min(left);
+        blocks.push((pos, n));
+        for _ in 0..n {
+            let flags = be16(body.get(pos + STAT_LEN + hash_len..pos + min_entry)?);
+            let name_len = usize::from(flags & bits::NAME_MASK);
+            if name_len == usize::from(bits::NAME_MASK) {
+                return None;
+            }
+            let header = if flags & bits::EXTENDED != 0 {
+                min_entry + 2
+            } else {
+                min_entry
+            };
+            pos += (header + name_len + 8) & !7;
+            if pos > body.len() {
+                return None;
+            }
+        }
+        left -= n;
+    }
+    Some(blocks)
+}
+
+/// Parses the entries block by block on several threads. Each thread
+/// writes its entries straight into their places in the result.
 fn parse_threaded(
     body: &[u8],
     kind: HashKind,
@@ -369,41 +442,66 @@ fn parse_threaded(
     }
     .clamp(1, blocks.len());
     let per_thread = blocks.len().div_ceil(threads);
-    type Part = Result<(Vec<Entry>, usize), Error>;
     let total: usize = blocks.iter().map(|b| b.1).sum();
-    let results: Vec<Part> = std::thread::scope(|s| {
-        let handles: Vec<_> = blocks
-            .chunks(per_thread)
-            .enumerate()
-            .map(|(n, chunk)| {
-                // The first part has room for all entries: the others are
-                // appended to it.
-                let room = if n == 0 {
-                    total
-                } else {
-                    chunk.iter().map(|b| b.1).sum()
-                };
-                s.spawn(move || -> Part {
-                    let mut out = Vec::with_capacity(room);
-                    let mut end = 0;
+    let mut entries: Vec<Entry> = Vec::with_capacity(total);
+    // (Result of the last block's end, entries written) per thread.
+    type Part = (Result<usize, Error>, usize);
+    let results: Vec<Part> = {
+        let mut rest = &mut entries.spare_capacity_mut()[..total];
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for chunk in blocks.chunks(per_thread) {
+                let room: usize = chunk.iter().map(|b| b.1).sum();
+                let (mine, tail) = rest.split_at_mut(room);
+                rest = tail;
+                handles.push(s.spawn(move || -> Part {
+                    let mut written = 0;
+                    let mut end = Ok(0);
                     for &(offset, count) in chunk {
-                        end = parse_entries(&mut out, body, offset, count, kind, version, true)?;
+                        let mut sink = |e: Entry| {
+                            mine[written].write(e);
+                            written += 1;
+                        };
+                        end = parse_entries(&mut sink, body, offset, count, kind, version, true);
+                        if end.is_err() {
+                            break;
+                        }
                     }
-                    Ok((out, end))
-                })
-            })
-            .collect();
-        handles
+                    (end, written)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or((Err(Error::Corrupt("entry block")), 0)))
+                .collect::<Vec<Part>>()
+        })
+    };
+    if let Some(bad) = results.iter().position(|r| r.0.is_err()) {
+        // Free what the threads wrote, then report the first error in
+        // file order.
+        let spare = entries.spare_capacity_mut();
+        let mut at = 0;
+        for (chunk, (_, written)) in blocks.chunks(per_thread).zip(&results) {
+            for slot in &mut spare[at..at + written] {
+                // SAFETY: the thread wrote exactly the first `written`
+                // slots of its range and nothing else touched them.
+                unsafe { slot.assume_init_drop() };
+            }
+            at += chunk.iter().map(|b| b.1).sum::<usize>();
+        }
+        return Err(results
             .into_iter()
-            .map(|h| h.join().unwrap_or(Err(Error::Corrupt("entry block"))))
-            .collect()
-    });
-    let mut results = results.into_iter();
-    let (mut entries, mut end) = results.next().unwrap_or(Ok((Vec::new(), HEADER_LEN)))?;
-    for r in results {
-        let (mut part, e) = r?;
-        entries.append(&mut part);
-        end = e;
+            .nth(bad)
+            .and_then(|r| r.0.err())
+            .unwrap_or(Error::Corrupt("entry block")));
     }
+    // SAFETY: every thread parsed all the entries of its blocks (no error),
+    // so the first `total` slots, which are the threads' ranges one after
+    // the other, are all written.
+    unsafe { entries.set_len(total) };
+    let end = results
+        .last()
+        .and_then(|r| r.0.as_ref().ok().copied())
+        .unwrap_or(HEADER_LEN);
     Ok((entries, end))
 }

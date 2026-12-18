@@ -326,6 +326,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 }
             }
             stat_only = wt.stat_only.take();
+            // The process is about to end: freeing every path of a large
+            // index entry by entry would only delay it.
+            std::mem::forget(index);
             (pairs, Some(("i", "w")))
         }
         (0 | 1, true) | (1, false) => {

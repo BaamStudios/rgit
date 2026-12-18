@@ -629,3 +629,58 @@ fn a_large_index_streamed_to_a_file_equals_its_bytes() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// An index without an offset table is cut into parts by a scan over the
+/// entry headers and parsed on several threads: the result and the error
+/// for a damaged file are those of the single thread.
+#[test]
+fn a_large_index_without_offset_table_parses_the_same_on_threads() {
+    let kind = HashKind::Sha1;
+    let mut index = Index::new(kind);
+    for i in 0..40_000 {
+        let mut e = entry(kind, &format!("dir{}/sub{}/file-{i:06}", i % 50, i % 7), 0);
+        // Extended flags (a longer header) on some entries.
+        e.flags.intent_to_add = i % 1000 == 3;
+        index.add(e, AddOptions::default()).unwrap();
+    }
+    let opts = WriteOptions::default();
+    let bytes = index.to_bytes(&opts);
+    assert!(!bytes.windows(4).any(|w| w == b"IEOT"));
+    let parse = |data: &[u8], threads: usize| {
+        Index::from_bytes(
+            data,
+            kind,
+            &ReadOptions {
+                threads,
+                ..ReadOptions::default()
+            },
+        )
+    };
+    let one = parse(&bytes, 1).unwrap();
+    for threads in [0, 2, 5] {
+        let many = parse(&bytes, threads).unwrap();
+        assert_eq!(many.entries(), one.entries());
+        assert_eq!(many.to_bytes(&opts), bytes);
+    }
+    // A damaged entry in the middle, a truncated file and a wrong count.
+    let mut damaged = bytes.clone();
+    let middle = damaged.len() / 2;
+    // Flip a padding byte somewhere: find a run of zero bytes near the middle.
+    let nul = damaged[middle..].iter().position(|&b| b == 0).unwrap() + middle;
+    damaged[nul - 1] = 0;
+    let mut short = bytes.clone();
+    short.truncate(bytes.len() - 300_000);
+    let mut count = bytes.clone();
+    count[8..12].copy_from_slice(&50_000u32.to_be_bytes());
+    for (name, data) in [("damaged", damaged), ("short", short), ("count", count)] {
+        let want = parse(&data, 1)
+            .map(|i| i.entries().len())
+            .map_err(|e| e.to_string());
+        for threads in [0, 3] {
+            let got = parse(&data, threads)
+                .map(|i| i.entries().len())
+                .map_err(|e| e.to_string());
+            assert_eq!(got, want, "{name} threads={threads}");
+        }
+    }
+}
