@@ -145,6 +145,7 @@ mod revision;
 mod revisions;
 mod scalar;
 mod sequencer;
+mod shared_config;
 mod shell_libs;
 mod signing;
 mod sparse;

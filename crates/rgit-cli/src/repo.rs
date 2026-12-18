@@ -178,6 +178,62 @@ pub fn is_main_git_dir(dot_git: &Path) -> bool {
         .is_some_and(|main| std::fs::canonicalize(dot_git).is_ok_and(|real| &real == main))
 }
 
+/// The repository the early look at the configuration found, with the
+/// options it was found by.
+static DISCOVERED: std::sync::Mutex<Option<(String, Setup)>> = std::sync::Mutex::new(None);
+
+/// Keeps the result of a successful discovery for the setup of the
+/// command that follows ([`recall_discovery`]): the repository is looked
+/// for once per command, not once for its configuration and once for the
+/// command (#952).
+pub fn remember_discovery(opts: &SetupOptions, setup: &Setup) {
+    if let Ok(mut slot) = DISCOVERED.lock() {
+        *slot = Some((format!("{opts:?}"), setup.clone()));
+    }
+}
+
+/// The remembered discovery if it was made with the same options; it is
+/// handed out once, a later setup looks again.
+fn recall_discovery(opts: &SetupOptions) -> Option<Setup> {
+    let (key, setup) = DISCOVERED.lock().ok()?.take()?;
+    (key == format!("{opts:?}")).then_some(setup)
+}
+
+/// What [`resolved`] found: a directory as given, from where, and its real path.
+static RESOLVED: std::sync::Mutex<Vec<(PathBuf, PathBuf, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// [`rgit_repo::path::real_path_lossy`] of `dir` seen from `cwd`, looked up
+/// once per process: resolving a path takes a `stat` for each of its
+/// components and the setup of a command needs the git directory several
+/// times (#952).
+fn resolved(dir: &Path, cwd: &Path) -> PathBuf {
+    if let Ok(list) = RESOLVED.lock() {
+        if let Some((_, _, real)) = list.iter().find(|(c, d, _)| c == cwd && d == dir) {
+            return real.clone();
+        }
+    }
+    match rgit_repo::path::real_path(dir, cwd) {
+        Ok(real) => {
+            if let Ok(mut list) = RESOLVED.lock() {
+                list.push((cwd.to_path_buf(), dir.to_path_buf(), real.clone()));
+            }
+            real
+        }
+        Err(_) => rgit_repo::path::real_path_lossy(dir, cwd),
+    }
+}
+
+/// [`Setup::absolute_git_dir`], looked up once per process.
+pub fn absolute_git_dir(setup: &Setup) -> PathBuf {
+    resolved(&setup.git_dir, &setup.cwd)
+}
+
+/// [`Setup::absolute_common_dir`], looked up once per process.
+pub fn absolute_common_dir(setup: &Setup) -> PathBuf {
+    resolved(&setup.common_dir, &setup.cwd)
+}
+
 fn setup_inner(
     ctx: &Context,
     support: rgit_repo::format::Support,
@@ -185,7 +241,6 @@ fn setup_inner(
     required: bool,
 ) -> Result<Option<Setup>, Die> {
     check_command_line(ctx)?;
-    let env = SystemEnv::default();
     let mut opts = SetupOptions::from_process().map_err(die)?;
     opts.support = support;
     if IGNORE_REF_BACKEND_ENV.load(std::sync::atomic::Ordering::Relaxed) {
@@ -216,7 +271,13 @@ fn setup_inner(
             }
         }
     }
-    let found = rgit_porcelain::setup::discover(&opts, &env, command_line(ctx), required);
+    let found = match recall_discovery(&opts) {
+        Some(setup) => Ok(rgit_porcelain::setup::Discovery::Found(setup)),
+        None => {
+            let mut protected = crate::shared_config::Protected::new(command_line(ctx));
+            rgit_porcelain::setup::discover_with(&opts, &mut protected, required)
+        }
+    };
     let mut setup = match found {
         Ok(rgit_porcelain::setup::Discovery::Found(s)) => s,
         Ok(rgit_porcelain::setup::Discovery::Ignored(diagnostics)) => {
@@ -248,7 +309,13 @@ fn setup_inner(
         }
     }
     if MAIN_GIT_DIR.get().is_none() {
-        if let Ok(real) = std::fs::canonicalize(setup.absolute_git_dir()) {
+        // Resolved already, nothing a second `canonicalize` would change
+        // (Windows spells canonical paths its own way).
+        #[cfg(not(windows))]
+        let real = Some(absolute_git_dir(&setup)).filter(|d| d.is_dir());
+        #[cfg(windows)]
+        let real = std::fs::canonicalize(setup.absolute_git_dir()).ok();
+        if let Some(real) = real {
             let _ = MAIN_GIT_DIR.set(real);
         }
     }
@@ -308,20 +375,16 @@ fn load_config_into(
     absolute: bool,
     set: &mut rgit_config::ConfigSet,
 ) -> Result<(), rgit_config::Error> {
-    use rgit_config::sources::{self, RepoConfig, ScopeFilter};
-    use rgit_config::{LoadOptions, StaticRepoFacts};
+    use rgit_config::LoadOptions;
+    use rgit_config::sources::{RepoConfig, ScopeFilter};
 
     let env = SystemEnv::default();
-    let git_dir = setup.absolute_git_dir();
-    let branch = rgit_refs::read_head_file(&git_dir).ok().and_then(|h| {
-        h.strip_prefix(b"ref: refs/heads/")
-            .map(|r| r.trim_ascii_end().into())
-    });
-    let facts = StaticRepoFacts {
-        git_dir: Some(git_dir.clone()),
-        worktree: setup.work_tree.as_ref().map(|w| setup.cwd.join(w)),
-        branch,
-    };
+    let git_dir = absolute_git_dir(setup);
+    // The branch (`onbranch:` conditions) is read from `HEAD` when asked.
+    let facts = crate::shared_config::LazyFacts::new(
+        git_dir.clone(),
+        setup.work_tree.as_ref().map(|w| setup.cwd.join(w)),
+    );
     let opts = LoadOptions {
         env: &env,
         repo: Some(&facts),
@@ -329,18 +392,18 @@ fn load_config_into(
     };
     let repo = if absolute {
         RepoConfig {
-            common_dir: setup.absolute_common_dir(),
+            common_dir: absolute_common_dir(setup),
             git_dir,
-            worktree_config: None,
+            worktree_config: Some(setup.format.worktree_config),
         }
     } else {
         RepoConfig {
             common_dir: setup.common_dir.clone(),
             git_dir: setup.git_dir.clone(),
-            worktree_config: None,
+            worktree_config: Some(setup.format.worktree_config),
         }
     };
-    sources::load_standard(
+    crate::shared_config::load_standard(
         opts,
         Some(&repo),
         &command_line(ctx),
@@ -383,7 +446,7 @@ pub fn config_outside_repository(ctx: &Context) -> rgit_config::ConfigSet {
         includes: true,
     };
     let mut set = rgit_config::ConfigSet::new();
-    let _ = rgit_config::sources::load_standard(
+    let _ = crate::shared_config::load_standard(
         opts,
         None,
         &command_line(ctx),

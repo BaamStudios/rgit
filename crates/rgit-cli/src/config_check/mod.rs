@@ -57,23 +57,31 @@ fn key_matches(key: &str, name: &str) -> bool {
     // Every form below starts with the section: most rules fail on its
     // first byte, which spares the dot searches (this runs for each
     // configuration entry against each rule).
-    if key.as_bytes().first() != name.as_bytes().first() {
+    let (k, n) = (key.as_bytes(), name.as_bytes());
+    if k.first() != n.first() {
         return false;
     }
-    let (Some(first), Some(last)) = (name.find('.'), name.rfind('.')) else {
-        return false;
-    };
-    if first == last {
-        return key == name;
+    if k == n {
+        return true;
     }
-    let (rs, rest) = key.split_once('.').unwrap_or_default();
-    let Some((rsub, rk)) = rest.rsplit_once('.') else {
+    // Only `<section>.x.<variable>` stands for more than itself.
+    let Some(kd) = k.iter().position(|&b| b == b'.') else {
         return false;
     };
-    if rsub != "x" {
-        return key == name;
+    let rk = &k[kd + 1..];
+    let Some(rk) = rk.strip_prefix(b"x.") else {
+        return false;
+    };
+    if rk.contains(&b'.') {
+        return false;
     }
-    rs == &name[..first] && rk == &name[last + 1..]
+    let (Some(first), Some(last)) = (
+        n.iter().position(|&b| b == b'.'),
+        n.iter().rposition(|&b| b == b'.'),
+    ) else {
+        return false;
+    };
+    first != last && k[..kd] == n[..first] && rk == &n[last + 1..]
 }
 
 /// The positions of the rules by the first byte of their key, in rule
@@ -330,6 +338,24 @@ pub fn reads_command_line(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_match_by_name_or_subsection_wildcard() {
+        assert!(key_matches("core.abbrev", "core.abbrev"));
+        assert!(!key_matches("core.abbrev", "core.abbrevx"));
+        assert!(!key_matches("core.abbrev", "color.abbrev"));
+        // `x` stands for any subsection, and only for one.
+        assert!(key_matches("branch.x.rebase", "branch.main.rebase"));
+        assert!(key_matches("branch.x.rebase", "branch.a.b.rebase"));
+        assert!(!key_matches("branch.x.rebase", "branch.rebase"));
+        assert!(!key_matches("branch.x.rebase", "branch.main.merge"));
+        assert!(!key_matches("branch.x.rebase", "remote.main.rebase"));
+        assert!(!key_matches("branch.x.rebase", "branch"));
+        // A literal subsection is not a wildcard.
+        assert!(key_matches("a.b.c", "a.b.c"));
+        assert!(!key_matches("a.b.c", "a.d.c"));
+        assert!(!key_matches("", "a.b"));
+    }
 
     #[test]
     fn every_rule_uses_a_listed_command_set() {
