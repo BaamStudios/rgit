@@ -576,6 +576,107 @@ fn unknown_accepted_promisor_remote_warns_like_git() {
     }
 }
 
+/// `uploadpack.blobPackfileUri` with `packfile-uris`: the section is sent
+/// only with `sideband-all`; the advertisement and the answers equal git's
+/// (#629). With several excluded blobs git lists the URIs in an order of
+/// its own (not the pack order, it depends on the object ids), so one blob
+/// is excluded at a time here.
+#[test]
+fn packfile_uris_equal_git() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let head = rev(&fx, "srv", "HEAD");
+    let big = rev(&fx, "srv", "HEAD:big");
+    let top = rev(&fx, "srv", "HEAD:top");
+    let hash = "0123456789012345678901234567890123456789";
+    let one = format!("uploadpack.blobPackfileUri={big} {hash} https://example.com/p.pack");
+    let two = format!("uploadpack.blobPackfileUri={top} {hash} file:///tmp/q.pack");
+    let sideband = "uploadpack.allowSidebandAll=true";
+    let configs: Vec<Vec<&str>> = vec![
+        vec![one.as_str()],
+        vec![one.as_str(), sideband],
+        vec![two.as_str(), sideband],
+    ];
+    let want = format!("want {head}");
+    for config in &configs {
+        for mode in ["--advertise-refs", ""] {
+            let serve = |program: &Path| {
+                let mut args: Vec<&str> = Vec::new();
+                for c in config {
+                    args.extend(["-c", c]);
+                }
+                args.extend(["upload-pack", "--stateless-rpc"]);
+                if !mode.is_empty() {
+                    args.push(mode);
+                }
+                args.push("srv");
+                let out = run(
+                    &fx,
+                    program,
+                    &args,
+                    &[("GIT_PROTOCOL", "version=2")],
+                    &fx.work_dir(),
+                    b"",
+                );
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|l| !l.contains("agent="))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            assert_eq!(
+                serve(fx.reference_git()),
+                serve(&rgit()),
+                "{config:?} {mode}"
+            );
+        }
+        for args in [
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris https",
+                "no-progress",
+                "done",
+            ],
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris file",
+                "no-progress",
+                "done",
+            ],
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris https,file",
+                "no-progress",
+                "done",
+            ],
+            vec![want.as_str(), "packfile-uris https", "no-progress", "done"],
+            vec![want.as_str(), "sideband-all", "no-progress", "done"],
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris",
+                "no-progress",
+                "done",
+            ],
+            vec![
+                want.as_str(),
+                "sideband-all",
+                "packfile-uris ftp",
+                "no-progress",
+                "done",
+            ],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            same_fetch(&fx, config, "srv", &args);
+        }
+    }
+}
+
 #[test]
 fn object_info_equals_git() {
     let fx = fixture();
