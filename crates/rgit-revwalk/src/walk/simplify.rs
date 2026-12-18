@@ -69,11 +69,29 @@ impl<S: CommitSource> Walk<S> {
                 });
                 return Err(e);
             }
-            let ts = self.source.treesame(&id, Some(p))?;
+            let mut ts = self.source.treesame(&id, Some(p))?;
+            let mut forced = false;
+            // `--first-parent`: a merge whose first parent is excluded, but
+            // not named itself (the exclusion came from another tip), while
+            // another parent is not excluded (yet), counts as TREESAME to
+            // that first parent (observed; once every parent is excluded,
+            // or the first parent is a tip, the comparison stands).
+            if i == 0
+                && self.opts.first_parent
+                && parents.len() > 1
+                && self.index.get(p).is_some_and(|&pn| {
+                    let f = self.nodes[pn as usize].flags;
+                    f & UNINTERESTING != 0 && f & BOTTOM == 0
+                })
+                && parents[1..].iter().any(|q| !self.flagged_excluded(q))
+            {
+                ts = true;
+                forced = true;
+            }
             // An excluded parent that is not a bottom only counts when no
             // parent is relevant (observed with merges of side branches
             // that start below the excluded tip).
-            let counts = self.relevant(p);
+            let counts = forced || self.relevant(p);
             if ts && counts && !self.opts.full_history {
                 let node = &mut self.nodes[n as usize];
                 node.flags |= TREESAME;
@@ -197,6 +215,18 @@ impl<S: CommitSource> Walk<S> {
         f & DROPPED != 0 || (f & TREESAME != 0 && f & (PULL | KEEP) == 0)
     }
 
+    /// Whether `p` is excluded as far as the walk knows: read and marked,
+    /// or known to get the mark when it is read.
+    fn flagged_excluded(&self, p: &ObjectId) -> bool {
+        match self.index.get(p) {
+            Some(&n) => self.nodes[n as usize].flags & UNINTERESTING != 0,
+            None => self
+                .pending_flags
+                .get(p)
+                .is_some_and(|f| f & UNINTERESTING != 0),
+        }
+    }
+
     /// A parent that counts when deciding whether a merge is TREESAME.
     fn relevant(&self, p: &ObjectId) -> bool {
         let Some(&pn) = self.index.get(p) else {
@@ -313,6 +343,9 @@ impl<S: CommitSource> Walk<S> {
     fn hidden_merge_pick(&self, n: u32) -> usize {
         let node = &self.nodes[n as usize];
         let len = node.parents.len();
+        if self.opts.first_parent {
+            return 0;
+        }
         let same = |i: usize| node.same.get(i).copied().unwrap_or(false);
         (0..len)
             .find(|&i| same(i) && self.relevant(&node.parents[i]))

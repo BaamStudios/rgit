@@ -470,3 +470,61 @@ fn random_histories_bisect_and_remove_empty() {
         }
     }
 }
+
+/// `--first-parent` with a path: a merge whose first parent is excluded
+/// only through another tip counts as TREESAME to it when the walk reaches
+/// the merge first (the other tip is older), not when it reaches the other
+/// tip first (#560).
+#[test]
+fn first_parent_merge_with_parent_excluded_through_another_tip() {
+    for sib_older in [true, false] {
+        let mut fx = Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "main"])
+            .git(["commit", "-q", "--allow-empty", "-m", "root"])
+            .tick()
+            .git(["checkout", "-q", "--orphan", "other"])
+            .git(["commit", "-q", "--allow-empty", "-m", "other"])
+            .tick()
+            .git(["checkout", "-q", "main"])
+            .write("g", "x\n")
+            .git(["add", "g"])
+            .git(["commit", "-q", "-m", "x"])
+            .tick();
+        let sibling = |fx: Fixture| {
+            fx.git(["checkout", "-q", "-b", "sib", "x"])
+                .git(["commit", "-q", "--allow-empty", "-m", "sib"])
+                .tick()
+                .git(["checkout", "-q", "main"])
+        };
+        let merged = |fx: Fixture| {
+            merge(fx, "other")
+                .write("g", "new\n")
+                .git(["add", "g"])
+                .git(["commit", "-q", "-m", "merge"])
+                .git(["tag", "mm"])
+                .tick()
+        };
+        fx = fx.git(["tag", "x"]);
+        fx = if sib_older {
+            merged(sibling(fx))
+        } else {
+            sibling(merged(fx))
+        };
+        for opts in [
+            &["--first-parent"][..],
+            &["--first-parent", "--sparse"],
+            &["--first-parent", "--full-history"],
+            &["--first-parent", "--parents"],
+            &[],
+        ] {
+            for paths in [&["--", "g"][..], &[]] {
+                let mut args = vec!["rev-list"];
+                args.extend_from_slice(opts);
+                args.extend_from_slice(&["mm", "^sib"]);
+                args.extend_from_slice(paths);
+                fx.compare(&args).run();
+            }
+        }
+    }
+}
